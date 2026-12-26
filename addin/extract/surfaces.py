@@ -983,7 +983,7 @@ def _landed(rows, faces, way):
     return found if all(i in found for i, row in enumerate(rows) if row["picked"]) else None
 
 
-def _settle_offset(feature, entry, check):
+def _settle_offset(feature, entry, check, ctx=None):
     kind, name, rows = "OffsetFeature", entry["name"], check["rows"]
     # Fusion lists the body of the picked faces beside the new surface.
     made = [body for body in items(_required(feature, "bodies")) if str(body.name) != entry["body"]]
@@ -1002,10 +1002,12 @@ def _settle_offset(feature, entry, check):
                     f"the faces of its surface aren't the picked ones {units.cm_to_mm(size):g} mm away, on "
                     "either side")
         way, found = sides[0]
-        if size and any(other in found for i in found for other in rows[i]["sharp"]):
-            _refuse(kind, name, "two of its faces meet at a sharp edge, and not every version of SolidCraft "
-                                "joins their offsets there")
-        if not all(_same_outline(rows[i], face, way) for i, face in zip(found, faces)):
+        sharp = size and any(other in found for i in found for other in rows[i]["sharp"])
+        if sharp:
+            why = "two of its faces meet at a sharp edge, and not every version of SolidCraft joins their offsets there"
+            if ctx is None or not ctx.tries(name, why):
+                _refuse(kind, name, why)
+        if not sharp and not all(_same_outline(rows[i], face, way) for i, face in zip(found, faces)):
             _refuse(kind, name, "the edges of its surface aren't those of the picked faces moved straight "
                                 "off them")
     except (AttributeError, ImportError, RuntimeError, TypeError, ValueError) as exc:
@@ -1020,6 +1022,7 @@ _SETTLE = {"surface_extrude": _settle_swept, "surface_revolve": _settle_swept, "
            "surface_offset": _settle_offset}
 
 
-def settle(feature, entry):
+def settle(feature, entry, ctx=None):
     """Compare the step with what its inputs give. The marker is just after it."""
-    _SETTLE[entry["kind"]](feature, entry, entry.pop("_surface"))
+    more = {"ctx": ctx} if entry["kind"] == "surface_offset" else {}
+    _SETTLE[entry["kind"]](feature, entry, entry.pop("_surface"), **more)

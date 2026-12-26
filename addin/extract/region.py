@@ -153,6 +153,82 @@ def _chain(pieces, ends, partner):
     return polygon if len(used) == len(pieces) else None
 
 
+def _parts(pieces):
+    """The simple closed chains of a loop without the pieces that lead nowhere: [(indexes, points)],
+    and whether there were such pieces. None when something other than closed chains is left."""
+    ends = []
+    for piece in pieces:
+        found = _ends(piece.geometry)
+        if found is None:
+            return None
+        ends.append(() if found and math.dist(*found) <= JOIN_MM else found)
+    kept = set(range(len(pieces)))
+    while True:
+        # A piece whose end meets no other one bounds nothing: it lies inside the region.
+        loose = {i for i in kept if ends[i] and any(
+            not any(j != i and math.dist(end, other) <= JOIN_MM for j in kept for other in ends[j])
+            for end in ends[i])}
+        if not loose:
+            break
+        kept -= loose
+    order = sorted(kept)
+    partner, left, crowded = _pair([ends[i] for i in order])
+    if left or crowded or not order:
+        return None
+    chains, seen = [], set()
+    for first in range(len(order)):
+        if first in seen:
+            continue
+        chain, at = [first], 0
+        if ends[order[first]]:
+            following, at = partner[first, 1]
+            while following != first:
+                chain.append(following)
+                following, at = partner[following, 1 - at]
+        seen.update(chain)
+        rows = [order[i] for i in chain]
+        there = [ends[i] for i in rows]
+        points = _chain([pieces[i] for i in rows], there, _pair(there)[0])
+        if points is None:
+            return None
+        chains.append((rows, points))
+    return chains, len(order) < len(pieces)
+
+
+def untangle(profile, loops):
+    """The real outlines of a region whose loops hold a line that ends inside it, or None.
+
+    Fusion lists such a line with the outline that it starts from, and a hole that it leads to as
+    well, all in one loop. `loops` holds (outer, pieces). Without the line the outer curve and the
+    holes have to enclose the area that Fusion states. Returns [(outer, pieces)].
+    """
+    try:
+        stated = float(profile.areaProperties().area) * units.CM2_TO_MM2
+        if not math.isfinite(stated) or stated <= 0:
+            return None
+        rows, spurs = [], False
+        for outer, pieces in loops:
+            found = _parts(pieces)
+            if found is None:
+                return None
+            spurs = spurs or found[1]
+            rows += [(outer, [pieces[i] for i in chain], points) for chain, points in found[0]]
+    except Exception:  # Fusion can't always evaluate a curve or an area.
+        return None
+
+    def size(points):
+        return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(points, points[1:] + points[:1]))) / 2
+    around = [row for row in rows if row[0]]
+    if not spurs or not around:
+        return None
+    outline = max(around, key=lambda row: size(row[2]))
+    area = size(outline[2]) - sum(size(row[2]) for row in rows if row is not outline)
+    length = sum(math.dist(a, b) for row in rows for a, b in zip(row[2], row[2][1:] + row[2][:1]))
+    if abs(area - stated) > max(0.001 * stated, 0.002 * length):
+        return None
+    return [(row is outline, row[1]) for row in sorted(rows, key=lambda row: row is not outline)]
+
+
 def check_area(profile, chains, sketch_name):
     """What is wrong when the loops don't enclose the area Fusion states, else None.
 

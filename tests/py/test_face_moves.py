@@ -132,6 +132,52 @@ def test_a_pushed_flat_face_is_an_offset():
                      'distance_mm': 5.0, 'faces': [[20, 15, 10]]}]
 
 
+def likely(before, after):
+    return face_moves.likely_moves(*(face_moves.shapes_of([one]) for one in (before, after)))
+
+
+def test_a_hole_that_moves_sideways_under_a_raised_top_is_never_left_out():
+    # Both holes go from the x axis to the y axis: volume, area, center, and box don't show whether they did.
+    size = dict(x0=-4, x1=4, y0=-3, y1=3)
+    rows = likely(block(z1=1, holes=[(-2, 0, .2), (2, 0, .2)], **size), block(z1=1.5, holes=[(0, -2, .2), (0, 2, .2)], **size))
+    moves = [row for row, _ in rows if row['kind'] == 'move_face']
+    assert len(moves) == 2
+    assert all(sorted(map(abs, row['translate'])) == pytest.approx([0, 20, 20]) for row in moves)
+
+
+def test_a_round_that_goes_along_with_the_side_beside_it_gets_no_step_of_its_own():
+    rows = likely(rounded(), rounded(width=4.5, depth=3.25))
+    assert sorted(row['distance_mm'] for row, _ in rows) == pytest.approx([2.5, 5])
+
+
+def test_a_surface_that_no_move_leads_to_is_refused():
+    with pytest.raises(Unsupported):
+        likely(block(), tilted(5))
+
+
+@pytest.mark.parametrize('drop', [.4, .02, -.2])
+def test_the_likely_move_of_a_chamfered_top_is_made_without_the_chamfer_which_comes_back(drop):
+    *gone, (move, _), (chamfer, _) = likely(post(), post(drop=drop))
+    # Moved down by more than its height, the cone is cut off with the end of the post.
+    assert [(row['kind'], row['heal'], row['faces']) for row, _ in gone] == (
+        [] if drop > .03 else [('delete_faces', True, [pytest.approx([1.804, 0, 15.85])])])
+    assert (move['kind'], move['faces']) == ('offset_faces', [[0, 0, 16]])
+    assert move['distance_mm'] == pytest.approx(-10 * drop)
+    # The edge where the wall meets the moved top, not a point on the old chamfer.
+    assert chamfer['kind'] == 'chamfer' and chamfer['edges'] == [pytest.approx([1.954, 0, 16 - 10 * drop])]
+    assert 'distance2_mm' not in chamfer and chamfer['distance_mm'] == pytest.approx(.3)
+
+
+def test_the_likely_move_leaves_out_a_face_that_is_gone():
+    rows = likely(block(holes=[(1, 1, .5)]), block(z1=1.5))
+    assert [(row['distance_mm'], row['faces'], name) for row, name in rows] == [(5, [[20, 15, 10]], 'Body1')]
+
+
+def test_nothing_that_moved_gives_no_likely_move():
+    with pytest.raises(Unsupported, match='no step'):
+        likely(block(holes=[(1, 1, .5)]), block())
+
+
 def test_a_round_beside_a_pushed_face_travels_along():
     rows = moved(rounded(), rounded(depth=3.5))
     assert [(row['kind'], row['distance_mm'], row['faces']) for row in rows] == [
@@ -348,6 +394,33 @@ def post(drop=0.0):
     return body(faces, [(0, 1), (1, 2), (2, 3)], volume)
 
 
+@pytest.mark.parametrize('drop', [.4, -.2])
+def test_a_moved_block_face_gets_its_chamfer_or_round_again(drop):
+    from extract.face_moves import _with_blends
+    top = 1.0
+    wall = plane(0, 0, 4, 1, (4, 0, 0), (4, 3, top - .1), 2.7)
+    flat = lambda z: plane(1, 2, z, 1, (0, 0, z), (3.8, 3, z), 11.4)
+    lean = 1 / math.sqrt(5)  # 1 mm down the wall and 2 mm along the top
+    slope = lambda z: face(2, 'Plane', (3.9, 1.5, z - .05), (lean, 0, 2 * lean), .6, (3.8, 0, z - .1), (4, 3, z),
+                           dict(origin=(3.9, 1.5, z - .05), normal=(lean, 0, 2 * lean)))
+    round_ = lambda z: face(2, 'Cylinder', (4 - .2 + .2 * math.sqrt(.5), 1.5, z - .2 + .2 * math.sqrt(.5)),
+                            (math.sqrt(.5), 0, math.sqrt(.5)), .6, (3.8, 0, z - .2), (4, 3, z),
+                            dict(origin=(3.8, 0, z - .2), axis=(0, 1, 0), radius=.2))
+    for blend in (slope, round_):
+        shapes = [face_moves.body_shape(body([wall, flat(z), blend(z)], [(1, 2), (0, 2)], 12))
+                  for z in (top, top - drop)]
+        changed, gone = face_moves._loose_pairs(*shapes)
+        assert not gone and len(changed) == 2
+        (deleted, move, again), covered = _with_blends([c for c in changed if c.index == 1], changed, shapes[0])
+        assert len(covered) == 2 and deleted['kind'] == 'delete_faces' and move['distance_mm'] == pytest.approx(-10 * drop)
+        edge = pytest.approx([40, 15, 10 * (top - drop)])
+        if blend is slope:
+            assert again['edges'] == [edge] and again['reference_flip'] is False
+            assert (again['distance_mm'], again['distance2_mm']) == (pytest.approx(2), pytest.approx(1))
+        else:
+            assert again['edge_sets'] == [{'radius_mm': pytest.approx(2), 'edges': [{'point': edge}]}]
+
+
 def test_a_lowered_post_top_and_chamfer_are_refused_because_neither_offset_can_go_first():
     assert 'different distances and meet or pass each other' in refusal(post(), post(drop=.4))
 
@@ -404,6 +477,35 @@ def test_an_offset_of_faces_on_two_bodies_is_one_step_for_each(fusion):
     assert [(row['id'], row['name'], row['faces'], row.get('body')) for row in rows] == [
         ('t3', 'Step1_b1', [[0, 15, 5]], 'Body1'), ('t3_b2', 'Step1_b2', [[60, 15, 5]], None)]
     assert not any(key.startswith('_') for row in rows for key in row)
+
+
+def picking(kind, before, after, *picks):
+    """A deletion or a shell that takes the faces (body, number) in `picks`; the extrude named only Body1."""
+    faces = [before[i].faces[n] for i, n in picks]
+    if kind == 'shell':
+        for face in faces:
+            face.edges = []  # none of them runs smoothly into another face
+    feature = (obj('DeleteFaceFeature', deletedFaces=faces) if kind == 'delete_faces' else
+               obj('ShellFeature', inputEntities=faces, insideThickness=fakes.param(.1),
+                   outsideThickness=fakes.param(0), shellType=0, isTangentChain=False))
+    return stepped(feature, before, after)['timeline'][2:]
+
+
+@pytest.mark.parametrize('kind', ['delete_faces', 'shell'])
+def test_a_step_that_picks_a_face_of_two_touching_bodies_names_its_body(fusion, kind):
+    row, = picking(kind, touching(), [named('Body1', 0, 4.5), named('Other', 4, 6)], (0, 5))
+    assert (row['kind'], row.get('body')) == (kind, 'Body1')
+    # No exported step names the other one, so SolidCraft couldn't tell which body is meant.
+    row, = picking(kind, touching(), [named('Body1', 0, 4), named('Other', 3.5, 6)], (1, 4))
+    assert row['kind'] == 'unsupported' and 'the face it picks on Other also touches Body1' in row['reason']
+    row, = picking(kind, touching(), [named('Body1', 0, 4), named('Other', 4, 6.5)], (1, 5))
+    assert (row['kind'], 'body' in row) == (kind, False)
+
+
+def test_a_deletion_of_faces_on_two_bodies_is_one_step_for_each(fusion):
+    rows = picking('delete_faces', touching(), [named('Body1', -.5, 4), named('Other', 4, 6.5)], (0, 4), (1, 5))
+    assert [(row['name'], len(row['faces']), row.get('body')) for row in rows] == [
+        ('Step1_b1', 1, 'Body1'), ('Step1_b2', 1, None)]
 
 
 def test_an_offset_whose_picked_face_is_not_there_before_it_is_refused(fusion):
@@ -926,7 +1028,7 @@ def test_bodies_that_cannot_be_compared_say_why(bodies, why):
                                      NS(starts=NS(component=None)))
     entry = {'id': 't3', 'name': 'Step1'}
     with pytest.raises(Unsupported, match="the bodies just after it can't be read: " + why):
-        face_moves.settle_face_move(entry, (NS(bRepBodies=bodies), {}))
+        face_moves.settle_face_move(entry, (NS(bRepBodies=bodies), {}, None))
     assert entry == {'id': 't3', 'name': 'Step1'}
 
 

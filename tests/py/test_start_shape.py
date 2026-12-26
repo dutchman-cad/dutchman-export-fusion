@@ -729,6 +729,39 @@ def test_a_part_with_an_offset_and_a_later_step_gets_a_version_without_the_offse
     assert cost in other['warnings']
 
 
+def moved_faces(*later):
+    """Plate makes a post, moves its top and the chamfer around that down, and goes on with `later`."""
+    from test_face_moves import post
+    sketch, extrude = own_box()
+    design = plate(lambda body: extrude,
+                   lambda body: ('MoveFace1', obj('Feature'), 'Plate', {('Plate', 'Body1'): 2}), *later, first=sketch)
+    was, now = post(), post(drop=.4)
+    design.shapes['Plate', 'Body1'] = lambda marker: ([], (was if marker <= 2 else now).faces)
+    design.body('Plate', 'Body1').boundingBox = was.boundingBox
+    return design
+
+
+def test_a_step_that_fusion_does_not_prove_is_tried():
+    part = exported(moved_faces(rounded(3, 'Round1')))
+    assert rows(part) == [('base_step', 'MoveFace1 start'), ('fillet', 'Round1')]
+    assert any('MoveFace1' in note and 'meet or pass each other' in note for note in part['warnings'])
+    trial = part['trial']
+    assert rows(trial) == [('sketch', 'Sketch1'), ('extrude', 'Own'), ('offset_faces', 'MoveFace1'),
+                           ('chamfer', 'MoveFace1_2'), ('fillet', 'Round1')]
+    assert trial['tries'] == ['MoveFace1']
+    said, = [note for note in trial['warnings'] if note.startswith('Info: MoveFace1:')]
+    assert 'meet or pass each other' in said and "matches Fusion's" in said
+
+
+def test_a_trial_that_goes_wrong_costs_nothing_else(monkeypatch):
+    first = versions.Reading
+    monkeypatch.setattr(versions, 'Reading', lambda *args, trying=False, **more: (
+        1 / 0 if trying else first(*args, **more)))
+    part = exported(moved_faces(rounded(3, 'Round1')))
+    assert 'trial' not in part and rows(part)[-1] == ('fillet', 'Round1')
+    assert any("its steps that Fusion doesn't prove couldn't be tried" in note for note in part['warnings'])
+
+
 @pytest.mark.parametrize('steps', [
     [grow(2)], [rounded(2, 'Round1')], [grow(2), lambda body: ('Sketch2', fakes.box_sketch('late'), 'Plate', {})]])
 def test_a_part_without_a_step_after_the_one_that_can_be_refused_gets_no_version(steps):
@@ -1012,7 +1045,18 @@ class Converter:
 
     def __init__(self, refused=(), differs=(), spoiled=None):
         self.refused, self.differs, self.spoiled = refused, differs, spoiled
-        self.models = []
+        self.models, self.tried = [], False
+
+    def settle(self, key, part):
+        """Put the part's trial in the place of its steps, or say which step of it is refused."""
+        trial = part.pop('trial', None)
+        self.tried = self.tried or trial is not None
+        for row in trial['timeline'] if trial else ():
+            if row['name'] in self.refused:
+                return dict(part=key, refused=[dict(step=row['id'], name=row['name'], why='no solid')])
+        if trial:
+            part.update(timeline=trial['timeline'], warnings=trial['warnings'])
+        return None
 
     def build(self, key, part):
         said = []
@@ -1043,12 +1087,14 @@ class Converter:
             model = json.load(source)
         validate(model)
         self.models.append(copy.deepcopy(model))
+        trials = [said for key, part in model['assembly']['documents'].items() if (said := self.settle(key, part))]
         built = [self.build(key, part) for key, part in model['assembly']['documents'].items()]
         lost = [said for _, said in built if said]
         wrong = [0] if len(self.models) == self.spoiled else []
-        if lost:
+        if lost or trials or self.tried:
             model['check'] = dict(compared=True, wrong_bodies=wrong, extra_bodies=[],
-                                  editable_steps=sum(steps for steps, _ in built), fell_back=lost)
+                                  editable_steps=sum(steps for steps, _ in built), fell_back=lost,
+                                  trials=trials)
         with open(path, 'w', encoding='utf-8') as target:
             json.dump(model, target)
         name = os.path.basename(script)
@@ -1067,13 +1113,13 @@ def looked(monkeypatch, tmp_path):
     as when its time has run out."""
     monkeypatch.setattr(versions, 'OFTEN_REFUSED', {})
 
-    def look(converter, theirs=()):
+    def look(converter, theirs=(), steps=None):
         for name in theirs:
             (tmp_path / name).mkdir()
             (tmp_path / name / 'notes.txt').write_text('mine')
         app = fakes.fake_app()
         document = app.activeDocument
-        design = plate(*[rounded(n + 1, f'Round{n}') for n in range(1, 7)])
+        design = plate(*(steps or [rounded(n + 1, f'Round{n}') for n in range(1, 7)]))
         before = (design.timeline.markerPosition, design.timeline.count, len(design.root.occurrences))
         model = extract_preserving_design(app, design)
         result = runner.export_files(model, str(tmp_path / 'part.solidcraft.json'), runner=converter, environ={},
@@ -1137,6 +1183,72 @@ def test_two_refused_steps_in_one_part_take_two_more_rounds(looked):
     assert part['other']['without'] == ['Round2', 'Round4']
 
 
+def unproven(monkeypatch, name):
+    """The rounding `name` is one that Fusion doesn't prove, so only a trial of the part has it."""
+    from extract import features, model
+    read = model._FEATURES['FilletFeature']
+
+    def reader(feature, tid, called, suppressed, ctx, **options):
+        if called == name and not ctx.tries(called, 'nothing proves it'):
+            raise features.Unsupported('nothing proves it')
+        return read(feature, tid, called, suppressed, ctx, **options)
+    monkeypatch.setitem(model._FEATURES, 'FilletFeature', reader)
+
+
+def test_a_trial_is_read_again_from_behind_a_step_that_solidcraft_refuses(looked, monkeypatch):
+    unproven(monkeypatch, 'Round5')
+    converter = Converter(refused=['Round1', 'Round2'])
+    made = looked(converter)
+    # Without the trial only Round6 is left. The two refused steps cost one more run each.
+    assert made.steps == ['Round3', 'Round4', 'Round5', 'Round6']
+    assert (made.result['validated'], made.run, len(converter.models)) == (True, 3, 3)
+    assert any('keeps 3 more step(s) editable' in line for line in made.result['messages'])
+
+
+def endings():
+    """Each way in which the reading for a trial can go, and what the part then says."""
+    def raising(error):
+        def read(reading):
+            raise error
+        return read
+
+    def giving(names, *more):
+        def read(reading):
+            reading.ctx = NS(tried=list(names), step_places={'t1': 1, 't2': 2})
+            return dict(timeline=[dict(id='t1', kind='fillet', name='Round1'), *more], warnings=[])
+        return read
+    second = dict(id='t2', kind='fillet', name='Round2')
+    return [
+        (raising(versions.OutOfTime()), "couldn't be tried: it would take too long"),
+        (raising(ValueError('no point')), "couldn't be tried: no point"),
+        (giving([]), "couldn't be tried: an earlier step can't be exported"),
+        (giving(['Round2']), 'trying the most likely reading of Round2 keeps no more steps editable'),
+        (giving(['Round2'], dict(second, kind='unsupported')), 'keeps no more steps editable'),
+        (giving(['Round2'], second), None),
+    ]
+
+
+@pytest.mark.parametrize('read, said', endings())
+def test_no_reading_for_a_trial_ends_without_a_word(read, said):
+    part = dict(timeline=[dict(id='t1', kind='fillet', name='Round1')], warnings=[])
+    first = NS(took=1.0, shapes=None, said=[], ctx=NS(tried=['Round2'], step_places={'t1': 1, 't2': 2}))
+    versions._read_trial(NS(part=part, first=first, read=read, name='Plate'), versions.Budget())
+    if said is None:
+        assert part['trial']['tries'] == ['Round2'] and part['warnings'] == []
+    else:
+        note, = part['warnings']
+        assert 'trial' not in part and note.startswith('Info: Plate: ') and said in note
+
+
+@pytest.mark.parametrize('refused, runs', [(['Round5'], 1), (['Round2', 'Round6'], 1)])
+def test_a_trial_that_would_keep_no_more_steps_than_the_part_is_not_built_again(looked, monkeypatch, refused, runs):
+    unproven(monkeypatch, 'Round5')
+    converter = Converter(refused=refused)
+    made = looked(converter)
+    assert made.steps == ([] if 'Round6' in refused else ['Round6'])
+    assert 'trial' not in made.part and len(converter.models) >= runs
+
+
 def test_a_design_that_takes_long_to_check_is_not_read_again(looked, monkeypatch):
     from extract import second_look
     monkeypatch.setattr(second_look, 'SECONDS', -1.0)
@@ -1147,7 +1259,9 @@ def test_a_design_that_takes_long_to_check_is_not_read_again(looked, monkeypatch
             'once more would take too long') in made.model['warnings']
 
 
-def test_the_converter_runs_four_times_at_most(looked):
+def test_the_converter_runs_only_so_often(looked, monkeypatch):
+    from extract import second_look
+    monkeypatch.setattr(second_look, "RUNS", 4)
     converter = Converter(refused=[f'Round{n}' for n in range(1, 6)])
     made = looked(converter)
     assert (made.steps, made.run, len(converter.models)) == ([], 1, 4)
@@ -1247,11 +1361,67 @@ def moved_there(after, **placed):
                  lambda body: ('Move1', move(body), 'Plate', {('Arm', 'Body1'): after}), first=first)
 
 
+@pytest.mark.parametrize('arm_goes, kept', [(5, True), (6, False)])
+def test_a_move_of_bodies_of_two_components_is_divided_between_them(arm_goes, kept):
+    sketch, extrude = own_box()
+    matrix = [[1, 0, 0, 5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    move = lambda body: Late('MoveFeature', inputEntities=lambda: [body('Body1')(), body('Body1', 'Arm')()],
+                             transform=NS(getCell=lambda row, column: matrix[row][column]))
+    design = plate(lambda body: sketch, lambda body: extrude,
+                   lambda body: ('Move1', move(body), 'Plate', {('Plate', 'Body1'): At(1, 5), ('Arm', 'Body1'): At(2, arm_goes)}),
+                   first=('Extrude1', elsewhere(), 'Arm', {('Arm', 'Body1'): At(2, 0)}))
+    for part, goes in (('Plate', 5), ('Arm', arm_goes)):
+        design.shapes[part, 'Body1'] = lambda marker, goes=goes: ([], [
+            fakes.face('Plane', area, (x + (goes if marker > 3 else 0), y, 0)) for area, x, y in ((3, 0, 1), (4, 2, 0))])
+    arm, own = exported(design, 'Arm'), exported(design)
+    assert kinds(own) == ['sketch', 'extrude', 'move']
+    assert (own['timeline'][-1]['bodies'], own['timeline'][-1]['matrix'][0]) == (['Body1'], [1, 0, 0, 50])
+    if kept:
+        assert kinds(arm) == ['base_step', 'move']
+        assert (arm['timeline'][-1]['bodies'], arm['timeline'][-1]['matrix'][0]) == (['Body1'], [1, 0, 0, 50])
+        assert any('it also moves bodies of another component (Body1)' in note for note in arm['warnings'])
+    else:
+        assert volumes(arm['timeline'][-1]) == [('Body1', '2 at 6')]
+        assert any("the faces of Body1 aren't where its matrix puts them" in note for note in arm['warnings'])
+
+
+def test_a_move_that_takes_a_body_along_without_listing_it_is_not_left_out():
+    """Fusion names only the Plate's body, but the Arm's stands elsewhere after the step. Left out of the
+    Arm, its body would silently stay where it was before."""
+    sketch, extrude = own_box()
+    matrix = [[1, 0, 0, 5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    move = lambda body: Late('MoveFeature', inputEntities=lambda: [body('Body1')()],
+                             transform=NS(getCell=lambda row, column: matrix[row][column]))
+    design = plate(lambda body: sketch, lambda body: extrude,
+                   lambda body: ('Move1', move(body), 'Plate', {('Plate', 'Body1'): At(1, 5), ('Arm', 'Body1'): At(2, 5)}),
+                   first=('Extrude1', elsewhere(), 'Arm', {('Arm', 'Body1'): At(2, 0)}))
+    arm = exported(design, 'Arm')
+    assert volumes(arm['timeline'][-1]) == [('Body1', '2 at 5')]
+    assert any("also changes Body1 of this part, but Fusion doesn't list that body" in note
+               for note in arm['warnings']), arm['warnings']
+    assert not any('only changes bodies of other components' in note for note in arm['warnings'])
+
+
+def test_a_move_that_lists_only_a_body_that_stays_put_is_not_left_out():
+    """Fusion names only the Plate's body, which stays where it is, and the Arm's moves."""
+    sketch, extrude = own_box()
+    matrix = [[1, 0, 0, 5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    move = lambda body: Late('MoveFeature', inputEntities=lambda: [body('Body1')()],
+                             transform=NS(getCell=lambda row, column: matrix[row][column]))
+    design = plate(lambda body: sketch, lambda body: extrude,
+                   lambda body: ('Move1', move(body), 'Plate', {('Arm', 'Body1'): At(2, 5)}),
+                   first=('Extrude1', elsewhere(), 'Arm', {('Arm', 'Body1'): At(2, 0)}))
+    arm = exported(design, 'Arm')
+    assert volumes(arm['timeline'][-1]) == [('Body1', '2 at 5')]
+    assert any("also changes Body1 of this part, but Fusion doesn't list that body" in note
+               for note in arm['warnings']), arm['warnings']
+
+
 def test_a_body_that_a_step_of_another_component_moves_is_stored_where_it_moved_to():
     design = moved_there(At(1, 5))
     arm = exported(design, 'Arm')
     assert volumes(arm['timeline'][-1]) == [('Body1', '1 at 5')]
-    assert any("Move1: it stands in component Plate and also changes Body1 of this part" in note
+    assert any("Move1: Move/Copy: it stands in another component, and the faces of its bodies can't be read" in note
                for note in arm['warnings']), arm['warnings']
     part = exported(design)
     assert kinds(part) == ['sketch', 'extrude']
@@ -1581,14 +1751,34 @@ def test_a_cut_through_two_parts_cuts_each_in_its_own_part():
         assert part['timeline'][-1]['targets'] == ['Body1']
 
 
-def test_a_cut_between_components_that_stand_apart_keeps_the_finished_shape():
-    design = two_parts(through, 3.5, 2.5)
+def drawn_in_arm(design):
+    """The sketch of `through` as one of the component the step stands in."""
+    design.steps[-1][1].profile.parentSketch.parentComponent = design.parts['Arm']
+    return design
+
+
+def test_a_cut_between_components_that_stand_apart_is_moved_over_with_its_sketch():
+    design = drawn_in_arm(two_parts(through, 3.5, 2.5))
     apart = [1, 0, 0, 5, *CELLS[4:]]
     design.root.occurrences[1].transform2 = NS(asArray=lambda: apart)
-    part = exported(design)
-    assert kinds(part) == ['base_step']
-    assert volumes(part['timeline'][0]) == [('Body1', '3.5')]
-    assert any('same place' in note and 'component Arm' in note for note in part['warnings'])
+    for document, x in (('Plate', 50), ('Arm', 0)):
+        part = exported(design, document)
+        assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude'], part['warnings']
+        assert part['timeline'][2]['plane']['origin'] == pytest.approx([x, 0, 0])
+        assert part['timeline'][3]['targets'] == ['Body1']
+
+
+def test_deleted_faces_on_two_parts_go_to_the_part_each_is_on():
+    def deleting(*picks):
+        return lambda body: Late('DeleteFaceFeature', deletedFaces=lambda: [
+            obj('BRepFace', body=body(part), pointOnFace=pt(x, 1, 1)) for part, x in picks])
+    design = two_parts(deleting(('Plate', 1), ('Arm', 2)))
+    for document, x in (('Plate', 10), ('Arm', 20)):
+        part = exported(design, document)
+        assert kinds(part) == ['sketch', 'extrude', 'delete_faces'], part['warnings']
+        assert part['timeline'][2]['faces'] == [[x, 10, 10]]
+    notes = exported(two_parts(deleting(('Arm', 2))))['warnings']
+    assert any('Step1' in note and 'none of its faces is on this part' in note for note in notes), notes
 
 
 def test_a_step_that_cannot_be_split_is_named_and_later_steps_stay():
@@ -1856,14 +2046,28 @@ def test_a_sketch_that_two_parts_use_is_copied_into_each():
     assert_moved_into_the_turned_part(arm['timeline'][2])
 
 
-def test_a_step_that_changes_two_moved_parts_is_refused_by_name():
+def test_a_cut_through_two_moved_parts_is_a_cut_of_its_own_in_each():
     sketch = top_sketch()
     design, _ = from_top(('Cut1', top_cut(sketch, 'Arm', 'Plate'), {'Arm': 2.5, 'Plate': 3.5}),
+                         ('Round1', rounding('fillet', ('Arm', 1)), {'Arm': 2.4}),
+                         sketch=sketch, turned=('Arm', 'Plate'))
+    for document in ('Plate', 'Arm'):
+        part = exported(design, document)
+        assert kinds(part) == ['sketch', 'extrude', 'sketch', 'extrude'] + ['fillet'] * (document == 'Arm')
+        moved, row = part['timeline'][2:4]
+        assert_moved_into_the_turned_part(moved)
+        assert (row['sketch'], row['operation'], row['targets']) == (moved['id'], 'cut', ['Body1'])
+        assert any('only its cut is exported' in note for note in part['warnings'])
+
+
+def test_a_join_that_changes_two_moved_parts_is_refused_by_name():
+    sketch = top_sketch()
+    design, _ = from_top(('Join1', top_cut(sketch, 'Arm', 'Plate', operation=0), {'Arm': 3.5, 'Plate': 4.5}),
                          sketch=sketch, turned=('Arm', 'Plate'))
     for document, other in (('Plate', 'Arm'), ('Arm', 'Plate')):
         part = exported(design, document)
         assert kinds(part) == ['base_step']
-        assert any('Cut1' in note and f'changes bodies of {other} too' in note
+        assert any('Join1' in note and f'changes bodies of {other} too' in note
                    for note in part['warnings']), part['warnings']
 
 
@@ -2068,13 +2272,12 @@ def test_parts_that_stand_apart_only_later_keep_their_shared_cut():
             part['warnings']
 
 
-def test_parts_that_stand_together_only_later_do_not_share_a_cut():
+def test_parts_that_stand_together_only_later_take_the_cut_where_they_stood():
     apart = [1, 0, 0, 5, *CELLS[4:]]
-    design = stand(two_parts(through, 3.5, 2.5, later=[
-        lambda body: ('Round2', rounding('fillet', ('Plate', 5))(body), 'Plate', {('Plate', 'Body1'): 3.4})]),
-        Arm=moved_after(5, apart, CELLS))
+    design = drawn_in_arm(two_parts(through, 3.5, 2.5))
+    design = stand(design, Arm=moved_after(5, apart, CELLS))
     part = guarded(design)
-    assert any('Step1' in note and 'same place' in note for note in part['warnings']), part['warnings']
+    assert part['timeline'][2]['plane']['origin'] == pytest.approx([50, 0, 0]), part['warnings']
 
 
 def test_a_shared_cut_of_a_part_moved_without_a_captured_position_is_refused():
@@ -2321,3 +2524,10 @@ def test_a_combine_on_a_body_that_later_moved_into_a_component_goes_with_it():
     assert kinds(part) == ['sketch', 'extrude', 'base_step', 'combine'], part['warnings']
     assert volumes(part['timeline'][2]) == [(COPY, '3')]
     assert kinds(exported(design, 'Arm')) == ['sketch', 'extrude', 'offset_faces']
+
+
+def test_a_note_about_the_steps_before_a_trial_is_about_none_of_the_versions():
+    from extract import second_look
+    assert second_look._at(['one', 'two'], {'version': 1}) == 'two'
+    assert second_look._at(['one', 'two'], {'version': 2}) is None  # the part's own steps, which a trial replaced
+    assert second_look._at(['one', 'two'], {}) is None

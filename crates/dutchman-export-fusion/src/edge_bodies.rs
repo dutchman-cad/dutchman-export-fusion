@@ -1,9 +1,11 @@
-//! Names the body of fillets, chamfers, face offsets, and holes in an assembly script.
+//! Names the body of fillets, chamfers, holes, and the steps that pick faces in an assembly script.
 //!
 //! Every part is built where it was designed and moved afterwards, so two parts can stand
 //! at the same place while they are built. A picked edge point then lies on edges of both,
-//! and SolidCraft asks for the body. For a hole it doesn't ask: it drills the first body. A face
-//! offset takes the face nearest to the point, on any body.
+//! and SolidCraft asks for the body. For a hole it doesn't ask: it drills the first body. The steps in
+//! [`PICKS_FACES`] take the first body with a face at the point, and only a warning says so. A flange or
+//! a hem on an edge takes the first sheet without a word, and so does an extrude that ends at a face: it
+//! has no way to name the body at all.
 //! Where the body has no single known name, the finished parts wait far away instead.
 
 use serde_json::{json, Value};
@@ -11,13 +13,41 @@ use serde_json::{json, Value};
 /// Where finished parts wait, in millimeters along X, while a later part is built.
 const AWAY: f64 = 1_000_000.0;
 
-/// Name the body in the fillets, chamfers, face offsets, and holes of each part that has a
+/// The commands that pick faces by a point and take the `body` they are on.
+const PICKS_FACES: [&str; 6] = [
+    "solid.offset_face",
+    "solid.transform_face",
+    "solid.shell",
+    "solid.draft",
+    "solid.split_face",
+    "face.delete",
+];
+
+/// Whether a command that picks faces says already which bodies they are on.
+fn states_body(command: &Value) -> bool {
+    let params = &command["params"];
+    params.get("body").is_some() || params.get("face_bodies").is_some()
+}
+
+/// Whether a command bends sheet metal at picked edges. A flange that starts a sheet picks none.
+fn picks_sheet_edges(kind: &str, command: &Value) -> bool {
+    kind == "sheet.hem" || kind == "sheet.flange" && command["params"].get("edges").is_some()
+}
+
+/// Whether a command picks a face by a point and has no field for its body: the object that an extrude,
+/// a revolve, or a hole ends at, and the face of an emboss.
+fn picks_nameless(kind: &str, command: &Value) -> bool {
+    kind.starts_with("solid.") && command["params"]["to"].is_array()
+        || kind == "solid.emboss" && command["params"]["face"].is_array()
+}
+
+/// Name the body in the fillets, chamfers, face steps, and holes of each part that has a
 /// single body with a known name. A feature that can make a second body, or rename one, ends that for
 /// the rest of the part. A script for a single part stays as it is.
 ///
-/// `single` lists the components that end with one body. Only their holes and face offsets get
+/// `single` lists the components that end with one body. Only their holes and face steps get
 /// a name: a cut can split a part, and the old name then stands for one half. A hole in the
-/// other half would silently be left out, and a face offset there would stop the build.
+/// other half would silently be left out, and a face step there would stop the build.
 ///
 /// Where a body isn't known and an earlier part could stand at the same place, the earlier
 /// parts are built out of the way. They get their places when the last part is finished.
@@ -39,12 +69,13 @@ pub fn name(commands: &mut Vec<Value>, single: &[String]) {
             others = bodies;
         } else if let Some(part) = &mut part {
             part.read(&kind, command);
-            let body = match kind.as_str() {
-                "solid.hole" => "targets",
-                "solid.fillet" | "solid.chamfer" | "solid.offset_face" => "body",
-                _ => "",
+            let unknown = match kind.as_str() {
+                "solid.hole" => command["params"].get("targets").is_none(),
+                "solid.fillet" | "solid.chamfer" => command["params"].get("body").is_none(),
+                kind if PICKS_FACES.contains(&kind) => !states_body(command),
+                kind => picks_sheet_edges(kind, command) && !states_body(command),
             };
-            if others && !body.is_empty() && command["params"].get(body).is_none() {
+            if others && (unknown || picks_nameless(&kind, command)) {
                 last_unknown = Some(index);
             }
         }
@@ -93,13 +124,20 @@ struct Part {
 
 impl Part {
     fn read(&mut self, kind: &str, command: &mut Value) {
+        let bends = picks_sheet_edges(kind, command);
+        if bends || PICKS_FACES.contains(&kind) {
+            let known = self.single && !self.uncertain && !states_body(command);
+            if let Some(body) = self.body.as_ref().filter(|_| known) {
+                command["params"]["body"] = json!(body);
+            }
+        }
         match kind {
-            "solid.offset_face" => {
-                let known =
-                    self.single && !self.uncertain && command["params"].get("body").is_none();
-                if let Some(body) = self.body.as_ref().filter(|_| known) {
-                    command["params"]["body"] = json!(body);
-                }
+            "solid.offset_face" => {}
+            "sheet.flange" | "sheet.hem" if bends => {}
+            "sheet.flange" => {
+                let body = command["params"]["body_name"].as_str();
+                self.uncertain |= self.body.is_some() || body.is_none();
+                self.body = body.map(str::to_string);
             }
             "solid.fillet" | "solid.chamfer" => {
                 let named = command["params"].get("body").is_some();
@@ -258,6 +296,68 @@ mod tests {
         assert_eq!(script[5]["params"]["body"], json!("Body1 (second)"));
         name(&mut script, &both());
         assert_eq!(script[2]["params"]["body"], json!("Body1 (first)"));
+    }
+
+    #[test]
+    fn each_step_that_picks_faces_stays_on_its_own_part() {
+        for kind in PICKS_FACES {
+            let step = json!({"command": kind, "params": {"faces": [[5.0, 5.0, 10.0]]}});
+            let mut script = vec![
+                create("first"),
+                extrude(Some("Body1 (first)")),
+                create("second"),
+                extrude(Some("Body1 (second)")),
+                step.clone(),
+            ];
+            name(&mut script, &both());
+            assert_eq!(script[4]["params"]["body"], json!("Body1 (second)"));
+            // The body isn't known here, so the first part waits far away.
+            let mut script = assembly(step);
+            name(&mut script, &both());
+            assert_eq!(script[2], place("first:1", AWAY));
+        }
+        for step in [
+            json!({"command": "solid.extrude", "params": {"operation": "join", "to": [5.0, 5.0, 10.0]}}),
+            json!({"command": "solid.emboss", "params": {"face": [5.0, 5.0, 10.0]}}),
+        ] {
+            // No field names the body, so the other part goes also when this one's body is known.
+            let mut script = assembly(step);
+            script.remove(5);
+            name(&mut script, &both());
+            assert_eq!(script[2], place("first:1", AWAY));
+        }
+        // One that says it for each face is left alone.
+        let named = json!({"command": "solid.split_face", "params": {
+            "faces": [[5.0, 5.0, 10.0]], "face_bodies": ["Body2 (second)"]}});
+        let mut script = assembly(named.clone());
+        name(&mut script, &both());
+        assert_eq!(script[2], place("first:1", 5.0));
+        assert_eq!(script[6], named);
+    }
+
+    #[test]
+    fn a_flange_stays_on_its_own_sheet() {
+        let sheet = |body: &str| json!({"command": "sheet.flange", "params": {"type": "base", "body_name": body}});
+        let bend = |kind: &str| json!({"command": kind, "params": {"edges": [[30.0, 10.0, 0.0]]}});
+        let mut script = vec![
+            create("first"),
+            sheet("Body1 (first)"),
+            create("second"),
+            sheet("Body1 (second)"),
+            bend("sheet.flange"),
+            bend("sheet.hem"),
+        ];
+        let before = script.clone();
+        name(&mut script, &both());
+        assert_eq!(script[..4], before[..4]);
+        for at in [4, 5] {
+            assert_eq!(script[at]["params"]["body"], json!("Body1 (second)"));
+        }
+        // With a second body in the part, the first part waits far away.
+        let mut script = assembly(bend("sheet.flange"));
+        name(&mut script, &both());
+        assert_eq!(script[2], place("first:1", AWAY));
+        assert!(script[6]["params"].get("body").is_none());
     }
 
     #[test]

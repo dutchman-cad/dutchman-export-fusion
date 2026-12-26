@@ -220,6 +220,43 @@ def test_a_piece_without_a_sketch_curve_is_refused():
     assert "doesn't say which curve" in refused(model(sketch, region(sketch, [Lost()])))
 
 
+def ring(center, radius, token):
+    points = [pt(center[0] + radius * math.cos(a), center[1] + radius * math.sin(a))
+              for a in (math.tau * n / 720 for n in range(721))]
+    made = fakes.sketch_line((0, 0), (1, 0), token)
+    made.geometry = fakes.curve3d('Circle3D', center=pt(*center), radius=radius, evaluator=NS(
+        getParameterExtents=lambda: (True, 0.0, math.tau),
+        getStrokes=lambda low, high, tolerance: (True, points),
+        getPointAtParameter=lambda t: (True, points[round(t / math.tau * 720)])))
+    return made
+
+
+@pytest.mark.parametrize("reached", [True, False])
+def test_a_line_that_ends_inside_a_region_is_no_part_of_its_outline(reached):
+    # Fusion lists the outline, the line from its corner, and the hole the line leads to in one loop.
+    spur = line((0, 0), (1, 1), 'spur')
+    sketch = square([spur])
+    profile = region(sketch, [piece(c) for c in sketch.sketchCurves.sketchLines], area=12 if reached else 9)
+    result = model(sketch, profile)
+    if not reached:
+        assert "a curve is missing" in refused(result)
+        return
+    ref, = result["timeline"][-1]["profiles"]
+    assert [len(loop["curves"]) for loop in ref["loops"]] == [4]
+    x, y = ref["pick_point"]
+    assert 0 < x < 40 and 0 < y < 30
+
+
+def test_a_hole_that_such_a_line_leads_to_is_a_loop_of_its_own():
+    hole = NS(geometry=ring((2, 1.5), .5, 'ring').geometry)
+    sides = [NS(geometry=seg(a, b)) for a, b in (((0, 0), (4, 0)), ((4, 0), (4, 3)), ((4, 3), (0, 3)), ((0, 3), (0, 0)))]
+    spur = NS(geometry=seg((0, 0), (1.6, 1.2)))
+    area = 12 - math.pi / 4
+    found = checks.untangle(NS(areaProperties=lambda: NS(area=area)), [(True, [spur, hole, *sides])])
+    assert [(outer, len(pieces)) for outer, pieces in found] == [(True, 4), (False, 1)]
+    assert checks.untangle(NS(areaProperties=lambda: NS(area=12)), [(True, [spur, hole, *sides])]) is None
+
+
 def test_a_curve_that_cant_be_read_is_said():
     class Dim:
         def __init__(self, curve):

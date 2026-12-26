@@ -5,6 +5,10 @@ step leaves (see start_shape.py). SolidCraft can refuse a step too, but only onc
 the converter then has the finished shape alone. So a part with a step of a kind that SolidCraft
 refuses is read again from behind that step on, and the converter picks the version that works.
 
+A step that the exporter refuses for want of proof can be tried too. The part is then read once more with
+the most likely reading of all such steps, under `trial`. The converter takes it only when SolidCraft
+builds exactly Fusion's bodies from it.
+
 The first reading keeps what it knows behind each such step. A version goes on from there, so it costs
 only the steps that it has. The versions of a part may take TIMES as long as the first reading of its
 steps, and LONGEST at most. Each part has a time of its own, so it loses no version to another part.
@@ -51,8 +55,8 @@ class Reading:
     """One reading of a part. `mark` is the place it goes on from and `part` the part that was read with
     all steps, both None for that reading itself. `until` is when it has to be done."""
 
-    def __init__(self, mark=None, part=None, shapes=None, until=None):
-        self.mark, self.part, self.until = mark, part, until
+    def __init__(self, mark=None, part=None, shapes=None, until=None, trying=False):
+        self.mark, self.part, self.until, self.trying = mark, part, until, trying
         self.shapes = {} if shapes is None else shapes
         self.marks = Marks()
         self.took = 0.0  # seconds for the steps
@@ -62,7 +66,7 @@ class Reading:
 
 # What a version doesn't take over from the first reading: it has its own, or it's set for each step.
 _OWN = {"design", "host_design", "read_only", "warnings", "shapes", "starts", "step_files", "marks", "until", "place",
-        "home", "own_part", "cut_bodies", "offset_part", "later_steps", "checked_sketches"}
+        "trying", "tried", "home", "own_part", "cut_bodies", "offset_part", "later_steps", "checked_sketches"}
 
 
 def _copied(value):
@@ -245,6 +249,11 @@ def of(part):
     return other if isinstance(other, list) else [other] if other else []
 
 
+def every(part):
+    """The part, its other versions, and its trial: whatever has a timeline and warnings."""
+    return [part, *of(part), *([part["trial"]] if part.get("trial") else [])]
+
+
 class Budget:
     """Reads the other versions of a design's parts, each part in the time that its versions may take."""
 
@@ -262,16 +271,20 @@ class Budget:
                 or getattr(component, "parentDesign", None) is None):
             return False
         cuts = _cuts(part["timeline"], ctx.step_places, first.marks.at, first.took)
-        if cuts:
-            self._waiting.append(SimpleNamespace(part=part, first=first, read=read, cuts=cuts,
-                                                 name=getattr(component, "name", "Component")))
-        return bool(cuts)
+        if not cuts and not getattr(ctx, "tried", None):
+            return False
+        self._waiting.append(SimpleNamespace(part=part, first=first, read=read, cuts=cuts,
+                                             name=getattr(component, "name", "Component")))
+        return True
 
     def run(self):
         """Read the versions of the parts that were added, the part with the most steps to save first."""
         waiting, self._waiting = self._waiting, []
-        for each in sorted(waiting, key=lambda each: -each.cuts[0].left):
-            _read_versions(each, self)
+        for each in sorted(waiting, key=lambda each: -each.cuts[0].left if each.cuts else 0):
+            if getattr(each.first.ctx, "tried", None):
+                _read_trial(each, self)
+            if each.cuts:
+                _read_versions(each, self)
 
     def out_of_time(self):
         self._without += 1
@@ -283,6 +296,35 @@ class Budget:
                 f"versions of a part may take {TIMES} times as long as reading its steps did, and {LONGEST / 60:g} "
                 "minutes at most"
                 ] if count else []
+
+
+def _read_trial(each, budget):
+    """Read a part once more with the most likely reading of the steps that Fusion doesn't prove, and put
+    that under "trial" when it has more steps. Whatever goes wrong here costs only the trial."""
+    part, first = each.part, each.first
+    began = now()
+    until = began + min(TIMES * max(first.took, 1.0), LONGEST)
+    try:
+        reading = Reading(shapes=first.shapes, until=until, trying=True)
+        trial = each.read(reading)
+        count = lambda rows, ctx: len({place for place, _ in _step_places(rows, ctx.step_places)})
+        if (reading.ctx.tried and not any(row.get("kind") == "unsupported" and not row.get("suppressed")
+                                          for row in trial["timeline"])
+                and count(trial["timeline"], reading.ctx) > count(part["timeline"], first.ctx)):
+            own = [note for note in part["warnings"] if note not in first.said and note not in trial["warnings"]]
+            part["trial"] = {"timeline": trial["timeline"], "warnings": trial["warnings"] + own,
+                             "tries": list(reading.ctx.tried)}
+        elif reading.ctx.tried:
+            part["warnings"].append(f"Info: {each.name}: trying the most likely reading of "
+                                    f"{', '.join(reading.ctx.tried)} keeps no more steps editable, because a step "
+                                    "after it can't be exported")
+        else:
+            part["warnings"].append(f"Info: {each.name}: its steps that Fusion doesn't prove couldn't be tried: "
+                                    "an earlier step can't be exported")
+    except Exception as exc:
+        why = "it would take too long" if isinstance(exc, OutOfTime) else str(exc) or type(exc).__name__
+        part["warnings"].append(f"Info: {each.name}: its steps that Fusion doesn't prove couldn't be tried: {why}")
+    budget.used += now() - began
 
 
 def _read_versions(each, budget):
@@ -345,13 +387,13 @@ def _shape(text):
 def share_texts(part):
     """Name the row that has the same STEP text, in place of the text, in every version. Call it once
     nothing changes the part's rows any more."""
-    if not of(part):
+    if len(every(part)) == 1:
         return
     known = {}
     for row in [*part["timeline"], part.get("stored")]:
         for body in (row or {}).get("step_bodies", ()):
             known.setdefault((body["name"], _shape(body["step_text"])), {"row": row["id"], "body": body["name"]})
-    for version in of(part):
+    for version in every(part)[1:]:
         for row in version["timeline"]:
             for body in row.get("step_bodies", ()):
                 same = known.get((body["name"], _shape(body["step_text"]))) if "step_text" in body else None

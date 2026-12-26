@@ -2,6 +2,7 @@
 //! model's mass properties.
 
 use crate::runs::{self, Folder, Ran};
+use crate::surfaces::LEFT_OUT;
 use serde_json::{json, Value};
 use solidcraft_emit::{part_name, parts, SINGLE_PART};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,9 +30,11 @@ const STORED_AREA_TOLERANCE: f64 = 1e-3;
 
 /// Where [`run`] puts the part of each component into the assembly it checks.
 const COMPONENTS: &str = "part_of_component";
+/// The parts whose bodies the script writes as finished shapes, whatever steps the model has for them.
+const STORED: &str = "stored_parts";
 
 /// Names the folder where SolidCraft keeps the files it read.
-const IMPORT_CACHE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
+pub const IMPORT_CACHE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
 
 /// The field of a report that says SolidCraft was stopped while it built the script.
 pub const STOPPED: &str = "stopped";
@@ -696,10 +699,13 @@ fn in_model_order(
     let mut order: Vec<Option<Value>> = vec![None; expected.len()];
     // Exact matches first, so that one wrong body does not take a right one's partner. Then the
     // bodies of the same part, so that it doesn't take another wrong body's partner either.
-    for (pass, own) in [
-        (TOLERANCE, false),
-        (f64::INFINITY, true),
-        (f64::INFINITY, false),
+    // A surface that is left out of the finished shape can still come from the part's steps. Then it's an
+    // exact match that no other body needs.
+    for (pass, own, left_out) in [
+        (TOLERANCE, false, false),
+        (TOLERANCE, false, true),
+        (f64::INFINITY, true, false),
+        (f64::INFINITY, false, false),
     ] {
         let parts: Vec<Option<&str>> = actual
             .iter()
@@ -708,7 +714,7 @@ fn in_model_order(
             .collect();
         let mut left: Vec<usize> = (0..actual.len()).collect();
         for (slot, e) in order.iter_mut().zip(expected) {
-            if slot.is_some() {
+            if slot.is_some() || e.get(LEFT_OUT).is_some() != left_out {
                 continue;
             }
             let part = e.get("part").and_then(Value::as_str);
@@ -887,6 +893,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let named = format!("surface body {name}");
         let mut entry = json!({"index": bodies.len(), "name": name, "part": part, "surface": true});
         let mut body_ok = false;
+        let mut imprecise = None;
         if let Some(a) = a {
             let ea = e.get("area_mm2").and_then(Value::as_f64);
             let aa = a.get("area_mm2").and_then(Value::as_f64);
@@ -894,6 +901,11 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 let err = rel_error(aa, ea);
                 body_ok = err <= TOLERANCE;
                 entry["area_mm2"] = json!({"expected": ea, "actual": aa, "rel_error": err});
+                // As for the solids: Fusion's area of a stored shape can be that imprecise.
+                if !body_ok && err <= STORED_AREA_TOLERANCE && only_stored(model, part) {
+                    body_ok = true;
+                    imprecise = Some(err);
+                }
                 if !body_ok {
                     problems.push(format!("{named}: area differs from Fusion (tolerance {TOLERANCE}); see body comparison"));
                 }
@@ -901,6 +913,18 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 problems.push(format!("{named}: area missing"));
             }
             body_ok &= check_box(&named, e, a, &mut entry, &mut problems);
+            // Only the box speaks for such an area, so there has to be one.
+            if body_ok && imprecise.is_some() && entry.get("bounds_mm").is_none() {
+                body_ok = false;
+                problems.push(format!("{named}: area differs from Fusion (tolerance {TOLERANCE}); see body comparison"));
+            }
+            if let (true, Some(off)) = (body_ok, imprecise) {
+                entry["area_mm2"]["imprecise"] = json!(true);
+                let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
+                if noted.insert((part, own)) {
+                    notes.push(sheet_note(model, part, own, off));
+                }
+            }
         } else {
             problems.push(format!("{named}: SolidCraft did not build it"));
             entry["built"] = json!(false);
@@ -948,8 +972,12 @@ fn document_of<'a>(model: &'a Value, part: Option<&str>) -> Option<&'a Value> {
         .map(|(_, document)| document)
 }
 
-/// Whether a part has no step that builds its bodies, only finished shapes from Fusion.
+/// Whether the bodies of a part are finished shapes from Fusion, and no step builds them.
 fn only_stored(model: &Value, part: Option<&str>) -> bool {
+    let key = part.unwrap_or(SINGLE_PART);
+    if list(model, STORED).iter().any(|stored| stored == key) {
+        return true;
+    }
     let rows = document_of(model, part).and_then(|document| document["timeline"].as_array());
     let mut stored = false;
     for row in rows.into_iter().flatten() {
@@ -977,6 +1005,15 @@ fn place_of(model: &Value, part: Option<&str>, body: &str) -> String {
 fn area_note(model: &Value, part: Option<&str>, body: &str, off: f64) -> String {
     format!(
         "Info: {}: this body is Fusion's own finished shape and counts as right, although the area that SolidCraft measures is {:.4}% off the one that Fusion states; its volume, center of mass, and box agree",
+        place_of(model, part, body),
+        off * 100.0
+    )
+}
+
+/// The same for a surface body, which has no volume.
+fn sheet_note(model: &Value, part: Option<&str>, body: &str, off: f64) -> String {
+    format!(
+        "Info: {}: this surface body is Fusion's own finished shape and counts as right, although the area that SolidCraft measures is {:.4}% off the one that Fusion states; its box agrees",
         place_of(model, part, body),
         off * 100.0
     )
@@ -1163,7 +1200,8 @@ pub fn find_cli(explicit: Option<&Path>) -> String {
 }
 
 /// Run `solidcraft-cli eval` on `script` and compare with `model`. `part_of_component` gives the
-/// part of each component of the script; it is empty for a script that is read from a file.
+/// part of each component of the script; it is empty for a script that is read from a file. `stored`
+/// names the parts whose bodies the script writes as finished shapes.
 ///
 /// With `alone`, other SolidCrafts run at the same time. SolidCraft keeps the last files it read in one
 /// folder, where such runs would push out each other's, so this one gets a new folder of its own.
@@ -1172,6 +1210,7 @@ pub fn run(
     script: &Path,
     cli: Option<&Path>,
     part_of_component: &BTreeMap<String, String>,
+    stored: &[&String],
     keep: Option<&Path>,
     alone: bool,
 ) -> Result<Report, String> {
@@ -1184,6 +1223,9 @@ pub fn run(
         .and_then(Value::as_object_mut)
     {
         assembly.insert(COMPONENTS.to_string(), json!(part_of_component));
+    }
+    if let Some(model) = model_json.as_object_mut() {
+        model.insert(STORED.to_string(), json!(stored));
     }
     if let Some(why) = runs::too_many(&read_script(script)) {
         return Ok(not_built(&why));
@@ -1285,6 +1327,16 @@ fn without_steps(path: &Path, script: &Value, range: &Range<usize>) -> Result<Pa
     std::fs::write(&measured, json!({ "commands": commands }).to_string())
         .map_err(|e| format!("cannot write {}: {e}", measured.display()))?;
     Ok(measured)
+}
+
+/// The commands of a script without those that only hide bodies.
+pub fn building_commands(script: &Path) -> Vec<Value> {
+    let script = read_script(script);
+    let mut commands = list(&script, "commands");
+    if let Some(range) = hiding_steps(&script) {
+        commands.drain(range);
+    }
+    commands
 }
 
 fn read_script(script: &Path) -> Value {
@@ -1940,7 +1992,16 @@ echo 'MEASURED'
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let model = write("model.json", &model().to_string());
         let script = write("part.json", &hiding_script().to_string());
-        let report = run(&model, &script, Some(&cli), &BTreeMap::new(), None, false).unwrap();
+        let report = run(
+            &model,
+            &script,
+            Some(&cli),
+            &BTreeMap::new(),
+            &[],
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(report.json["compared"], json!(true), "{}", report.json);
         assert!(!dir.path().join("part.json.measured.json").exists());
         assert_eq!(read_script(&script), hiding_script());
@@ -1980,6 +2041,71 @@ echo 'MEASURED'
             differences(&report.json).parts[SINGLE_PART],
             "SolidCraft did not build surface body Body1"
         );
+    }
+
+    #[test]
+    fn a_surface_that_is_left_out_takes_no_other_ones_place() {
+        let mut model = surface_model();
+        let mut gone = model["surface_bodies"][0].clone();
+        gone["name"] = json!("Gone");
+        gone["area_mm2"] = json!(80.0);
+        gone[LEFT_OUT] = json!(true);
+        model["surface_bodies"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, gone);
+        // 0.05 % off: not an exact match, so it is only paired in the last pass.
+        let report = compared(&model, vec![surface(1000.5, 20.0)]);
+        let found = differences(&report.json).parts[SINGLE_PART].clone();
+        assert!(
+            found.starts_with("SolidCraft did not build surface body Gone"),
+            "{found}"
+        );
+        assert!(!found.contains("80"), "{found}");
+    }
+
+    #[test]
+    fn a_surface_of_a_finished_shape_may_have_a_slightly_different_area() {
+        let mut model = surface_model();
+        model["timeline"] = json!([{"id": "t1", "name": "Body", "kind": "base_step"}]);
+        let report = compared(&model, vec![surface(1000.5, 20.0)]);
+        assert!(report.ok, "{}", report.json);
+        assert!(notes(&report.json)[0].contains("0.0500% off"));
+        assert!(!compared(&model, vec![surface(1000.5, 25.0)]).ok);
+        assert!(!compared(&model, vec![surface(1002.0, 20.0)]).ok);
+    }
+
+    #[test]
+    fn a_surface_without_a_box_has_to_have_the_exact_area() {
+        let mut model = surface_model();
+        model["timeline"] = json!([{"id": "t1", "name": "Body", "kind": "base_step"}]);
+        model["surface_bodies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("bounds_mm");
+        assert!(compared(&model, vec![surface(1000.0, 20.0)]).ok);
+        let report = compared(&model, vec![surface(1000.5, 20.0)]);
+        assert!(!report.ok);
+        assert_eq!(report.json["parts"], json!([SINGLE_PART]));
+    }
+
+    #[test]
+    fn a_surface_that_is_left_out_but_built_by_the_steps_is_found() {
+        let mut model = surface_model();
+        model["surface_bodies"][0][LEFT_OUT] = json!(true);
+        assert!(compared(&model, vec![surface(1000.0, 20.0)]).ok);
+        assert!(!compared(&model, vec![surface(1000.5, 20.0)]).ok);
+    }
+
+    #[test]
+    fn a_part_that_was_switched_to_its_finished_shape_is_compared_as_one() {
+        let mut model = surface_model();
+        model["timeline"] = json!([{"id": "t1", "name": "Pull", "kind": "extrude"}]);
+        assert!(!compared(&model, vec![surface(1000.5, 20.0)]).ok);
+        model[STORED] = json!([SINGLE_PART]);
+        let report = compared(&model, vec![surface(1000.5, 20.0)]);
+        assert!(report.ok, "{}", report.json);
+        assert!(!compared(&model, vec![surface(1002.0, 20.0)]).ok);
     }
 
     #[test]

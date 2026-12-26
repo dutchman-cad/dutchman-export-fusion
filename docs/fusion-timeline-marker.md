@@ -209,7 +209,7 @@ The add-in reads these parts again, and only these. The refused step is treated 
 exported: the shape just after it is stored, and the steps behind it stay editable. The result goes under
 `other`, and `complete` runs once more on the same model. The rest of the model stays as it was read.
 
-- This goes on while SolidCraft refuses another step. The converter runs four times at most in all. No
+- This goes on while SolidCraft refuses another step. The converter runs eight times at most in all. No
   step is asked for twice, and a step that was refused once stays refused.
 - For another shape without a known step, the part is read from behind its last step that changes a body
   and has a step behind it. When that is right, one step earlier is tried too. That makes two tries at most.

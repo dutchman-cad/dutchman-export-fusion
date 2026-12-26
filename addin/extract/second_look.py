@@ -6,6 +6,9 @@ again as if the exporter itself couldn't export the step: the shape just after i
 behind it stay editable (see versions.py). The converter runs once more on the same model with that
 version, in a folder of its own. Its result takes the place of the one before only when it is better, so
 nothing that goes wrong here costs what was there already.
+
+A part can also have a trial (see versions.py), which begins before a step that Fusion doesn't prove. When
+SolidCraft refuses a step of the trial, that is read again in the same way, and is a trial once more.
 """
 
 import json
@@ -17,16 +20,17 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from . import progress, versions
+from . import describe, progress, versions
 from .start_shape import _changes_body, _makes_only
 
 # How often the converter runs on a model in all, the first time included.
-RUNS = 4
+RUNS = 8
 # How many steps of a part are tried when its steps give another shape and SolidCraft names none.
 GUESSES = 2
 # The most seconds that all of this may add to an export. The converter's next run is taken to last as
-# long as the longest one so far, and doesn't begin when it wouldn't end in time.
-SECONDS = 600.0
+# long as the longest one so far, and doesn't begin when it wouldn't end in time. The window shows what is
+# being done, and Cancel keeps the best result.
+SECONDS = 1800.0
 
 
 def _number(step):
@@ -54,6 +58,12 @@ def _begins(part, version):
     found += [_number(row["id"]) for row in version["timeline"]
               if row.get("kind") == "base_step" and str(row["id"]).endswith("_start")]
     return next((number for number in found if number is not None), 0)
+
+
+def _at(others, said):
+    """The version that a note is about, or None. After a trial, the converter counts the part's own steps
+    as one version more, which begins nowhere."""
+    return others[said["version"]] if said.get("version", len(others)) < len(others) else None
 
 
 class _Known:
@@ -89,8 +99,8 @@ class _Known:
         # A version that gives another shape too has the wrong step behind the place where it begins. One
         # that is right shows that the wrong step stands before that place.
         first = max([0, *(_number(ref["step"]) for ref in self.refused),
-                     *(_begins(part, others[each["version"]]) for each in shapes if "version" in each)])
-        end = _begins(part, others[lost["version"]]) if "version" in lost else math.inf
+                     *(_begins(part, _at(others, each)) for each in shapes if _at(others, each))])
+        end = _begins(part, _at(others, lost)) if _at(others, lost) else math.inf
         steps = _steps(part["timeline"])
         tried = {_number(ref["step"]) for ref in self.guessed} | {_begins(part, other) for other in others}
         fitting = [row for number, row in steps
@@ -102,10 +112,11 @@ class _Known:
         return [*self.refused, self.guessed[-1]]
 
 
-def _plan(model, check, known):
+def _plan(model, check, known, trials):
     """What to read again, by the part's key: the steps to do without, and the name that the part has to
-    have, so that no other one is taken for it."""
+    have, so that no other one is taken for it. `trials` gets the keys of those that are read for a trial."""
     asks = {}
+    trials.clear()
     for lost in check["fell_back"]:
         part = _part_of(model, lost["part"])
         if part is None:
@@ -113,12 +124,32 @@ def _plan(model, check, known):
         without = known.setdefault(lost["part"], _Known()).next(part, lost)
         if without:
             asks[lost["part"]] = {"document": part["source"].get("document"), "without": without}
+    for lost in check.get("trials", ()):
+        part = _part_of(model, lost["part"])
+        if part is None or lost["part"] in asks or not part.get("trial"):
+            continue
+        tried = known.setdefault((lost["part"], "trial"), _Known())
+        if tried.learn(lost):
+            asks[lost["part"]] = {"document": part["source"].get("document"), "without": list(tried.refused)}
+            trials.add(lost["part"])
+        else:
+            del part["trial"]  # it would only be built and refused once more
     return asks
+
+
+def _try(part, version):
+    """Make `version` the part's trial, when it has more steps than the part. Gives whether it has."""
+    tries = part.pop("trial")["tries"]
+    if len(_steps(version["timeline"])) <= len(_steps(part["timeline"])):
+        return False
+    part["trial"] = {"timeline": version["timeline"], "warnings": version["warnings"], "tries": tries}
+    versions.share_texts(part)
+    return True
 
 
 def _add(part, version, known):
     """Put a version under the part's `other`, the one with the most steps first. A version that still
-    has a refused step is of no use any more."""
+    has a refused step is of no use any more. Gives True, as there is something new to build."""
     refused = {ref["name"] for ref in known.refused}
     every = [other for other in versions.of(part)
              if not any(row.get("name") in refused for _, row in _steps(other["timeline"]))]
@@ -129,6 +160,7 @@ def _add(part, version, known):
         del every[next(at for at in range(len(every) - 2, -1, -1) if every[at] is not version)]
     part["other"] = every if len(every) > 1 else every[0]
     versions.share_texts(part)
+    return True
 
 
 def _spoils(best, tried):
@@ -211,10 +243,10 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
     aside = None
     best = latest = first = SimpleNamespace(validated=result["validated"], messages=result["messages"],
                                             model=model, check=model.get("check"))
-    known, notes, said, parts = {}, [], [], set()
+    known, notes, said, parts, trials = {}, [], [], set(), set()
     try:
         for _ in range(RUNS - 1):
-            asks = _plan(source, latest.check, known) if latest.check else {}
+            asks = _plan(source, latest.check, known, trials) if latest.check else {}
             if not asks:
                 break
             if clock() - began + took > SECONDS:
@@ -235,8 +267,11 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 notes.append(f"Info: {asks[key]['document']}: it couldn't be read again without {names}: {why}")
             if not found["versions"]:
                 continue  # another step may be left to try
-            for key, version in found["versions"].items():
-                _add(_part_of(source, key), version, known[key])
+            more = [_try(_part_of(source, key), version) if key in trials
+                    else _add(_part_of(source, key), version, known[key])
+                    for key, version in found["versions"].items()]
+            if not any(more):
+                continue
             if aside is not None:
                 shutil.rmtree(aside, ignore_errors=True)
             aside = _own_folder(script)
@@ -248,6 +283,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                              "body that was right before is right then. The result from before that is kept")
                 break
             latest = tried
+            describe.learn(tried.model)
             if tried.check["editable_steps"] > best.check["editable_steps"]:
                 _swap_in(aside, script)
                 best = tried

@@ -37,8 +37,8 @@ def options(feature):
     shares = param_value(getattr(feature, "distanceOne", None), 1.0), param_value(getattr(feature, "distanceTwo", None))
     one, two = (None if share is None else float(share) for share in shares)
     for share in (one, two or 0.0):
-        if not -1e-12 <= share <= 1 + 1e-12:
-            raise Unsupported(f"partial sweep: a share of {share:g} of its path isn't between 0 and 1")
+        if not -1e-12 <= share < math.inf:
+            raise Unsupported(f"partial sweep: a share of {share:g} of its path isn't 0 or more")
     twist, taper = (formulas.derived(0.0, angle) if abs(angle) <= 1e-9 else angle for angle in (twist, taper))
     if any(items(getattr(feature, key, None)) for key in ("guideSurface", "guideSurfaces")):
         raise Unsupported("sweep with a guide surface: SolidCraft's sweep has no guide surface, which "
@@ -46,6 +46,8 @@ def options(feature):
     rail = items(getattr(feature, "guideRail", None))
     asked = SimpleNamespace(twist=twist, taper=taper, one=one, two=two, shares=shares, rail=rail,
                             partial=abs(one - 1) > 1e-12 or abs(two or 0.0) > 1e-12)
+    # A path has no more than all of itself. The end faces show whether Fusion stopped there too.
+    asked.one, asked.two = min(one, 1.0), None if two is None else min(two, 1.0)
     if twist and taper:
         raise Unsupported("sweep with a taper angle and a twist: it isn't known whether the sides lean "
                           "before or after they turn")

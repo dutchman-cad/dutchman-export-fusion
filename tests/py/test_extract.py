@@ -3016,6 +3016,23 @@ def test_chains_that_stay_refused(picks, options, message):
         _variable_round(picks, .1, .2, **options)
 
 
+@pytest.mark.parametrize('picks,options,message', [
+    pytest.param(*case[1:], id=case[0]) for case in _refused_chains() if case[0] in ('corner', 'curved side')])
+def test_a_chain_that_nothing_proves_is_tried_from_both_ends(picks, options, message):
+    from extract.features import guess_variable_fillets
+    said = []
+    ctx = NS(read_only=False, tries=lambda name, why: said.append(why) or True)
+    entry = _variable_round(picks, .1, .2, ctx=ctx, **options)
+    assert message in said[0]
+    guess_variable_fillets(entry)
+    assert '_guess' not in entry
+    way, = entry['other_ways']
+    turned, = way['steps']
+    assert way['if_shape_differs'] and 'run another way' in way['note']
+    assert (entry['edge_sets'][0]['radius_mm'], entry['radius2_mm']) == pytest.approx((1, 2))
+    assert turned['start'] != entry['start'] and 'other_ways' not in turned
+
+
 def _rail(at):
     """An edge of a face through the points at(0) to at(1), in cm."""
     return obj('BRepEdge', evaluator=NS(
@@ -4728,8 +4745,9 @@ def test_a_model_face_boundary_lies_in_its_plane_as_closely_as_fusion_states(awa
         assert f"leaves its plane by {away * 10:.2g} mm" in entry['reason']
 
 
-def axis_beside(origin, x, y, start=(0, 0), end=(0, 2)):
+def axis_beside(origin, x, y, start=(0, 0), end=(0, 2), reading=None):
     """The box's profile, revolved about the first line of a second sketch: both sketches have an l1."""
+    from extract.model import _extract_part
     line = fakes.sketch_line(start, end, "guide")
     guide = fakes.fake_sketch("skg", lines=[line])
     guide.transform = fakes.transform(origin, x, y, geometry_cross(x, y))
@@ -4739,7 +4757,8 @@ def axis_beside(origin, x, y, start=(0, 0), end=(0, 2)):
                angleOne=fakes.param(math.pi))
     design.timeline = fakes.Timeline([fakes.timeline_object(own, "Sketch1"), fakes.timeline_object(guide, "Guide"),
                                       fakes.timeline_object(turn, "Revolve1")])
-    return extract_design(fakes.fake_app(), design)
+    return extract_design(fakes.fake_app(), design) if reading is None else _extract_part(
+        fakes.fake_app(), design, reading=reading)
 
 
 def geometry_cross(a, b):
@@ -4766,6 +4785,27 @@ def test_a_revolve_axis_in_another_sketch_is_not_taken_for_a_line_of_the_profile
 def test_a_revolve_axis_in_another_sketch_must_lie_in_the_profile_plane(origin, x, y):
     entry = axis_beside(origin, x, y)["timeline"][-1]
     assert entry["kind"] == "unsupported" and "does not lie in the profile plane" in entry["reason"]
+
+
+@pytest.mark.parametrize("y", [(0, 1, 0), (0, 0.8, 0.6)])
+def test_a_revolve_axis_beside_the_profile_plane_is_tried_where_it_falls_onto_it(y):
+    from extract import versions
+    plain, trial = versions.Reading(), versions.Reading(trying=True)
+    assert axis_beside((-1, 0, 1), (1, 0, 0), y, reading=plain)["timeline"][-1]["kind"] == "unsupported"
+    assert plain.ctx.tried == ["Revolve1"]
+    own, _guide, entry = axis_beside((-1, 0, 1), (1, 0, 0), y, reading=trial)["timeline"]
+    assert entry["kind"] == "revolve", entry
+    line = next(row for row in own["lines"] if row["id"] == entry["axis"]["entity"])
+    assert line["start"] == pytest.approx([-10, 0]) and line["end"] == pytest.approx([-10, 1])
+    assert entry["axis"]["point"] == pytest.approx([-10, 0, 0])
+    assert entry["axis"]["direction"] == pytest.approx([0, 1, 0])
+
+
+def test_a_revolve_axis_square_to_the_profile_plane_isnt_tried():
+    from extract import versions
+    trial = versions.Reading(trying=True)
+    assert axis_beside((-1, 0, 1), (1, 0, 0), (0, 0, 1), reading=trial)["timeline"][-1]["kind"] == "unsupported"
+    assert trial.ctx.tried == []
 
 
 def test_nonplanar_model_face_extrude_refuses():
@@ -5880,6 +5920,88 @@ def test_joined_copies_need_a_body_of_just_two_halves(volume, center, operations
             _order(before, after, operations, True, cut)
     else:
         assert _order(before, after, operations, True, cut) == ('joined', None)
+
+
+def test_a_mirror_of_faces_that_an_offset_moved_is_tried_with_the_step_behind_it():
+    hole = {'id': 'h', 'name': 'Hole1', 'kind': 'hole'}
+    push = {'id': 'o', 'name': 'Push1', 'kind': 'offset_faces', 'suppressed': False, 'distance_mm': 2.0,
+            'faces': [[10.0, 2.0, 3.0]], '_tangent': {}}
+    chamfer = {'id': 'c', 'name': 'Chamfer1', 'kind': 'chamfer'}
+    was, now, other = _hole_wall(1), _hole_wall(1), _hole_wall(3)
+    steps = [(None, _made_hole([was]), hole), (None, obj('ChamferFeature', name='Chamfer1', faces=[was]), chamfer)]
+    makers = features.makers_of([was], steps)
+    assert [entry['name'] for *_, entry in makers] == ['Hole1']  # a chamfer can't be repeated
+    moved = (None, obj('OffsetFacesFeature', name='Push1', faces=[now]), push)
+    offsets, rest = features.before_offsets([*steps, moved], [now, other], {'Push1': makers})
+    assert offsets == [(push, makers)] and rest == [other]
+    entry = {'id': 'm', 'name': 'Mirror1', 'kind': 'mirror', 'plane': {'origin': [20, 0, 0], 'normal': [1, 0, 0]}}
+    features.mirror_offsets(entry, [push])
+    assert entry['_more_steps'] == [{'id': 'm_offset1', 'name': 'Mirror1_offset1', 'kind': 'offset_faces',
+                                     'suppressed': False, 'distance_mm': 2.0, 'faces': [[30.0, 2.0, 3.0]]}]
+
+
+def test_a_mirror_of_pushed_faces_becomes_a_mirror_and_an_offset_in_a_trial():
+    from extract import versions
+    from extract.model import _extract_part
+    was, now = _hole_wall(1), _hole_wall(1)
+    was.body = now.body = NS(name='Body1')
+    was.pointOnFace, was.edges = pt(1.2, 1, 0.5), []
+    was.evaluator = NS(getNormalAtPoint=lambda at: (True, pt(-1, 0, 0)))
+
+    class Component:
+        entityToken = 'here'
+
+        @property
+        def bRepBodies(self):
+            past = design.timeline.markerPosition == design.timeline.count
+            return [NS(name='Body1', faces=[now] + ([_hole_wall(3)] if past else []))]
+    part = Component()
+    push = obj('OffsetFacesFeature', name='Push1', inputFaces=[was], distance=fakes.param(0.1), faces=[now],
+               parentComponent=part)
+    mirror = obj('MirrorFeature', inputEntities=[now], parentComponent=part,
+                 mirrorPlane=obj('ConstructionPlane', geometry=NS(origin=pt(2, 0, 0), normal=pt(1, 0, 0))))
+    design, _ = box_design([fakes.timeline_object(_made_hole([was]), 'Hole1'), fakes.timeline_object(push, 'Push1'),
+                            fakes.timeline_object(mirror, 'Mirror1')])
+    plain = versions.Reading()
+    push_row, entry = _extract_part(fakes.fake_app(), design, reading=plain)['timeline'][-2:]
+    assert push_row['kind'] == 'offset_faces', push_row['reason']
+    assert entry['kind'] == 'unsupported' and "can't be repeated as a feature" in entry['reason']
+    assert plain.ctx.tried == ['Mirror1']
+    rows = _extract_part(fakes.fake_app(), design, reading=versions.Reading(trying=True))['timeline']
+    assert [(row['kind'], row['name']) for row in rows[-3:]] == [
+        ('offset_faces', 'Push1'), ('mirror', 'Mirror1'), ('offset_faces', 'Mirror1_offset1')]
+    assert rows[-2]['features'] == ['Hole1'] and rows[-1]['distance_mm'] == 1
+
+
+def _tried_makers(steps, selected):
+    """The features a pattern of faces repeats when it is tried, and why it isn't certain."""
+    said = []
+    earlier = [(None, step, {'name': name, 'kind': kind, 'operation': operation})
+               for name, step, kind, operation in steps]
+    made = features.face_makers(selected, earlier, tries=lambda why: said.append(why) or True)
+    return [step[1] for step, _ in made], said
+
+
+def test_a_tried_pattern_of_faces_repeats_the_step_that_made_them():
+    faces, wall = _pocket_faces(0.5), _hole_wall(1)
+    pocket, hole = _made_pocket(faces), _made_hole([wall])
+    fillet = obj('FilletFeature', name='Fillet1', faces=[wall])
+    made, said = _tried_makers([('Pocket1', pocket, 'extrude', 'cut')], faces[1:])
+    assert made == [pocket] and 'only some of the faces of Pocket1 are selected' in said[0]
+    made, said = _tried_makers([('Hole1', hole, 'hole', 'cut'), ('Fillet1', fillet, 'fillet', 'cut')], [wall])
+    assert made == [hole] and 'Hole1 and Fillet1 both made or changed' in said[0]
+
+
+def test_a_pattern_of_some_faces_is_tried_with_the_whole_step():
+    from extract import versions
+    from extract.model import _extract_part
+    faces = _pocket_faces(0.5)
+    design, _ = box_design([fakes.timeline_object(_made_pocket(faces), 'Pocket1'),
+                            fakes.timeline_object(_edge_pattern(inputEntities=faces[1:]), 'Copies')])
+    reading = versions.Reading(trying=True)
+    entry = _extract_part(fakes.fake_app(), design, reading=reading)['timeline'][-1]
+    assert entry['kind'] == 'rectangular_pattern' and entry['parameters'] == {'features': ['Pocket1'], **_ROW}
+    assert reading.ctx.tried == ['Copies']
 
 
 def test_pattern_of_part_of_a_features_faces_is_refused():

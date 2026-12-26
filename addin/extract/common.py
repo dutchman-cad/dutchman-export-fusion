@@ -203,6 +203,10 @@ class Context:
         self.own_part = None
         # The bodies of this part that such a step changes, else None.
         self.cut_bodies = None
+        # Name of an offset of faces -> the rows of `done` whose faces it moved, only in a trial (see `tries`).
+        self.offset_makers = {}
+        # The entries of the offsets that the mirror being read has to repeat.
+        self.repeated_offsets = []
         # Fusion feature name -> the names of the steps it was split into, or None when a
         # pattern can't name them, or a text that says why it can't be repeated.
         self.split_steps = {}
@@ -225,6 +229,10 @@ class Context:
         self.until = None
         # The versions.Without of a reading that does without steps that SolidCraft refused, else None.
         self.without = None
+        # Whether this reading may take a step that only SolidCraft can prove, and the names of the steps
+        # where that would help or did (see `tries`).
+        self.trying = False
+        self.tried = []
         # The place in the timeline of the step being read, and the place of each step by its id.
         self.place = None
         self.step_places = {}
@@ -249,6 +257,17 @@ class Context:
 
     def warn(self, text):
         self.warnings.append(text)
+
+    def tries(self, name, why):
+        """Whether the most likely reading of the step `name` may be taken, although `why` says that Fusion
+        doesn't prove it. Only a trial of the part may: the converter keeps that one only when SolidCraft
+        builds exactly Fusion's bodies from it (see versions.py)."""
+        if name not in self.tried:
+            self.tried.append(name)
+        if self.trying:
+            self.warn(f"Info: {name}: {why}. The most likely reading is used, because the part SolidCraft builds "
+                      "with it matches Fusion's")
+        return self.trying
 
 
 def curve_weights(curve):

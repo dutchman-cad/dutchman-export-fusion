@@ -4654,3 +4654,34 @@ def test_the_note_of_a_skipped_joint_names_the_sideways_value_that_fusion_refuse
     joints, notes = exported(refusing(top_joint(turn(bounds()), moved=(.3, 0, 0)), 'angleX'))
     assert joints == []
     assert notes[0].endswith("does not match where the parts stand; Fusion doesn't give its angleX; skipped")
+
+
+def refused_by_solidcraft(model, name):
+    key, = model['assembly']['documents']
+    return {**model, 'check': {'fell_back': [{'part': key, 'refused': [{'step': 't2', 'name': name, 'why': 'no'}]}]}}
+
+
+def test_a_refused_step_of_a_linked_design_is_described_in_its_own_design(monkeypatch):
+    from extract import describe, runner
+    app, host, leaf, own, _ = openable(monkeypatch)
+    model = open_and_extract(app, host)
+    step = linked_part(model)['timeline'][-1]['name']
+    model = refused_by_solidcraft(model, step)
+    describe.learn(model)
+    notes, log = [], len(app.log)
+    said = runner.reading_steps(app, host, True)(model, notes)
+    row, = said['steps']
+    assert row['type'] == 'ExtrudeFeature' and 'not described' not in row
+    assert [event for event, *_ in app.log[log:]] == ['open', 'close'] and notes == []
+    # Without the user's yes, no other design is opened, and the file says what it lacks.
+    said = runner.reading_steps(app, host)(model, notes)
+    assert (said['steps'], said["steps of linked designs that couldn't be opened for this"]) == ([], 1)
+    assert len(app.log) == log + 2
+
+
+def test_a_linked_design_whose_steps_are_all_editable_is_not_opened_again(monkeypatch):
+    from extract import runner
+    app, host, leaf, own, _ = openable(monkeypatch)
+    model = open_and_extract(app, host)
+    log = len(app.log)
+    assert runner.reading_steps(app, host, True)(model, []) is None and len(app.log) == log

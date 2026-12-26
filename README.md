@@ -148,6 +148,8 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
    `<design>.sc` beside the script: open that file in SolidCraft. No existing file is ever replaced;
    the new files get the next free name, such as `<design> (2).sc`. Without SolidCraft, the report
    says that the steps weren't checked.
+   If steps couldn't stay editable, `<design>.steps-to-report.json` describes them without names.
+   They can then be rebuilt from it. Read it before you share it: nothing is sent by itself.
 
 The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
 full path) chooses another one; without either, it looks on `PATH`.

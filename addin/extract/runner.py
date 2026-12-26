@@ -18,6 +18,7 @@ from . import progress
 
 PROGRAM = "dutchman-export-fusion"
 SCRIPT_SUFFIX = ".solidcraft.json"
+STEPS_SUFFIX = ".steps-to-report.json"  # what write_steps writes
 
 
 def model_path_for(script_path):
@@ -119,7 +120,7 @@ def free_script_path(chosen):
 
     def taken(path):
         ours = (os.path.basename(path) + SCRIPT_SUFFIX + ".").lower()
-        return (any(os.path.lexists(path + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json"))
+        return (any(os.path.lexists(path + suffix) for suffix in (".sc", SCRIPT_SUFFIX, ".model.json", STEPS_SUFFIX))
                 or any(name.startswith(ours) for name in there))
     free, number = base, 2
     while taken(free):
@@ -133,7 +134,7 @@ def written_files(script_path):
     folder, name = os.path.split(os.path.abspath(script_path))
     base = os.path.basename(model_path_for(name))[: -len(".model.json")]
     try:
-        return {each for each in os.listdir(folder) if each.startswith((base + ".model.json", base + ".solidcraft."))}
+        return {each for each in os.listdir(folder) if each.startswith((base + ".model.json", base + ".solidcraft.", base + STEPS_SUFFIX))}
     except OSError:
         return set()
 
@@ -343,13 +344,17 @@ def _complete(program, cli, model, script_path, keep, runner):
                            check=saved.get("check"))
 
 
-def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which, again=None):
+def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which, again=None,
+                 describing=None):
     """Write model.json, then make the script. With solidcraft-cli, `complete` also compares each
     part with Fusion and brings the parts that differ, or that SolidCraft stops at, over as their
     finished shape.
 
     `again` (see `reading_again`) reads parts once more in Fusion, without a step that SolidCraft
     refused, so that the steps behind it can stay editable. Without it the first result is the last.
+
+    `describing` (see `reading_steps`) gives the descriptions of the steps that didn't stay editable. They
+    are written to a file of their own beside the script.
 
     Returns a dict: model_path, script_path, emitted, validated (True, False or
     None when nothing was compared), messages (sentences for the person).
@@ -391,6 +396,8 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
             result.update(emitted=True, validated=done.validated, messages=done.messages)
             model.clear()
             model.update(done.model)
+            from . import describe
+            describe.learn(model)
             if again is not None and done.check:
                 from .second_look import look_again
 
@@ -399,6 +406,7 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
                     tried = _complete(program, cli, changed, path, checked_design(path, design), runner)
                     return None if isinstance(tried, str) else tried
                 look_again(result, model, source, again, complete, took)
+            write_steps(result, model, describing)
             if result["validated"] is False:
                 result["messages"].append("The script built in SolidCraft does not match the Fusion bodies.")
             return result
@@ -413,6 +421,8 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
         model.update(json.load(saved))
     _say(result, "\n".join(line for line in (done.stderr or "").splitlines() if NOT_CHECKED not in line))
     result["messages"].append(unchecked)
+    # Without a check these are the steps that the exporter itself refused.
+    write_steps(result, model, describing)
     return result
 
 
@@ -817,13 +827,14 @@ def _has_bodies(design):
         return True
 
 
-def extract_preserving_design(app, design, extractor=None, open_linked=False):
+def extract_preserving_design(app, design, extractor=None, open_linked=False, first=True):
     """ROG and the UI share this guard; errors and cancellation also run it.
 
     `open_linked` then opens linked designs for their steps, after the assembly has been read and
     found unchanged. An `extractor` of the caller's own gets the list for that as `later`.
+    `first` is False for another look at a design that was read before.
     """
-    from . import on_screen, scratch, stray
+    from . import describe, on_screen, scratch, stray
     from .common import timeline_of
     # A linked design is read by a run of its own inside the export's. That one uses the export's
     # scratch document and leaves opening, closing, and the notes to it.
@@ -831,6 +842,8 @@ def extract_preserving_design(app, design, extractor=None, open_linked=False):
     timeline = timeline_of(design)
     was_modified = _modified(app)
     stray.forget()
+    if outer is None and first:
+        describe.begin()
     # Where everything stands is noted before anything is touched: opening a group can already undo a
     # move that was never captured, and then nothing would show that a part had stood elsewhere.
     stands = joint_poses(design), placements(design)
@@ -911,8 +924,67 @@ def reading_again(app, design, open_linked=False):
         def read(app, design, later=None):
             from .model import extract_design
             return extract_design(app, design, later=later, again=asks)
-        return extract_preserving_design(app, design, read, open_linked)
+        return extract_preserving_design(app, design, read, open_linked, first=False)
     return again
+
+
+def references(design, document):
+    """The references to linked designs that the occurrences of `design` show."""
+    from . import linked
+    from .common import items
+    found = linked.References(document)
+    # A design inside another linked one gives no reference here; `find` looks for it in the document's list.
+    for occurrence in items(getattr(design.rootComponent, "occurrences", None)):
+        try:
+            found.note(occurrence, occurrence.component)
+        except RuntimeError:
+            continue
+    return found
+
+
+def reading_steps(app, design, open_linked=False):
+    """What `export_files` takes as `describing`: it describes steps of `design`, behind the same guard as
+    the first reading (see describe.py). `open_linked` then opens the linked designs that have such steps.
+    What the user should know about those goes to `notes`."""
+    document = getattr(app, "activeDocument", None)
+
+    def describing(model, notes):
+        from . import describe, linked
+        if getattr(app, "activeDocument", None) != document:
+            raise RuntimeError("another document is active now")
+        report = describe.Report(app, model, progress.current().check)
+        if any(describe.wanted(design, model)):
+            def read(app, design, later=None):
+                report.read(design)
+                return {"warnings": []}
+            told = extract_preserving_design(app, design, read, first=False)
+            if told.get("error"):
+                raise RuntimeError(told["error"])
+            # What this look at the design couldn't put back, the user has to know.
+            notes += [text for text in told.get("warnings", []) if text not in notes]
+        for name, component, count in describe.linked_designs(design, model):
+            if report.full():
+                report.late += count
+                continue
+            row = dict(did=name, design=name, name=name, warning=None, id=None)
+            done = []
+
+            def reader(source, name=name, done=done):
+                done.append(name)
+                report.read(source, name)
+                return (lambda _: (None, None)), None
+            if open_linked:
+                try:
+                    row["reference"] = references(design, document).find(component)
+                except linked.Unusable as why:
+                    row["why"] = str(why)
+                said = []
+                linked.read_linked(app, [row], reader, said)
+                if done:  # else the first reading has told why
+                    notes += [text for text in said if text not in notes]
+            report.unopened += 0 if done else count
+        return report.said()
+    return describing
 
 
 def put_back(poses, places):
@@ -1073,6 +1145,37 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, 
 _AS_STORED = ("kept as stored geometry", "kept as stored shape", "is part of the stored geometry")
 # Notes about a step that is exported, with a small difference. Nothing is skipped there.
 _EXPORTED_ANYWAY = ("SolidCraft a pointed corner",)
+
+
+def write_steps(result, model, describing):
+    """Write the descriptions of the steps that didn't stay editable beside the script, if there are any."""
+    if describing is None:
+        return
+    from . import describe
+    told = progress.current()
+    try:
+        told.stage(progress.DESCRIBING)
+        said = describing(model, result["messages"])
+        if not said:
+            return
+        path = os.path.join(os.path.dirname(result["script_path"]),
+                            os.path.basename(model_path_for(result["script_path"]))[: -len(".model.json")] + STEPS_SUFFIX)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write(describe.text_of(said))
+    except progress.Canceled as canceled:
+        told.resume()
+        result["messages"] += [*canceled.notes, "Describing the steps that aren't editable was canceled. The export itself is complete."]
+        return
+    except Exception as exc:
+        # The export is done by now, and this file is only extra.
+        result["messages"].append("The steps that aren't editable couldn't be described: " + (str(exc) or type(exc).__name__))
+        return
+    result["steps_path"] = path
+    count = len(said["steps"])
+    result["messages"].append(
+        f"{count} step{'s' if count != 1 else ''} couldn't stay editable. {os.path.basename(path)} describes "
+        f"{'them' if count != 1 else 'it'} without names, so that {'they' if count != 1 else 'it'} can be rebuilt and fixed. "
+        "Read it, then share it if you like: nothing is sent by itself.")
 
 
 def export_summary(model):

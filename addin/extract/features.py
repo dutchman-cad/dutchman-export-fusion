@@ -1072,9 +1072,13 @@ def _profile_refs(profile_or_collection, ctx):
         found = items(prof.profileLoops)
         if not found:
             raise Unsupported(f"sketch {sketch_name}: Fusion lists no outline for a region")
-        for loop in found:
+        listed = [(bool(loop.isOuter), items(loop.profileCurves)) for loop in found]
+        cleared = None
+        if all(pieces for _outer, pieces in listed) and any(
+                outline_check.check_loop(pieces, sketch_name)[0] for _outer, pieces in listed):
+            cleared = outline_check.untangle(prof, listed)
+        for outer, pieces in cleared or listed:
             curves = []
-            pieces = items(loop.profileCurves)
             if not pieces:
                 raise Unsupported(f"sketch {sketch_name}: Fusion lists no curves for an outline of a region")
             for pc in pieces:
@@ -1100,16 +1104,25 @@ def _profile_refs(profile_or_collection, ctx):
                 raise Unsupported(open_loop)
             if note:
                 ctx.warn(note)
-            chains.append((bool(loop.isOuter), chain))
-            loops.append({"outer": bool(loop.isOuter), "curves": curves})
+            chains.append((outer, chain))
+            loops.append({"outer": outer, "curves": curves})
         wrong_area = outline_check.check_area(prof, chains, sketch_name)
         if wrong_area:
             raise Unsupported(wrong_area)
         ref = {"loops": loops}
+        if cleared:
+            # The line inside the region stays in the sketch, so only a point names the region.
+            inside = _interior_point(SimpleNamespace(profileLoops=[
+                SimpleNamespace(profileCurves=pieces) for _outer, pieces in cleared]))
+            if inside is None:
+                raise Unsupported(f"sketch {sketch_name}: a line ends inside a region, and no point proves "
+                                  "which region it is")
+            ref["pick_point"] = [units.cm_to_mm(value) for value in inside]
+            ctx.warn(f"Info: sketch {sketch_name}: a line that ends inside a region isn't part of its outline")
         # A centroid is an exact region pick only when it is inside that profile.
         # Fusion provides the centroid in sketch coordinates. Keep loop picks for
         # holes and other regions whose centroid can lie outside the material.
-        if len(loops) == 1:
+        if len(loops) == 1 and not cleared:
             try:
                 if _centroid_inside(prof):
                     center = prof.areaProperties().centroid
@@ -1704,7 +1717,7 @@ def _through_proofs(feature, ctx, profiles, start_offset, open_side, same_way, t
         return None, None  # an intersect keeps the way it is stated with
     if open_side:
         return {**proof, "reach": open_side}, None
-    return None, {**proof, "way": way, "near": near}
+    return None, {**proof, "way": way, "near": near, "back": back}
 
 
 def side_without_curve(feature, entry, sketch):
@@ -1909,10 +1922,17 @@ def _revolve_entry(feature, tid, name, suppressed, ctx, sketch_id, refs):
         normal = [x[1]*y[2]-x[2]*y[1], x[2]*y[0]-x[0]*y[2], x[0]*y[1]-x[1]*y[0]]
         delta = [a-b for a, b in zip(point, plane["origin"])]
         dot = lambda a, b: sum(u*v for u, v in zip(a, b))
-        if abs(dot(delta, normal)) > 1e-6 or abs(dot(direction, normal)) > 1e-8:
-            raise Unsupported("revolve axis does not lie in the profile plane")
         start = [dot(delta, x), dot(delta, y)]
-        end = [start[0]+dot(direction, x), start[1]+dot(direction, y)]
+        along = [dot(direction, x), dot(direction, y)]
+        if abs(dot(delta, normal)) > 1e-6 or abs(dot(direction, normal)) > 1e-8:
+            # Most likely the profile turns about the axis as it falls square onto the plane. SolidCraft has to prove it.
+            why = "revolve axis does not lie in the profile plane"
+            if math.hypot(*along) < 1e-6 or not ctx.tries(name, why):
+                raise Unsupported(why)
+            along = [v / math.hypot(*along) for v in along]
+            point = [o + start[0] * a + start[1] * b for o, a, b in zip(plane["origin"], x, y)]
+            direction = [along[0] * a + along[1] * b for a, b in zip(x, y)]
+        end = [start[0] + along[0], start[1] + along[1]]
         axis_id = "axis_" + tid
         sketch["lines"].append({"id": axis_id, "start": start, "end": end, "construction": True})
         ctx.still_sketches.add(sketch_id)  # the axis isn't the sketch's own, and stays where it is
@@ -2142,6 +2162,11 @@ def _fillet_set_edges(edge_set, feature, label, ctx=None):
     return found
 
 
+def _tries(ctx, name, why):
+    """Whether this reading of the part may take a step that Fusion doesn't prove (see Context.tries)."""
+    return hasattr(ctx, "tries") and ctx.tries(name, why)
+
+
 def _split_fillet_sets(feature, sets, entry, ctx):
     """Edge sets that one step can't hold, as one step each.
 
@@ -2152,7 +2177,8 @@ def _split_fillet_sets(feature, sets, entry, ctx):
     for number, (edge_set, fields) in enumerate(sets, 1):
         label = f"{type_name(edge_set)} {number}"
         # A set with a changing radius can be several chains, which are one step each.
-        edges = ([row.edge for row in fields["_law"][1]] if "_law" in fields
+        chain = fields.get("_law") or fields.get("_guess")
+        edges = ([row.edge for row in chain[1]] if chain
                  else _fillet_set_edges(edge_set, feature, label, ctx))
         ends = []
         for edge in edges:
@@ -2658,7 +2684,7 @@ def find_rounding(feature, tid, name, kind, bodies):
     return entry
 
 
-def settle_rounding(entry, bodies):
+def settle_rounding(entry, bodies, ctx=None):
     """The edges that are gone from the part's `bodies` just after the step are the ones it rounded,
     if its new faces prove it: as many as edges, each where one edge's round or flat belongs."""
     size, found, meet = entry.pop("_derived")
@@ -2680,7 +2706,9 @@ def settle_rounding(entry, bodies):
                      if _on_face(face, middle, normal)} for _, middles, _ in gone]
             if (not gone or len(faces) - before != len(gone) or any(len(hit) != 1 for hit in hits)
                     or len(set().union(*hits)) != len(gone)):
-                raise Unsupported(f"{why}the faces of {name} after it don't prove them")
+                said = f"{why}the faces of {name} after it don't prove them"
+                if not gone or not _tries(ctx, entry["name"], said):
+                    raise Unsupported(said)
             points += [point for point, _, _ in gone]
     except ImportError:
         raise Unsupported(why + "Fusion's geometry module is unavailable") from None
@@ -2881,10 +2909,16 @@ def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
     for chain in chains:
         picked = next(edge for edge in edges if any(edge is known.edge for known in chain))
         radius, law = _law_fields(radii, chain[0].start, chain[-1].end)
-        proof = _chain_proof(chain, radii, len(chains) > 1, suppressed, ctx)
+        guess = None
+        try:
+            proof = _chain_proof(chain, radii, len(chains) > 1, suppressed, ctx)
+        except Unsupported as why:
+            if suppressed or getattr(ctx, "read_only", False) or not _tries(ctx, str(getattr(feature, "name", "")), str(why)):
+                raise
+            proof, guess = None, (radii, chain)
         found.append((units.point3_mm(picked.pointOnEdge), radius, {
             "fillet_type": "variable", "tangent_chain": len(chain) > 1, **law,
-            **({"_law": proof} if proof else {})}))
+            **({"_law": proof} if proof else {}), **({"_guess": guess} if guess else {})}))
     return found
 
 
@@ -3075,7 +3109,30 @@ def _prove_radii(chain, radii, borders):
                               f"is only known to be from {low:.4f} to {high:.4f} mm: {why}"))
 
 
-def settle_variable_fillets(feature, entry):
+def _law_ways(step, radii, chain):
+    """The other ways to run the radii of a variable fillet: from the other end, and changing smoothly."""
+    ways, start, end = [], chain[0].start, chain[-1].end
+    for smooth in (False, True) if len(radii) > 2 else (False,):
+        for ends in ((start, end), (end, start)):
+            own = {key: value for key, value in step.items()
+                   if key not in ("mid", "smooth", "start", "radius2_mm", "other_ways", "_more_steps", "_guess")}
+            radius, law = _law_fields(radii, *ends)
+            own["edge_sets"] = [{**step["edge_sets"][0], "radius_mm": radius}]
+            own.update(law, **({"smooth": True} if smooth else {}))
+            ways.append({"steps": [own], "if_shape_differs": True,
+                         "note": f"Info: {step['name']}: its radii run another way than read first"})
+    return ways[1:]
+
+
+def guess_variable_fillets(entry):
+    """Give each variable fillet that nothing proves the other ways its radii can run."""
+    for step in (entry, *entry.get("_more_steps", [])):
+        guess = step.pop("_guess", None)
+        if guess:
+            step["other_ways"] = _law_ways(step, *guess)
+
+
+def settle_variable_fillets(feature, entry, ctx=None):
     """Prove from the finished round where the radii of each variable set in `entry` are, and from
     which end they run. The marker is just after the step. Where the proof isn't needed, a round
     that shows nothing leaves the set as it is. Returns the notes for the report.
@@ -3093,9 +3150,11 @@ def settle_variable_fillets(feature, entry):
     for step, (radii, chain, needed) in steps:
         try:
             backward, smooth = _prove_radii(chain, radii, borders)
-        except Unsupported:
+        except Unsupported as why:
             if needed:
-                raise
+                if not _tries(ctx, entry["name"], str(why)):
+                    raise
+                step["_guess"] = radii, chain
             continue
         ends = (chain[0].start, chain[-1].end)
         for key in ("mid", "smooth"):
@@ -3336,8 +3395,10 @@ def _in_pick_order(feature, separate, entry, ctx):
                         continue
                     height, reach = found
                     if reach >= height - 1e-6:
-                        raise Unsupported("the rounds of two edges overlap on the wall between them, and the first "
-                                          "one uses up the whole wall")
+                        why = ("the rounds of two edges overlap on the wall between them, and the first one uses up "
+                               "the whole wall")
+                        if not _tries(ctx, entry["name"], why):
+                            raise Unsupported(why)
                     clash |= {sooner, later}
                     turn[later] = max(turn[later], turn[sooner] + 1)
     if not clash:
@@ -4227,11 +4288,24 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if copies and any(type_name(e) != "BRepBody" for e in entities):
         raise Unsupported("Move/Copy with Create Copy on: only bodies can be copied, and it copies "
                           + ", ".join(sorted({type_name(e) or "something unknown" for e in entities})))
+    part = getattr(ctx, "own_part", None)
+    home = None
+    if part is not None and all(type_name(e) == "BRepBody" for e in entities):
+        # The step moves bodies of several parts, and this one takes its own. Without any, the step is
+        # left out of this part later on, as one that only changes other components.
+        own = [e for e in entities if component_key(_owner_component(e)) == part]
+        if own and len(own) < len(entities) and copies:
+            raise Unsupported("Move/Copy with Create Copy on: it copies bodies of several parts")
+        entities, home = own or entities, _owner_component(own[0]) if own else None
     if entities and all(type_name(e) == "BRepFace" for e in entities):
         return _extract_move_faces(feature, entities, tid, name, suppressed, ctx)
     if not entities or any(type_name(e) != "BRepBody" or not getattr(e, "name", None) for e in entities):
         raise Unsupported("Move/Copy: only bodies with a name, or faces, can be moved")
     definition = lost = None
+    spaces = []
+    if home is not None and component_key(home) != component_key(feature.parentComponent):
+        lost = "Move/Copy: it stands in another component"
+        spaces = _move_spaces(None, feature, ctx, home)
     try:
         definition = getattr(feature, "definition", None)
     except RuntimeError as exc:
@@ -4247,12 +4321,24 @@ def extract_move(feature, tid, name, suppressed, ctx):
         except RuntimeError:
             if not _has_occurrences(feature):
                 continue  # everything it can name is in the one component
-            raise Unsupported(f"Move/Copy: Fusion doesn't give what its {key} is") from None
+            lost = f"Move/Copy: Fusion doesn't give what its {key} is"
+            if not suppressed and getattr(ctx, "read_only", False):
+                raise LostInput(f"{lost}, and a linked design's timeline isn't rolled, so where the step "
+                                "put its bodies can't be checked") from None
+            if suppressed:
+                raise Unsupported(lost) from None
+            spaces = _move_spaces(None, feature, ctx)
+            break
         if _reference(picked, feature, ctx, f"move {key}", suppressed):
-            # The matrix is Fusion's own, and which component's frame it states then isn't measured.
+            # The matrix is Fusion's own, and which component's space it is stated in then isn't known.
+            # Where the bodies stand after the step decides, so each space it can be is tried there.
             owner = getattr(_owner_component(native(picked)), "name", "unnamed")
-            raise Unsupported(f"Move/Copy: its {key} is in another component ({owner}) that stands elsewhere, "
-                              "and it isn't known in which frame Fusion states the move")
+            lost = f"Move/Copy: its {key} is in another component ({owner}) that stands elsewhere"
+            if getattr(ctx, "read_only", False):
+                raise LostInput(f"{lost}, and a linked design's timeline isn't rolled, so where the step "
+                                "put its bodies can't be checked")
+            spaces = _move_spaces(picked, feature, ctx)
+            break
     transform = getattr(definition, "transform", None)
     if transform is None:
         transform = getattr(feature, "transform", None)
@@ -4284,8 +4370,29 @@ def extract_move(feature, tid, name, suppressed, ctx):
         return {**entry, "copy": True} if suppressed else placed_copies.note_copy(feature, entry, ctx)
     if lost:
         from .unread import body_faces
-        entry["_lost_move"] = lost, body_faces(entities, lost)
+        entry["_lost_move"] = lost, body_faces(entities, lost), spaces, home or feature.parentComponent
     return entry
+
+
+def _move_spaces(picked, feature, ctx, home=None):
+    """The spaces besides the part's own that a move can be stated in when it names something in another
+    component, or when `home`, the component of its bodies, isn't its own: each as the placement, in mm,
+    that carries it into the part's. Read just before the step."""
+    from .assembly import compose, reflected
+    from .joints import inverse
+    found = [_reference(picked, feature, ctx, "move")]
+    try:
+        root = feature.parentComponent.parentDesign.rootComponent
+        homes = places.placed(root, home or getattr(ctx, "home", None) or feature.parentComponent)
+        # The space of the top component. With several occurrences it isn't known which one is meant.
+        if len(homes) == 1 and not reflected(homes[0][1]):
+            found.append(inverse(homes[0][1]))
+            stands = places.placed(root, feature.parentComponent) if home is not None else []
+            if len(stands) == 1 and not reflected(stands[0][1]):
+                found.append(compose(found[-1], stands[0][1]))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
+    return [space for space in found if space is not None]
 
 
 def _face_translation(definition):
@@ -5144,6 +5251,7 @@ def extract_shell(feature, tid, name, suppressed, ctx):
              "faces": [units.point3_mm(e.pointOnFace) for e in selections]}
     if both and not suppressed:
         entry["_shell"] = _shell_growth(selections, outside)
+    _state_owners(entry, _bodies_picked(selections, feature, ctx))
     return entry
 
 
@@ -5564,10 +5672,11 @@ def _same_entity(a, b):
     return a is b or token(a) == token(b) or bool(a == b)
 
 
-def face_makers(faces, earlier, what="pattern"):
+def face_makers(faces, earlier, what="pattern", tries=lambda why: False):
     """The earlier steps that made exactly the selected faces, as (step, faces as they are now).
     `earlier` holds (timeline object, feature, exported entry); the marker is just before
-    the step, and `what` names its kind."""
+    the step, and `what` names its kind. `tries` says whether the features may be repeated although the
+    selected faces don't prove that this does the same (see Context.tries)."""
     owners = [[] for _ in faces]
     makers, unread = [], []
     for step in earlier:
@@ -5583,19 +5692,29 @@ def face_makers(faces, earlier, what="pattern"):
         for i in {i for found in hits for i in found}:
             owners[i].append(name)
         makers.append((step, own, sum(map(bool, hits))))
+    repeats = [maker for maker in makers if maker[0][2].get('kind') == _FACE_MAKERS.get(type_name(maker[0][1]), '')
+               and maker[0][2].get('operation', 'cut') in ('join', 'cut')]
     for names in owners:
         if len(names) > 1:
-            raise Unsupported(f'{what} of faces: ' + ' and '.join(names) + ' both made or changed a selected face')
+            why = f'{what} of faces: ' + ' and '.join(names) + ' both made or changed a selected face'
+            if not repeats or not tries(why):
+                raise Unsupported(why)
+            makers = repeats  # the other steps only changed the faces
+            break
     for (_, feature, entry), own, selected in makers:
         name = entry['name']
         if selected < len(own):
-            raise Unsupported(f'{what} of faces: only some of the faces of {name} are selected '
-                              f'({selected} of {len(own)})')
+            why = f'{what} of faces: only some of the faces of {name} are selected ({selected} of {len(own)})'
+            if not repeats or not tries(why):
+                raise Unsupported(why)
         if entry.get('kind') == 'unsupported':
             raise Unsupported(f"{what} of faces: {name} made them, and it can't be exported itself")
         if entry.get('kind') != _FACE_MAKERS.get(type_name(feature), ''):
-            raise Unsupported(f'{what} of faces: {name} made them, and a {type_name(feature)} '
-                              "can't be repeated as a feature")
+            why = (f'{what} of faces: {name} made them, and a {type_name(feature)} '
+                   "can't be repeated as a feature")
+            if entry.get('kind') == 'offset_faces' and what == 'mirror':
+                tries(why)  # a trial knows whose faces the offset moved, and doesn't come here
+            raise Unsupported(why)
         if entry['kind'] != 'hole' and entry.get('operation') not in ('join', 'cut'):
             raise Unsupported(f"{what} of faces: {name} doesn't add to or cut a body")
     if not all(owners):
@@ -5608,6 +5727,46 @@ def face_makers(faces, earlier, what="pattern"):
         return [(step, _pattern_faces(own)) for step, own, _ in makers]
     except (AttributeError, RuntimeError, TypeError):
         raise Unsupported(f"{what} of faces: Fusion doesn't give the shape of the selected faces") from None
+
+
+def makers_of(faces, earlier):
+    """The earlier steps that can be repeated and have one of `faces` among theirs."""
+    found = []
+    for step in earlier:
+        entry = step[2]
+        if entry.get("kind") not in _FACE_MAKERS.values() or entry.get("operation", "cut") not in ("join", "cut"):
+            continue
+        own = _feature_faces(step[1]) or ()
+        if any(_same_entity(face, other) for face in faces for other in own):
+            found.append(step)
+    return found
+
+
+def before_offsets(earlier, picked, moved):
+    """Look behind the offsets that made a face of `picked`: the steps in `earlier` without them, the faces
+    to look for, and the offsets' entries. `moved` holds the steps whose faces each offset moved."""
+    offsets, faces = [], list(picked)
+    for step in earlier:
+        makers = moved.get(step[2]["name"]) if step[2].get("kind") == "offset_faces" else None
+        own = _feature_faces(step[1]) if makers else None
+        mine = [face for face in faces if own and any(_same_entity(face, other) for other in own)]
+        if mine:
+            offsets.append((step[2], makers))
+            faces = [face for face in faces if face not in mine]
+    return offsets, faces
+
+
+def mirror_offsets(entry, offsets):
+    """Move the images of the faces that the offsets moved too, as further steps of the mirror."""
+    plane = entry["plane"]
+    def image(point):
+        reach = 2 * geometry.dot([a - b for a, b in zip(point, plane["origin"])], plane["normal"])
+        return [a - reach * n for a, n in zip(point, plane["normal"])]
+    entry["_more_steps"] = entry.get("_more_steps", []) + [
+        {key: value for key, value in offset.items() if key in ("kind", "suppressed", "distance_mm", "body")}
+        | {"id": f"{entry['id']}_offset{n}", "name": f"{entry['name']}_offset{n}",
+           "faces": [image(point) for point in offset["faces"]]}
+        for n, offset in enumerate(offsets, 1)]
 
 
 def check_faces_unchanged(feature, name, now, what="pattern"):
@@ -6541,6 +6700,11 @@ _TAKES_TARGETS = {"extrude", "sweep", "loft", "thicken"}
 _TAKES_NONE = {"revolve", "coil", "coil_native"}
 
 
+# The steps that pick faces by a point. Without a body's name, SolidCraft changes the first body with a
+# face there. The timeline reader keeps the name when SolidCraft knows it.
+PICKS_FACES = ("offset_faces", "move_face", "delete_faces", "shell")
+
+
 def _one_picked_body(picks, ctx):
     names = {str(getattr(getattr(pick, "body", None), "name", None) or "") for pick in picks}
     if len(names) != 1 or not names <= ctx.named_bodies:
@@ -6554,7 +6718,7 @@ def settle_copied_bodies(feature, entry, ctx):
     kind = entry.get("kind")
     if not ctx.body_copies or entry.get("suppressed") or kind == "unsupported" or kind in _BODIES_STATED:
         return
-    if kind in ("offset_faces", "move_face") and (entry.get("body") or entry.get("_owners")):
+    if kind in PICKS_FACES and (entry.get("body") or entry.get("_owners")):
         return
     if kind in ("fillet", "chamfer", "shell") and entry.get("body"):
         return  # worked out from the bodies around the step
@@ -6600,7 +6764,7 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
     # The timeline reader rolls before this feature, where deleted faces still exist.
     said = None  # what Fusion raised for a selection, to tell an empty step from an unreadable one
     try:
-        faces = []
+        faces, owned = [], []
         for key in ("deletedFaces", "faces", "inputFaces", "inputEntities"):
             try:
                 selection = getattr(feature, key)
@@ -6628,9 +6792,15 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
             if not all(math.isfinite(v) and abs(v) < 1e9 for v in pick):
                 raise ValueError("a deleted face's point is out of range")
             points.append(pick)
+            owned.append(face)
     except Exception as exc:
         why = ("a linked design's timeline isn't rolled" if getattr(ctx, "read_only", False) else str(exc))
         raise Unsupported(f"DeleteFaceFeature: the deleted faces can't be read just before the step ({why})") from None
+    if getattr(ctx, "own_part", None) is not None:
+        points = [point for point, face in zip(points, owned) if own_picks([face], ctx)]
+        owned = own_picks(owned, ctx)
+        if not points:
+            raise Unsupported("DeleteFaceFeature: it changes this part, but none of its faces is on this part")
     heal = None
     for key in ("isHealing", "heal", "isHeal"):
         try:
@@ -6645,8 +6815,10 @@ def extract_delete_faces(feature, tid, name, suppressed, ctx):
         # workspace's Delete), and some versions don't report the setting. The
         # rebuild check still compares the result with Fusion's bodies.
         heal = True
-    return {"id": tid, "name": name, "kind": "delete_faces", "suppressed": suppressed,
-            "faces": points, "heal": heal}
+    entry = {"id": tid, "name": name, "kind": "delete_faces", "suppressed": suppressed,
+             "faces": points, "heal": heal}
+    _state_owners(entry, _bodies_picked(owned, feature, ctx))
+    return entry
 
 
 _CLEAR = 1e-3  # cm that a picked point keeps from the edges of its face
@@ -6839,7 +7011,7 @@ def check_face_bodies(entry, known, ctx, bodies):
     doesn't know the name, the point has to say which body is meant, so it can't be on another one of
     `bodies` too, which are those just before the step."""
     for step in [entry, *entry.get("_more_steps", [])]:
-        points = step["faces"] if "faces" in step else [step["face"]]
+        points = step.get("faces") or [step[key] for key in ("face",) if key in step]  # an edge step has neither
         owners = step.get("_owners") or [step.get("body")] * len(points)
         for owner, point in zip(owners, points):
             if owner is None or owner in known:
@@ -6864,7 +7036,8 @@ def _state_owners(entry, owners):
 
 
 def split_by_body(entry, known, ctx):
-    """An offset of faces on several bodies as one step for each body: SolidCraft's works on one."""
+    """An offset or deletion of faces on several bodies as one step for each body: SolidCraft's works
+    on one."""
     owners = entry.pop("_owners", None)
     if owners is None:
         return entry
@@ -6953,7 +7126,7 @@ def _tangent_state(faces, tangent, unread, distance, ctx):
     # A part that got another component's step looks at its own bodies, not at that component's.
     part = getattr(ctx, "offset_part", None)
     return {"distance": distance, "picked": len(faces), "rows": rows, "flat": flat, "keys": keys,
-            "before": before, "blind": blind, "component": part}
+            "before": before, "blind": blind, "component": part, "ctx": ctx}
 
 
 def _xyz(point):
@@ -7071,7 +7244,12 @@ def settle_offset_faces(feature, entry, state, read_only):
     try:
         after = face_moves.shapes_of(body for body in items(component.bRepBodies)
                                      if str(body.name) in state["before"])
-        found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+        try:
+            found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
+        except Unsupported as why:
+            if not _tries(state["ctx"], entry["name"], f"{_NO_TANGENT}: {why}"):
+                raise
+            return  # the picked faces alone: SolidCraft takes tangent neighbors along where it has to
     except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
         raise Unsupported(f"{_NO_TANGENT}: {why}") from None
     # The picked ones come first, and their points are known to be well inside them.
@@ -7094,10 +7272,17 @@ def _settle_chamfers(entry, state, bodies):
             if len(state["keys"]) != 1:
                 raise
             point = [v / units.CM_TO_MM for v in entry["faces"][0]]
+            chamfers = lambda certain: face_moves.with_chamfers(
+                state["before"], after, state["distance"], state["keys"][0], point, certain)
             try:
-                rows = face_moves.with_chamfers(state["before"], after, state["distance"], state["keys"][0], point)
+                rows = chamfers(True)
             except Unsupported as other:
-                raise Unsupported(f"{why}; {other}") from None
+                try:
+                    rows = chamfers(False)
+                except Unsupported:
+                    rows = None
+                if rows is None or not _tries(state["ctx"], entry["name"], f"{why}; {other}"):
+                    raise Unsupported(f"{why}; {other}") from None
             named = "body" in entry
             face_moves.fill_steps(entry, rows, named)
             return
