@@ -519,3 +519,91 @@ def test_supporting_sketch_face_proves_no_roll_needed():
                evaluator=evaluator)
     assert _hole_on_sketch_face([NS(worldGeometry=fakes.pt(0, 0, 0),
                                         parentSketch=NS(referencePlane=face))])
+
+
+class LostPosition:
+    def __init__(self, **fields):
+        self.__dict__.update(hole().__dict__)
+        self.__dict__.update(fields)
+
+    @property
+    def holePositionDefinition(self):
+        raise RuntimeError('2 : InternalValidationError : holePostionDef')
+
+
+@pytest.mark.parametrize('kind,fields', [
+    (0, {}),
+    (0, {'extentDefinition': obj('AllHoleExtentDefinition')}),
+    (1, {'counterboreDiameter': fakes.param(.8), 'counterboreDepth': fakes.param(.2)}),
+    (2, {'countersinkDiameter': fakes.param(.8), 'countersinkAngle': fakes.param(math.pi / 2)}),
+])
+def test_lost_definition_faces_can_be_tried(kind, fields):
+    from extract.features import settle_lost_hole_position
+    faces = [mouth_face(0, 0, 1, radius=.25)]
+    if kind == 1:
+        faces = [mouth_face(0, .2, 1, radius=.25), mouth_face(0, 0, .2, radius=.4)]
+    if kind == 2:
+        faces.append(mouth_face(0, 0, .2, kind='Cone'))
+    for face in faces:
+        for edge in face.edges:
+            edge.geometry = obj('Arc3D')
+    feature = LostPosition(holeType=kind, sideFaces=faces, direction=fakes.pt(0, 0, 1), **fields)
+    entry = extract(feature)
+    why = entry.pop('_lost_hole_position')
+    ctx = Context()
+    with pytest.raises(Unsupported, match='holePositionDefinition'):
+        settle_lost_hole_position(feature, dict(entry), ctx, why)
+    ctx.trying = True
+    result = settle_lost_hole_position(feature, entry, ctx, why)
+    assert result['positions'] == [[0, 0, 0]]
+
+
+def test_lost_definition_three_axes_and_wrong_diameter():
+    from extract.features import settle_lost_hole_position
+    faces = [mouth_face(x, 0, 1, radius=.25) for x in (0, 1, 2)]
+    for face in faces:
+        for edge in face.edges:
+            edge.geometry = obj('Circle3D')
+    feature = LostPosition(sideFaces=faces, direction=fakes.pt(0, 0, 1))
+    entry = extract(feature)
+    result = settle_lost_hole_position(feature, entry, Context(), entry.pop('_lost_hole_position'))
+    assert result['positions'] == [[0, 0, 0], [10, 0, 0], [20, 0, 0]]
+    result['diameter_mm'] = 6
+    ctx = Context()
+    ctx.trying = True
+    with pytest.raises(Unsupported):
+        settle_lost_hole_position(feature, result, ctx, 'unreadable position')
+
+
+def test_suppressed_lost_definition_keeps_evaluated_position():
+    item = extract_hole(LostPosition(), 'h', 'Hole1', True, Context())
+    assert item['suppressed'] and item['positions'] == [[10, 20, 30]]
+    assert '_lost_hole_position' not in item
+
+
+def test_lost_definition_tapped_hole_retains_thread():
+    from extract.features import settle_lost_hole_position
+    face = mouth_face(0, 0, 1, radius=.25)
+    for edge in face.edges:
+        edge.geometry = obj('Circle3D')
+    feature = LostPosition(direction=fakes.pt(0, 0, 1), sideFaces=[face],
+                           holeTapType=2, isModeled=False,
+                           tappedHoleInfo=NS(threadType='Metric', threadDesignation='M6x1',
+                                             threadClass='6H', isRightHanded=True))
+    entry = extract(feature)
+    settle_tapped_hole(feature, entry, entry.pop('_tapped'), False)
+    result = settle_lost_hole_position(feature, entry, Context(), entry.pop('_lost_hole_position'))
+    assert result['thread']['designation'] == 'M6x1'
+
+
+def test_lost_definition_without_evaluated_direction_requires_trial():
+    from extract.features import settle_lost_hole_position
+    face = mouth_face(0, 0, 1, radius=.25)
+    for edge in face.edges:
+        edge.geometry = obj('Circle3D')
+    feature = LostPosition(position=None, direction=None, sideFaces=[face])
+    entry = extract(feature)
+    ctx = Context()
+    ctx.trying = True
+    result = settle_lost_hole_position(feature, entry, ctx, entry.pop('_lost_hole_position'))
+    assert result['positions'] == [[0, 0, 0]]

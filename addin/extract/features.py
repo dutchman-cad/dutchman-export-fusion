@@ -3840,21 +3840,126 @@ def settle_hole_mouth(feature, entry, ctx, name=None):
                         plural=[i for i, fields in enumerate(groups, 1) if len(fields["positions"]) > 1])
 
 
+def settle_lost_hole_position(feature, entry, ctx, refusal):
+    """Recover axes from this cut's faces, never from the finished body's other holes."""
+    try:
+        if getattr(ctx, "read_only", False):
+            raise Unsupported(refusal)
+        groups = []
+        try:
+            direction = geometry.normalize(units.vector3(feature.direction))
+            oriented = True
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            direction, oriented = None, False
+        complete = oriented and abs(entry.get("tip_angle_deg", 180) - 180) <= 1e-9
+        for face in items(feature.sideFaces):
+            surface = face.geometry
+            kind = type_name(surface)
+            if kind not in ("Cylinder", "Cone"):
+                complete = False
+                continue
+            axis = geometry.normalize(units.vector3(surface.axis))
+            if direction is None:
+                direction = axis
+            if abs(geometry.dot(axis, direction)) < 1 - 1e-9:
+                raise Unsupported(refusal)
+            origin = units.point3_mm(surface.origin)
+            group = next((g for g in groups if math.hypot(*_sub(
+                _sub(origin, g[0]), [geometry.dot(_sub(origin, g[0]), direction) * v
+                                       for v in direction])) <= 1e-6), None)
+            if group is None:
+                group = (origin, [])
+                groups.append(group)
+            rims = []
+            for edge in items(face.edges):
+                points, _ = _edge_line(edge)
+                heights = [geometry.dot(p, direction) for p in points]
+                if not heights:
+                    raise Unsupported(refusal)
+                if max(heights) - min(heights) > 1e-6:
+                    complete = False
+                rims.extend(heights)
+                # Full circular boundaries prove an intact wall; arcs only support a trial.
+                if type_name(edge.geometry) != "Circle3D":
+                    complete = False
+            if not rims:
+                raise Unsupported(refusal)
+            group[1].append((kind, units.cm_to_mm(surface.radius) * 2 if kind == "Cylinder" else None,
+                             min(rims), max(rims)))
+        if not groups:
+            raise Unsupported(refusal)
+        positions = []
+        for origin, walls in groups:
+            cylinders = [w for w in walls if w[0] == "Cylinder"]
+            diameter = entry["diameter_mm"]
+            allowed = [diameter]
+            if entry["hole_type"] == "counterbore":
+                allowed.append(entry["counterbore_diameter_mm"])
+            if not cylinders or any(min(abs(w[1] - d) for d in allowed) > 1e-6 for w in cylinders):
+                raise Unsupported(refusal)
+            if not any(abs(w[1] - diameter) <= 1e-6 for w in cylinders):
+                raise Unsupported(refusal)
+            low, high = min(w[2] for w in walls), max(w[3] for w in walls)
+            covered = low
+            for wall in sorted(walls, key=lambda w: w[2]):
+                if wall[2] > covered + 1e-6:
+                    complete = False
+                covered = max(covered, wall[3])
+            depth = entry["extent"].get("distance_mm")
+            if depth is not None:
+                if high - low > depth + 1e-6:
+                    raise Unsupported(refusal)
+                complete = complete and abs(high - low - depth) <= 1e-6
+            else:
+                # Side faces alone do not prove that the bottom is open.
+                complete = False
+            if entry["hole_type"] == "counterbore":
+                heads = [w for w in cylinders if abs(w[1] - allowed[-1]) <= 1e-6]
+                if not heads:
+                    raise Unsupported(refusal)
+                complete = complete and any(abs(w[2] - low) <= 1e-6 and
+                    abs(w[3] - low - entry["counterbore_depth_mm"]) <= 1e-6 for w in heads)
+            if entry["hole_type"] == "countersink" or any(w[0] == "Cone" for w in walls):
+                # The sampled rims don't prove a cone's angle or its full opening.
+                complete = False
+            positions.append([p + (low - geometry.dot(origin, direction)) * v
+                              for p, v in zip(origin, direction)])
+        if not complete and not _tries(ctx, entry["name"], refusal):
+            raise Unsupported(refusal)
+        entry["positions"], entry["direction"] = positions, direction
+        return settle_hole_mouth(feature, entry, ctx)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        raise Unsupported(refusal) from None
+
+
 def extract_hole(feature, tid, name, suppressed, ctx):
     hole_type = _HOLE_TYPES.get(int(feature.holeType))
     if hole_type is None:
         raise Unsupported(f"HoleFeature {name}: holeType {feature.holeType}")
-    pos_def = feature.holePositionDefinition
+    lost_position = None
+    try:
+        pos_def = feature.holePositionDefinition
+    except (AttributeError, RuntimeError) as exc:
+        lost_position = f"Fusion doesn't give its holePositionDefinition ({exc})"
+        pos_def = None
     placement = type_name(pos_def)
     sketch_placements = ("SketchPointHolePositionDefinition", "SketchPointsHolePositionDefinition")
-    if placement not in (*sketch_placements, "PointHolePositionDefinition",
+    if lost_position is None and placement not in (*sketch_placements, "PointHolePositionDefinition",
                          "ConcentricHolePositionDefinition", "EdgeHolePositionDefinition",
                          "AtCenterHolePositionDefinition", "PlaneAndOffsetsHolePositionDefinition"):
         raise Unsupported(f"HoleFeature {name}: placement {placement}")
     positions, direction = [], None
     if placement not in sketch_placements:
-        center = getattr(feature, "position", None)
-        vector = getattr(feature, "direction", None)
+        try:
+            center = getattr(feature, "position", None)
+            vector = getattr(feature, "direction", None)
+        except (AttributeError, RuntimeError):
+            center = vector = None
+        if lost_position is not None and (center is None or vector is None):
+            if suppressed:
+                raise Unsupported(lost_position)
+            center = type("Point", (), dict(x=0, y=0, z=0))()
+            vector = type("Vector", (), dict(x=0, y=0, z=1))()
         if center is None or vector is None:
             raise Unsupported(f"HoleFeature {name}: {placement} has no evaluated position/direction")
         positions = [units.point3_mm(center)]
@@ -3887,7 +3992,10 @@ def extract_hole(feature, tid, name, suppressed, ctx):
                 direction = turned(relative, direction)
     if not positions:
         raise Unsupported("a hole with no position")
-    evaluated_direction = getattr(feature, "direction", None)
+    try:
+        evaluated_direction = getattr(feature, "direction", None)
+    except (AttributeError, RuntimeError):
+        evaluated_direction = None
     if evaluated_direction is not None:
         direction = geometry.normalize(units.vector3(evaluated_direction))
 
@@ -3988,6 +4096,8 @@ def extract_hole(feature, tid, name, suppressed, ctx):
             and all(depth["type"] == "distance" for depth, _group in extents)
             and not _hole_on_sketch_face(sketch_points)):
         item["_hole_mouth"] = name
+    if lost_position is not None and not suppressed:
+        item["_lost_hole_position"] = lost_position
     return item
 
 

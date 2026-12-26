@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Try full rounds on strips with split edges, notches, or nonsquare ends, keeping them only when the rebuilt part matches.
+- Recover missing hole placements from their own cut faces, with uncertain readings checked as whole-part trials.
 
 - Leave a step that Fusion never computed, or that failed there, out of a part whose bodies it doesn't change, also when it changes another part's. The part it stands in lost all the steps before it.
 - Offer checked trial readings of variable fillets along sampled curves.
