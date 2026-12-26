@@ -22,7 +22,8 @@ A value is a plain JSON value, or a list with a word in front:
   ["ref", key]            another object of the same state
   ["list", [values], own] a collection; `own` holds the hash of the collection's own properties
   ["error", text]         Fusion refused the property
-  ["back", kind]          an object without a token that leads back to one like its owner
+  ["back", kind]          an object without a token that leads back to one like its owner, or one that Fusion
+                          can't name at this place, met inside another such one
 A key is the object's token; a face, edge, or vertex has its body's key and its number in the body.
 An object without a token, such as an extent, has its owner's key and the property's name."""
 
@@ -72,6 +73,9 @@ _LEFT_OUT = {"BRepFace": {"shell", "lump"}, "BRepEdge": {"shell", "lump"}, "BRep
              "BRepCoEdge": {"body"}, "BRepLoop": {"body"}, "Profile": {"face"}}
 # Of these only their number and kind matter. Their faces are the body's.
 _ONLY = {"BRepShell": ("objectType", "isClosed", "isVoid"), "BRepLump": ("objectType", "isClosed")}
+# What is read of a sketch that isn't there yet at a place. All its curves lead to each other, and without
+# tokens each would be read again wherever it's met: in a part with 31 sketches that never came to an end.
+_UNNAMED = {"Sketch": ("objectType", "name", "revisionId")}
 _PLAIN = (bool, int, float, str, type(None))
 _names = {}
 
@@ -128,6 +132,8 @@ class Recorder:
         self._open = []   # those that are being read now, one inside the other
         self._queue = None
         self._above = frozenset()
+        self._refused_token = False  # whether Fusion had a token to give, but not at this place
+        self._unnamed = False        # whether an object with such a token is being read
         self._at, self._home = "", None  # the key of the object that is read now, and of the body it is on
 
     # --- one value ---------------------------------------------------------------------------------
@@ -166,7 +172,7 @@ class Recorder:
         try:
             token = getattr(obj, "entityToken", None)
         except RuntimeError:
-            token = None
+            token, self._refused_token = None, True
         if not token and kind in _NAMED:
             return self._name_of(obj, kind)
         return token + where if token else None
@@ -198,6 +204,7 @@ class Recorder:
         kind = _kind(found)
         if _is_closed(found, kind):
             return ["closed", kind]
+        self._refused_token = False
         key = self._timed("keys", self._key_at, found, kind, path)
         if key is not None:
             if key not in self._objects and (self.end or not kind.endswith(_ELSEWHERE)):
@@ -214,17 +221,26 @@ class Recorder:
                 return ["back", kind]
             # Every later place gets this reading, so it's whole wherever it is met first: below a step, too.
             above, self._above = self._above, frozenset({kind})
+            unnamed, self._unnamed = self._unnamed, False
             self._open.append(found)
             try:
                 said = self._inside(found, path, depth)
             finally:
-                self._above = above
+                self._above, self._unnamed = above, unnamed
                 self._open.pop()
             self._known.append((found, said))
             return said
         if kind in self._above and kind != "SimpleNamespace":  # that one is a stand-in without a kind
             return ["back", kind]
-        return self._inside(found, path, depth)
+        if not self._refused_token or kind.startswith("BRep"):  # a body's loops never have a token
+            return self._inside(found, path, depth)
+        if self._unnamed:
+            return ["back", kind]
+        self._unnamed = True
+        try:
+            return self._inside(found, path, depth)
+        finally:
+            self._unnamed = False
 
     def _inside(self, found, path, depth):
         """The value of an object without a key: what it holds is written where it's met."""
@@ -255,6 +271,8 @@ class Recorder:
         plain, asked = _properties(obj)
         slow = _SLOW.get(kind, ())
         left_out, only = _LEFT_OUT.get(kind, ()), _ONLY.get(kind, plain)
+        if self._unnamed:
+            only = _UNNAMED.get(kind, only)
         plain = [n for n in plain if n not in slow and n not in left_out and n in only
                  and (self.end or n in _CHANGING.get(kind, plain))]
         facts = {}

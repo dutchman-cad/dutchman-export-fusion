@@ -327,3 +327,40 @@ def test_a_timeline_met_first_below_a_step_is_whole_and_ends_at_itself():
     group = said[1][0]
     assert [each[0] for each in group[1]] == ["ref", "list"]
     assert group[1][1][1][0][0] == "ref"
+
+
+def test_sketches_that_are_not_there_yet_are_read_flat():
+    """All their points lead to each other. Read again wherever they're met, they never came to an end."""
+    design = box()
+    timeline = design.timeline
+
+    class Later:
+        """A sketch, or a point of one, whose token Fusion refuses until the marker is past it."""
+
+        def __init__(self, kind, name):
+            self.objectType, self.name, self.sketchPoints, self.others = "adsk::fusion::" + kind, name, [], []
+            self.timeline = timeline
+
+        def __getattr__(self, name):
+            if name != "entityToken":
+                raise AttributeError(name)
+            if timeline.markerPosition < 2:
+                raise RuntimeError("2 : InternalValidationError : token")
+            return self.name
+    sketches = [Later("Sketch", f"S{number}") for number in range(12)]
+    kinds = ("SketchPoint", "SketchLine", "SketchArc", "SketchCircle", "OffsetConstraint")
+    points = [Later(kinds[number % 5], f"P{number}") for number in range(12)]
+    for sketch in sketches:
+        sketch.sketchPoints = points
+    for point in points:
+        point.others = sketches + points
+    for item in timeline._items:
+        item.made = points[0]  # what leads to them at every place
+        item.first = sketches[0]
+    record = full_record.record_design(design, "2.0.0")
+    assert len(record["states"]) == 3
+    assert record["kinds"]["Sketch"] < 40 and record["kinds"]["SketchLine"] < 40, record["kinds"]
+    player = Player(json.loads(json.dumps(record)))
+    items = player.design.timeline
+    assert items.count == 2  # also where such an object leads to it first
+    assert {each.name for each in items.item(0).made.others} == {f"{kind}{number}" for kind in "SP" for number in range(12)}
