@@ -5389,7 +5389,7 @@ def _chamfer_edge(edge):
     return ends, edge.boundingBox
 
 
-def _chamfer_parts(edge_set, label, sized, ctx):
+def _chamfer_parts(edge_set, label, sized, ctx, name=None):
     """The steps that one edge set needs, as (own fields, edges, how far each edge's cut reaches in cm, what
     the finished chamfer has to show). It is one, or two when SolidCraft needs both values of `flip`. `label`
     names the set where its edges are refused, and `sized` where its sizes are."""
@@ -5414,7 +5414,7 @@ def _chamfer_parts(edge_set, label, sized, ctx):
             if angle is None or not 0 < units.rad_to_deg(angle) < 180:
                 raise Unsupported("chamfer angle must be between 0 and 180 degrees")
             fields["angle_deg"] = units.rad_to_deg(angle)
-        found = chamfer_sides.parts(edges, sized, getattr(edge_set, "isFlipped", None) is True, distance, **sizes)
+        found = chamfer_sides.parts(edges, sized, getattr(edge_set, "isFlipped", None) is True, distance, ctx=ctx, name=name or label, **sizes)
     return [({**fields, **({} if flip is None else {"reference_flip": flip}),
               "edges": [units.point3_mm(edge.pointOnEdge) for edge in own]}, own, reaches, proofs)
             for flip, own, reaches, proofs in found]
@@ -5423,6 +5423,13 @@ def _chamfer_parts(edge_set, label, sized, ctx):
 def _split_chamfer_sets(feature, sets, entry, ctx):
     """Edge sets as one step for each of their parts: `sets` holds (edge set, its parts). Fusion makes them
     together, so this needs proof from the edges that no chamfer changes an edge of another step."""
+    if len(sets) == 1 and type_name(sets[0][0]) == "TwoDistancesChamferEdgeSet":
+        try:
+            special = _mixed_chamfer_steps(feature, sets[0], entry, ctx)
+        except (AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+            special = None
+        if special is not None:
+            return special
     steps, made = [], []
     for number, (edge_set, parts) in enumerate(sets, 1):
         label = f"chamfer set {number}"
@@ -5456,6 +5463,55 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
             made.append((number, shapes))
             steps.append((f"s{len(steps) + 1}", fields))
     return _split_steps(entry, steps, ctx)
+
+
+def _mixed_chamfer_steps(feature, own, entry, ctx):
+    """Two reference groups that meet: keep whole groups, and select surviving points conservatively."""
+    from . import chamfer_sides as sides
+    label = "chamfer set 1"
+    edge_set, parts = own
+    if len(parts) != 2:
+        return None
+    rows = [[SimpleNamespace(edge=e, ends=sides._ends(e)) for e in part[1]] for part in parts]
+    if any(row.ends is None for group in rows for row in group):
+        return None
+    if not any(sides._meeting(a, b) for a in rows[0] for b in rows[1]):
+        return None  # retain the existing separation and square-end checks
+    chain = _fillet_set_edges(edge_set, feature, "chamfer set 1", ctx)
+    if len(chain) != sum(len(part[1]) for part in parts):
+        raise Unsupported(f"{label}: its tangent chain has edges that the set doesn't list, "
+                          "so the sets can't be made one by one")
+    for a, reach in zip(parts[0][1], parts[0][2]):
+        for b, other_reach in zip(parts[1][1], parts[1][2]):
+            ar, br = SimpleNamespace(ends=sides._ends(a)), SimpleNamespace(ends=sides._ends(b))
+            if not sides._meeting(ar, br):
+                if (reach is None or other_reach is None or
+                        _box_gap(a.boundingBox, b.boundingBox) <= reach + other_reach + 1e-6):
+                    raise Unsupported(f"{label}: its edges need opposite reference faces and are too close together "
+                                      "to be cut one after the other")
+    parts = sorted(parts, key=lambda part: -len(part[1]))
+    first, second = parts
+    fields = dict(second[0])
+    points = []
+    for edge in second[1]:
+        # A box contains its whole edge. Outside every earlier cut's reach, a point survives.
+        candidates = [edge.pointOnEdge, *sides._points(edge)]
+        safe = None
+        for candidate in candidates:
+            at = units.vector3(candidate)
+            if all(reach is not None and math.hypot(*(
+                    max(units.vector3(other.boundingBox.minPoint)[i] - at[i],
+                        at[i] - units.vector3(other.boundingBox.maxPoint)[i], 0.0)
+                    for i in range(3))) > reach + 1e-6
+                   for other, reach in zip(first[1], first[2])):
+                safe = units.point3_mm(candidate)
+                break
+        if safe is None:
+            raise Unsupported(f"{label}: its edges need opposite reference faces and are too close together "
+                              "to be cut one after the other")
+        points.append(safe)
+    fields["edges"] = points
+    return _split_steps(entry, [("s1", first[0]), ("s2", fields)], ctx)
 
 
 def _chamfer_set_edges(edge_set, label, ctx=None):
@@ -5645,9 +5701,9 @@ def _chamfer_entry(feature, sets, tid, name, suppressed, ctx):
                           "Distance and angle can be exported")
     entry = {"id": tid, "name": name, "kind": "chamfer", "suppressed": suppressed}
     if len(sets) == 1:
-        found = [(sets[0], _chamfer_parts(sets[0], "chamfer", kinds[0], ctx))]
+        found = [(sets[0], _chamfer_parts(sets[0], "chamfer", kinds[0], ctx, name))]
     else:
-        found = [(edge_set, _chamfer_parts(edge_set, f"chamfer set {number}", f"chamfer set {number}", ctx))
+        found = [(edge_set, _chamfer_parts(edge_set, f"chamfer set {number}", f"chamfer set {number}", ctx, name))
                  for number, edge_set in enumerate(sets, 1)]
     parts = [part for _, own in found for part in own]
     entry = {**entry, **parts[0][0]} if len(parts) == 1 else _split_chamfer_sets(feature, found, entry, ctx)

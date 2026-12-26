@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep a chamfer with two distances editable when its longer side changes from one face to the other along the edges. It becomes two chamfers. Where the change is at a corner, the two steps are only kept when the part they build matches Fusion's finished shape.
 - Keep a thin wall or groove along open sketch lines editable, also when it runs along several lines that don't touch. Where Fusion leaves out the thickness or the depth, the side and end faces of the finished step show them. Such a step was refused because its profile "is a Path".
 - Leave out a step that Fusion never computed when it changes no body of the part, as is done for a step that failed. Fusion gives almost nothing of such a step. It couldn't be exported, and that cost the part all the steps before it.
 - Don't call a body with spline faces different when the area or the center of mass that Fusion states is imprecise too. The two fine meshes that already confirm such a body's volume now also confirm these. A lead screw nut read as wrong because Fusion places its center of mass 0.03 mm beside where it is.
