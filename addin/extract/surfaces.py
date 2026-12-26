@@ -936,6 +936,14 @@ def extract_offset(feature, tid, name, suppressed, ctx):
     if distance:
         for i, face in enumerate(faces):
             rows[i]["sharp"] = _sharp_beside(face, faces, name)
+    # Snapshot adjacency before rolling the timeline; Fusion face objects can change afterward.
+    for i, face in enumerate(faces):
+        rows[i]["beside"] = [j for j, other in enumerate(faces) if j != i
+                             and any(_same_entity(a, b) for a in items(face.edges) for b in items(other.edges))]
+        try:
+            rows[i]["flat_measure"] = (float(face.area), units.vector3(face.centroid)) if type_name(face.geometry) == "Plane" else None
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            rows[i]["flat_measure"] = None
     return dict(id=tid, name=name, kind="surface_offset", suppressed=suppressed, body=source, body_name=None,
                 faces=[], distance_mm=0.0, _surface=dict(distance=abs(float(distance)), rows=rows))
 
@@ -987,6 +995,8 @@ def _settle_offset(feature, entry, check, ctx=None):
     kind, name, rows = "OffsetFeature", entry["name"], check["rows"]
     # Fusion lists the body of the picked faces beside the new surface.
     made = [body for body in items(_required(feature, "bodies")) if str(body.name) != entry["body"]]
+    if len(made) > 1:
+        return _settle_offset_groups(feature, entry, check, made, ctx)
     if len(made) != 1:
         _refuse(kind, name, f"it leaves {len(made)} new bodies, and only one can be followed")
     body = made[0]
@@ -1015,6 +1025,58 @@ def _settle_offset(feature, entry, check, ctx=None):
     entry["faces"] = [rows[i]["point"] for i in sorted(found)]
     entry["distance_mm"] = units.cm_to_mm(way)
     entry["body_name"] = str(body.name)
+
+
+def _settle_offset_groups(feature, entry, check, made, ctx):
+    """Match disconnected selections before publishing any rows or body names."""
+    why = f"it leaves {len(made)} new bodies, and only one can be followed"
+    rows, groups, left = check["rows"], [], set(range(len(check["rows"])))
+    while left:
+        group, pending = set(), [min(left)]
+        while pending:
+            i = pending.pop()
+            if i in group:
+                continue
+            group.add(i)
+            pending.extend(j for j in rows[i]["beside"] if j not in group)
+        left -= group
+        if any(rows[i]["picked"] for i in group):
+            groups.append(sorted(group))
+    if len(groups) != len(made) or len({str(body.name) for body in made}) != len(made):
+        _refuse("OffsetFeature", entry["name"], why)
+    chosen, used = [], set()
+    try:
+        for body in made:
+            fits = []
+            for number, group in enumerate(groups):
+                subset = [rows[i] for i in group]
+                trial = {k: v for k, v in entry.items() if k != "_more_steps"}
+                try:
+                    _settle_offset(SimpleNamespace(bodies=[body]), trial,
+                                   dict(distance=check["distance"], rows=subset), ctx)
+                    way = trial["distance_mm"] / units.CM_TO_MM
+                    # Flat offsets preserve area and translate the area center exactly.
+                    for face in items(body.faces):
+                        matches = [row for row in subset if row["flat_measure"] is not None
+                                   and _same_area(face.area, row["flat_measure"][0])
+                                   and math.dist(units.vector3(face.centroid),
+                                                 _along_normal(row["flat_measure"][1], row["inner"][0][1], way)) <= NEAR]
+                        if len(matches) != 1:
+                            raise ValueError(why)
+                except (Unsupported, AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+                    continue
+                fits.append((number, trial))
+            if len(fits) != 1 or fits[0][0] in used:
+                _refuse("OffsetFeature", entry["name"], why)
+            number, trial = fits[0]
+            used.add(number)
+            chosen.append(trial)
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+        _refuse("OffsetFeature", entry["name"], why)
+    for i, trial in enumerate(chosen[1:], 2):
+        trial["id"] = f"{entry['id']}_offset{i}"
+    entry.update(chosen[0])
+    entry["_more_steps"] = chosen[1:]
 
 
 _SETTLE = {"surface_extrude": _settle_swept, "surface_revolve": _settle_swept, "surface_patch": _settle_patch,
