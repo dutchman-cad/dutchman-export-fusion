@@ -7534,7 +7534,7 @@ mod body_name_tests {
         let mut commands = commands;
         names.follow(&mut commands, 0, "Stored").expect("stored");
         let step = |body: &str| {
-            let mut moved = [cmd("solid.move", json!({"bodies": [body]}))];
+            let mut moved = vec![cmd("solid.move", json!({"bodies": [body]}))];
             names.clone().follow(&mut moved, 0, "Move")
         };
         assert!(step("Block").unwrap_err().contains("more than one body"));
