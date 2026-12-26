@@ -3404,7 +3404,7 @@ def _in_pick_order(feature, separate, entry, ctx):
                     picks.append((number, radius, edges))
         except (AttributeError, RuntimeError, TypeError):
             return None
-    turn, clash = [0] * len(picks), set()
+    turn, clash, uncertain = [0] * len(picks), set(), False
     for later in range(len(picks)):
         for sooner in range(later):
             for a in picks[sooner][2]:
@@ -3421,6 +3421,7 @@ def _in_pick_order(feature, separate, entry, ctx):
                                "the whole wall")
                         if not _tries(ctx, entry["name"], why):
                             raise Unsupported(why)
+                        uncertain = True
                     clash |= {sooner, later}
                     turn[later] = max(turn[later], turn[sooner] + 1)
     if not clash:
@@ -3435,9 +3436,23 @@ def _in_pick_order(feature, separate, entry, ctx):
         for other in range(len(picks)):
             if other != one and any(a is None or b is None or geometry.close(a, b)
                                     for a in ends[one] for b in ends[other]):
-                raise Unsupported("the rounds of two edges overlap on the wall between them, and one of these edges "
-                                  "meets another edge of the step in a corner; the corner needs both in one step, "
-                                  "and the overlap needs them one after the other")
+                why = ("the rounds of two edges overlap on the wall between them, and one of these edges "
+                       "meets another edge of the step in a corner; the corner needs both in one step, "
+                       "and the overlap needs them one after the other")
+                if not _tries(ctx, entry["name"], why):
+                    raise Unsupported(why)
+                uncertain = True
+    if uncertain:
+        # Keep the shared corners together first. Alternatives are checked against the
+        # finished bodies too; selecting a later edge that disappeared must fail.
+        made = {**entry, "edge_sets": [fields["edge_sets"][0] for _, fields in separate]}
+        apart = [(f"s{n}", [{"radius_mm": radius, "edges": [
+            {"point": units.point3_mm(edge.pointOnEdge)} for edge in edges]}])
+                 for n, (_, radius, edges) in enumerate(picks, 1)]
+        _name_ways(made, [apart])
+        for way in made.get("other_ways", []):
+            way["if_shape_differs"] = True
+        return made
     steps = []
     for step in range(max(turn) + 1):
         sets = []

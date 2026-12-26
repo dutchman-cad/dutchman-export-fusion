@@ -213,3 +213,25 @@ def test_an_edge_that_can_not_be_evaluated_has_no_other_point():
     block = Step(3)
     step, = fillets(constant(1, block.far))
     assert "other_points" not in step
+
+
+@pytest.mark.parametrize("height, corner", [(1.0, False), (1.8, True)])
+def test_uncertain_overlap_tries_all_edges_before_separate_steps(height, corner):
+    from extract.common import Context
+    from extract.features import _in_pick_order
+    block = Step(height)
+    edges = [block.concave, block.convex] + ([block.corner] if corner else [])
+    edge_set = constant(1, *edges)
+    fields = {"edge_sets": [{"radius_mm": 10, "edges": [
+        {"point": [e.pointOnEdge.x * 10, e.pointOnEdge.y * 10, e.pointOnEdge.z * 10]}
+        for e in edges]}]}
+    ctx = Context()
+    ctx.trying = True
+    made = _in_pick_order(NS(), [(edge_set, fields)],
+                          {"id": "t3", "name": "Round", "kind": "fillet", "suppressed": False}, ctx)
+    assert made["edge_sets"] == fields["edge_sets"]
+    way, = made["other_ways"]
+    assert way["if_shape_differs"] is True
+    assert [points(step) for step in way["steps"]] == [
+        [(10, [pick["point"]])] for pick in fields["edge_sets"][0]["edges"]]
+    assert ctx.tried == ["Round"]
