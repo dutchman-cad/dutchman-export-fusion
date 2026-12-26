@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try up to four Offset Faces selections when tangent neighbors split or merge. Each trial must rebuild every body to match the finished shape.
+
 - Try a mirror whose selections or plane Fusion no longer gives: the bodies before and after the step show them. It is only kept when the part it builds matches Fusion's finished shape.
 
 - Try a full round fillet on the flat floor of a slot as two rounds of half the slot's width. It is only kept when the finished step has that round and the part it builds matches Fusion's finished shape.

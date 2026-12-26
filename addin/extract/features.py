@@ -7358,7 +7358,16 @@ def settle_offset_faces(feature, entry, state, read_only):
         except Unsupported as why:
             if not _tries(state["ctx"], entry["name"], f"{_NO_TANGENT}: {why}"):
                 raise
-            return  # the picked faces alone: SolidCraft takes tangent neighbors along where it has to
+            readings = face_moves.offset_readings(state["before"], after, state["distance"], state["keys"])
+            own = {key: value for key, value in entry.items()
+                   if not key.startswith("_") and key != "other_ways"}
+            ways = []
+            for reading in readings[1:]:
+                step = {**own, "faces": [point for _, point in reading]}
+                ways.append({"if_shape_differs": True, "steps": [step]})
+            if ways:
+                entry["other_ways"] = ways
+            return  # the picked faces alone remain the first trial
     except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
         raise Unsupported(f"{_NO_TANGENT}: {why}") from None
     # The picked ones come first, and their points are known to be well inside them.

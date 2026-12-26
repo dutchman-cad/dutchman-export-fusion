@@ -436,3 +436,8 @@ Fusion's switch for an extended tool decides what cuts:
 | Sketch arc | The arc and its tangents at both ends. | The arc as it is drawn. |
 
 A construction plane, or a flat face that is extended, cuts along the whole plane. A flat face that isn't extended is written as its plane where the boxes of the pieces show that this cuts the same, and as the face itself where they don't. A tool that the split uses up is removed after it. A flat face of an exported Offset surface is always written as that face, so the split follows the offset.
+
+Offset Faces trials can include up to four selections, with fewer explicitly moved faces first.
+Surviving offset surfaces and tangent edge neighbors suggest these selections; they do not
+prove a split, a merge, or a consumed face. The first reading keeps its refusal, and a trial
+is accepted only after every rebuilt body matches the finished shape.
