@@ -2246,6 +2246,24 @@ def test_loft_sections_and_named_guide_refusal():
         extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
+def test_a_plain_loft_past_its_region_stays_a_step(monkeypatch):
+    from extract import loft_ends
+    from extract.common import Context
+    from extract.features import extract_loft, Unsupported
+
+    def past(*_):
+        raise Unsupported(loft_ends._PAST_REGION)
+    monkeypatch.setattr(loft_ends, '_outline', past)
+    free = obj('LoftFreeEndCondition')
+    feature = obj('LoftFeature', loftSections=[NS(endCondition=c, entity=NS()) for c in (free, free)],
+                  centerLineOrRails=NS(count=0), isClosed=False, isSolid=True, operation=3)
+    monkeypatch.setattr('extract.features._profile_refs', lambda *_, **__: ('section', []))
+    ctx = Context()
+    ctx.sketch_entries['section'] = {'id': 'section', 'plane': {}}
+    entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
+    assert len(entry['sections']) == 2 and '_loft' not in entry and not ctx.tried
+
+
 def test_loft_reads_rails_from_their_entities():
     from extract.common import Context
     from extract.features import extract_loft

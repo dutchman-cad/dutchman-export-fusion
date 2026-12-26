@@ -8459,11 +8459,16 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     made = [sketch for sketch in sketches if sketch]
     from . import loft_ends
     rows = [sketch or ctx.sketch_entries.get(section['sketch']) for sketch, section in zip(sketches, sections)]
+    compared = sections
+    if shaped and all(rows):  # a plain loft needs no comparison, so it is never refused for its outline
+        compared = [dict(section, _outline=loft_ends.section_outline(
+            sketch, section, _required(end, 'entity'), what, ctx, name))
+            for sketch, section, end in zip(rows, sections, ends)]
     if shaped:
         if not all(rows):
             raise Unsupported(what + "the sketch of a section isn't a step of its own, so its outline can't be compared")
         options['_loft'] = loft_ends.prepare(
-            rows, sections, [index in shaped for index in range(2)],
+            rows, compared, [index in shaped for index in range(2)],
             [(place, loft_ends.stated_weight(ends[index])) for index, place in enumerate(('start', 'end'))
              if index in shaped], what, leans)
     elif (len(sections) == 2 and not options and all(rows) and not suppressed and not getattr(ctx, 'read_only', False)
