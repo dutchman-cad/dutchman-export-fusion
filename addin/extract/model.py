@@ -706,7 +706,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_surface" in entry:
                     surfaces.settle(finished("the surface it leaves"), entry, ctx)
                     if entry["kind"] == "surface_offset":
-                        ctx.offset_surfaces.add(entry["body_name"])
+                        ctx.offset_surfaces.update(row["body_name"] for row in (entry, *entry.get("_more_steps", [])))
                 if "_fill" in entry:
                     boundary_fill.settle_boundary_fill(finished("the body it makes"), entry)
                 if "_loft" in entry:
