@@ -7180,7 +7180,9 @@ def _copy_one(feature, source, copied, tid, name, suppressed, ctx):
         if differs:
             ctx.warn(f"Info: {name}: the new body doesn't have the faces and volume of its source; "
                      "its shape just after this step is stored, and it no longer follows its source")
-        ctx.body_copies = ctx.body_copies or "other component"
+        # Only a copy in its source's own component can end up as the only body that could be meant.
+        ctx.body_copies = ("other component" if component_key(component) != component_key(origin)
+                           else ctx.body_copies or "same component")
         return entry
     if here.count(str(source.name)) != 1:
         raise Unsupported(f"the source body's name {source.name} doesn't name exactly one body of its component")
