@@ -200,7 +200,7 @@ def test_no_offer_unless_every_cylinder_is_unique_and_proven(change):
     assert entry == before and not ctx.measured_rounds
 
 
-@pytest.mark.parametrize("change", ["short_outer", "end_plane", "different_ends", "corner", "hole"])
+@pytest.mark.parametrize("change", ["short_outer", "end_plane", "different_ends", "corner", "hole_in_the_wall"])
 def test_input_limits_get_no_offer(change):
     block = LowStep(short=change == "short_outer")
     faces = block.result()
@@ -211,10 +211,25 @@ def test_input_limits_get_no_offer(change):
         block.concave.endVertex.geometry.y -= .1
     elif change == "corner":
         free = [edge_set(.1, block.rims[0][1])]
-    elif change == "hole":
-        block.faces[0].loops.append(NS(edges=[]))
+    elif change == "hole_in_the_wall":
+        block.faces[1].loops.append(NS(edges=[]))
     entry, before, ctx = read(block, faces, free=free)
     assert entry == before and not ctx.measured_rounds
+
+
+@pytest.mark.parametrize("side", [0, 2])
+def test_an_outer_face_may_be_larger_than_the_wall(side):
+    # The face goes on past one end of the wall and also to the other side of it, and it has a hole.
+    plain, _, _ = read(LowStep(), LowStep().result())
+    block = LowStep()
+    face = block.faces[side]
+    x = 0 if side == 0 else .3
+    corners = [(x, 5, 0), (x, 9, 0), (x, 9, -2), (x, 9, 2)]
+    for a, b in zip(corners, corners[1:]):
+        block.line(a, b, face)
+    face.loops.append(NS(isOuter=False, edges=[]))
+    entry, _, ctx = read(block, block.result())
+    assert ctx.measured_rounds and steps(entry) == steps(plain)
 
 
 def test_an_unreadable_finished_face_preserves_the_existing_tries():

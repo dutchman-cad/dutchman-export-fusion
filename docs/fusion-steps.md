@@ -232,8 +232,9 @@ When SolidCraft refuses a fillet with constant radii, the export first tries the
 For a convex and a concave edge on a low flat wall, a further trial reads the two axes from
 the finished cylinders, never from a predicted position. Each cylinder must have its picked radius,
 touch its own flat outer face, and touch the other cylinder, with exactly one matching pair for
-every wall. The outer faces may be nonparallel, and the wall may lean. All three faces must be
-single rectangular strips between the same flat end planes square to the edges. Tangent points
+every wall. The outer faces may be nonparallel, and the wall may lean. The wall must be
+a single rectangular strip between two flat end planes square to the edges. The outer faces are flat.
+They may be larger than the wall, and may have holes. Tangent points
 must fit on the original outer faces. Exact line-circle intersections split the S-curve and the
 old outline into closed profiles: a join and a cut on the pair's body, omitting regions with
 next to no area. Several independent pairs and ordinary free edges can share one step; no new
