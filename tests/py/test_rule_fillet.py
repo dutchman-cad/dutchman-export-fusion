@@ -440,3 +440,58 @@ def test_the_body_of_a_full_round_is_the_one_of_its_wall():
     wall = Wall()
     fillet = obj("FilletFeature", **picks(wall))
     assert used_bodies(fillet, {"kind": "fillet", "_full_round": NS(own=True)}) == [wall.body]
+
+
+def read_outline(wall, trying=True, made=None, extra=()):
+    ctx = Context()
+    ctx.trying = trying
+    attrs = picks(wall)
+    attrs["fullRoundFilletFaceSets"].extend(extra)
+    feature = obj("FilletFeature", faces=[cylinder(.5, 2.5, .5)] if made is None else made, **attrs)
+    entry = extract_fillet(feature, "t3", "Round", False, ctx)
+    full_round.settle(feature, entry, ctx)
+    return entry
+
+
+@pytest.mark.parametrize("outline", ["slanted", "split", "notch"])
+def test_other_strip_outlines_are_only_trials(outline):
+    wall = Wall()
+    if outline == "slanted":
+        wall.ends[0].geometry.normal = pt(0, -1, .2)
+        why = "isn't flat and square"
+    elif outline == "split":
+        edge = wall.edges[2]
+        for face in edge.faces:
+            face.edges.remove(edge)
+        wall.line((1, 0, 3), (1, 2, 3), *edge.faces)
+        wall.line((1, 2, 3), (1, 5, 3), *edge.faces)
+        why = "exactly four straight edges"
+    else:
+        # A rectangular indentation at the end, away from the side walls.
+        edge = wall.rims[0][2]
+        for face in edge.faces:
+            face.edges.remove(edge)
+        path = [(1, 0, 3), (.7, 0, 3), (.7, .2, 3), (.3, .2, 3), (.3, 0, 3), (0, 0, 3)]
+        for a, b in zip(path, path[1:]):
+            wall.line(a, b, *edge.faces)
+        why = "exactly four straight edges"
+    with pytest.raises(Unsupported, match=why):
+        read_outline(wall, trying=False)
+    entry = read_outline(wall)
+    assert entry["fillet_type"] == "full_round"
+    assert len(entry["other_ways"][0]["steps"][0]["edge_sets"][0]["edges"]) == (3 if outline == "split" else 2)
+    with pytest.raises(Unsupported, match="no cylinder"):
+        read_outline(wall, made=[cylinder(.5, 2.5, .4)])
+
+
+def test_trial_still_refuses_nonparallel_walls():
+    with pytest.raises(Unsupported, match="aren't parallel"):
+        read_outline(Wall([(0, 0), (1.2, 0), (1, 3), (0, 3)]))
+
+
+def test_every_strip_in_a_trial_must_be_readable():
+    wall = Wall()
+    wall.ends[0].geometry.normal = pt(0, -1, .2)
+    bad = Wall([(0, 0), (1.2, 0), (1, 3), (0, 3)])
+    with pytest.raises(Unsupported, match="aren't parallel"):
+        read_outline(wall, extra=picks(bad)["fullRoundFilletFaceSets"])
