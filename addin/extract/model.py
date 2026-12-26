@@ -466,9 +466,22 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     if ctx.body_copies:
                         raise features.Unsupported("after a copied body, the model can't state which "
                                                    "body it picks")
-                    entry = features.find_rounding(entity, tid, name,
-                                                   "fillet" if ftype == "FilletFeature" else "chamfer",
-                                                   ctx.cut_bodies)
+                    try:
+                        entry = features.find_rounding(entity, tid, name,
+                                                       "fillet" if ftype == "FilletFeature" else "chamfer",
+                                                       ctx.cut_bodies)
+                    except features.Unsupported as why:
+                        if (ftype != "ChamferFeature" or not any(
+                                type_name(es) in ("TwoDistancesChamferEdgeSet", "DistanceAndAngleChamferEdgeSet")
+                                for es in features.items(getattr(entity, "edgeSets", None)))):
+                            raise
+                        said = str(why)
+                        try:
+                            entry = unpicked_blend._start(entity, tid, name, ctx, "chamfer")
+                        except (features.Unsupported, AttributeError, RuntimeError, TypeError, ValueError):
+                            raise features.Unsupported(said) from None
+                        entry["_lost_picks"].said = said
+                        entry["_lost_picks"].trial = (ctx, name)
                 if (ftype in ("FilletFeature", "ChamferFeature") and share is None and not suppressed
                         and not read_only and features.only_smooth_edges(entity)):
                     finished("whether Fusion could make it")

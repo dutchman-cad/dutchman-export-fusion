@@ -7620,7 +7620,7 @@ def extract_thread(feature, tid, name, suppressed, ctx):
     if faces_value is None:
         raise Unsupported(f'ThreadFeature {name}: cylindrical face selection unavailable '
                           '(missing inputCylindricalFaces and threadedFaces)')
-    faces = items(faces_value)
+    faces = own_picks(items(faces_value), ctx)
     if not faces:
         raise Unsupported(f'ThreadFeature {name}: no threadedFaces (empty cylindrical face selection)')
     picks = []
@@ -7650,7 +7650,8 @@ def extract_thread(feature, tid, name, suppressed, ctx):
                           'the cylinder already has its new size')
     entry = dict(id=tid, name=name, kind='offset_faces', suppressed=suppressed,
                  faces=[units.point3_mm(inner_point(face)) for face in faces], distance_mm=None,
-                 _thread=[_thread_cylinder(face, name) for face in faces])
+                 _thread=[_thread_cylinder(face, name) for face in faces],
+                 _thread_part=getattr(ctx, 'own_part', None))
     _state_owners(entry, _bodies_picked(faces, feature, ctx))
     if partial is None:
         ctx.warn(f"Info: {name}: its cylinders get their size, but not the label {p['designation']}: the thread covers "
@@ -7686,6 +7687,10 @@ def settle_thread(feature, entry):
     # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`,
     # in the same order.
     faces = items(getattr(feature, 'faces', None))
+    part = entry.pop('_thread_part', None)
+    if part is not None:
+        from types import SimpleNamespace
+        faces = own_picks(faces, SimpleNamespace(own_part=part))
     if len(faces) != len(before) or any(type_name(face.geometry) != 'Cylinder' for face in faces):
         raise Unsupported(f"ThreadFeature {name}: Fusion doesn't give the cylinders it resized")
     amounts = {}

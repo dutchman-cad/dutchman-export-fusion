@@ -21,7 +21,7 @@ SKIP = object()
 
 # The steps that another component's part can get: each selects its own edges, or cuts its own bodies.
 _SHARED_EDGES = {"FilletFeature", "ChamferFeature"}
-_SHARED_PICKS = _SHARED_EDGES | {"DeleteFaceFeature"}  # each part gets its own selections
+_SHARED_PICKS = _SHARED_EDGES | {"DeleteFaceFeature", "ThreadFeature"}  # each part gets its own selections
 _SHARED_FACES = {"OffsetFacesFeature"}  # only to the one part whose bodies it changes
 _SHARED_MOVES = {"Feature"}             # worked out from each part's own bodies
 _SHARED_LOSSES = {"CutPasteBody"}       # worked out from each part's own bodies too
@@ -643,7 +643,8 @@ class StartShapes:
                 self.notes.append(f"Info: {name}: it works on a body of another component: {names}; "
                                   "the step is exported with that part")
                 return SKIP
-            edges = theirs and kind in ("fillet", "chamfer", "delete_faces")
+            edges = theirs and (kind in ("fillet", "chamfer", "delete_faces")
+                                or type_name(entity) == "ThreadFeature")
             cuts = self.takes_cut(entry)
             moves = theirs and kind == "move" and not entry.get("copy")
             if not used or not (edges or cuts or moves):

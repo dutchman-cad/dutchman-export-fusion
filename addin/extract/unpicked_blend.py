@@ -546,7 +546,7 @@ def _angle(pick, first):
     return math.atan2(b * pick.sine, a - b * pick.cosine)
 
 
-def _chamfer_fields(pick, stated):
+def _chamfer_fields(pick, stated, trial=None):
     """The sizes of one chamfer as the model states them, from the way Fusion states them if it does."""
     high = pick.high
     rows = []  # (which set, the face with the first distance, first distance, second one or angle, key)
@@ -569,8 +569,12 @@ def _chamfer_fields(pick, stated):
         number, _, first, *_ = rows[0] if rows else (None, 0, pick.size[0])
         return number, {"distance_mm": units.cm_to_mm(first)}
     if high is None:
-        _refuse(f"neither face of the edge at {pick.at} faces up more than the other all along it, so SolidCraft "
-                "can't be told which of them gets which distance")
+        why = (f"neither face of the edge at {pick.at} faces up more than the other all along it, so SolidCraft "
+               "can't be told which of them gets which distance")
+        if trial is None or not features._tries(trial[0], trial[1], why):
+            _refuse(why)
+        high = 0
+        pick.try_sides = True
     number, side, first, other, key = rows[0] if rows else (
         None, high, pick.size[high], units.cm_to_mm(pick.size[1 - high]), "distance2_mm")
     # SolidCraft's flip=false puts the first distance on the face that faces up most.
@@ -687,7 +691,7 @@ def _blend_rows(state, after):
                 # The angle between the two ways along the faces is that between the normals, turned over.
                 pick.cosine = -geometry.dot(a, b)
                 pick.sine = math.sqrt(max(0.0, 1 - pick.cosine ** 2))
-                number, fields = _chamfer_fields(pick, state.stated)
+                number, fields = _chamfer_fields(pick, state.stated, getattr(state, "trial", None))
                 used.add(number)
             fields = {key: _tidy(value) for key, value in fields.items()}
             same = next((own for known, own in groups if _alike(known, fields)), None)
@@ -708,6 +712,8 @@ def _blend_rows(state, after):
         for fields, own in groups:
             rows.append(({"kind": "chamfer", **fields, "edges": [_mm(pick.edge.samples[2]) for pick in own]}, name))
             features.name_other_points(rows[-1][0], _other_points(own))
+            if any(getattr(pick, "try_sides", False) for pick in own):
+                rows[-1][0]["_try_sides"] = True
             if features._edges_meet([pick.edge.ends for pick in own], 3):
                 cut = _flat_corners(after[name], own, fields) if name in state.named else None
                 cuts.append((rows[-1][0], cut))
@@ -933,6 +939,8 @@ def settle(entry, state, feature, ctx):
         if step.get("faces") == []:
             step["body"] = changed[0] if len(rows) == 1 else step["body"]  # no picked point tells it
         features._name_ways(step, step.pop("_ways", None))
+        if step.pop("_try_sides", False):
+            step["other_ways"] = [{"steps": [{**step, "reference_flip": not step["reference_flip"]}]}]
         cut = step.pop("_cut", None)
         if cut:
             features.cut_corners(step, *cut, body)
