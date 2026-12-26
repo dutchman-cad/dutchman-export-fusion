@@ -658,6 +658,21 @@ def spread_offset(row, shift):
     row.update({name: v for name, v in zip(('offset_x', 'offset_y'), along) if v})
 
 
+def turn_with_offset(row, shift):
+    """Let a joint turn about the fixed side's origin when its offset lies across the axis.
+
+    Fusion turns the offset along with the moving part, which swings around that origin. SolidCraft
+    keeps an offset still and would turn the part about the shifted point. So the moving side's
+    origin takes the offset instead: the point of that part that stays on the axis.
+    """
+    fixed, moving = row['a'], row['b']
+    z, turn = fixed['z'], math.radians(row['values'][0])
+    across, along = _cross(z, shift), _dot(z, shift)
+    now = [math.cos(turn)*s + math.sin(turn)*c + (1 - math.cos(turn))*along*n for s, c, n in zip(shift, across, z)]
+    moving['point'] = [p - s for p, s in zip(moving['point'], now)]
+    row['offset'] = 0.0
+
+
 def check_flipped_origin(row, geometry, across, readings):
     """Refuse a joint origin with a flip or an angle where that leaves the motion open.
 
@@ -738,7 +753,7 @@ def set_axes(row, motion, turn, sides, geometry, top, shift):
         settle_turn(row, readings)
     if axis != 2:
         # The plain offset follows the geometry's primary axis, even when the motion doesn't.
-        spread_offset(row, shift)
+        turn_with_offset(row, shift)
 
 
 def hold_as_it_stands(row, joint, notes):

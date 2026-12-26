@@ -2719,11 +2719,34 @@ def test_non_z_joint_keeps_primary_axis_offset(kind, axis, offset, tilted, misma
     y = [z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2], z[0]*x[1]-z[1]*x[0]]
     shift = [row.get('offset_x', 0)*x[i] + row.get('offset_y', 0)*y[i] + row['offset']*z[i]
              for i in range(3)]
-    assert shift == pytest.approx([10*offset*v for v in primary])
+    if kind == 2:
+        assert shift == pytest.approx([10*offset*v for v in primary])
+    else:
+        # The part turns about the fixed origin, and the offset turns with it.
+        assert shift == [0, 0, 0]
+        assert row['b']['point'] == pytest.approx(row['a']['point'])
     expected = [[-30, 45]] if kind == 1 else [[-20, 30]] if kind == 2 else [[-30, 45], [-20, 30]]
     for actual, bounds_ in zip(row['limits'], expected):
         assert actual == pytest.approx(bounds_)
     assert row['values'] == [0]*len(expected)
+
+
+@pytest.mark.parametrize('turned', [0, 30, 90])
+def test_a_hinge_swings_its_part_around_the_fixed_origin(turned):
+    # Measured in Fusion: a part 10 mm above a hinge about X goes to (0, -5, 8.660) at 30 degrees.
+    turn = math.radians(turned)
+    stands = (0, -math.sin(turn), math.cos(turn))
+    motion = NS(jointType=1, rotationAxis=0, rotationLimits=bounds(), rotationValue=turn)
+    design = top_joint(motion, moved=stands)
+    joint = design.rootComponent.joints[0]
+    joint.offset.value = 1.0
+    joints, notes = exported(design)
+    assert notes == []
+    row, = joints
+    assert row['offset'] == 0 and 'offset_x' not in row and 'offset_y' not in row
+    assert row['values'] == pytest.approx([turned])
+    # Both sides name the point on the axis, as the parts stand.
+    assert row['a']['point'] == pytest.approx([0, 0, 0]) and row['b']['point'] == pytest.approx([0, 0, 0])
 
 
 @pytest.mark.parametrize('kind', [1, 3, 4])

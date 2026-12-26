@@ -5,7 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Write sketch points without the last digits of calculation noise. Two lines on top of each other could differ by less than a millionth of a millimeter, and SolidCraft then found no profile between them.
-- Let hinge, slider, cylindrical, and pin-slot joints about X or Y move when they have an offset. They came over held in place.
+- Let hinge, slider, cylindrical, and pin-slot joints about X or Y move when they have an offset. The part swings around the origin of the other side, as in Fusion. They came over held in place.
 - Finish the full record of a part with many linked sketches. Sketches that aren't there yet at a step are read once and flat.
 - Write a thicken to both sides as thick as the body that Fusion made. It came out half as thick, so the part was kept as a finished shape.
 - Try readable chamfer edge sets in definition order when their separation is unproven, keeping them only when the rebuilt part matches.
