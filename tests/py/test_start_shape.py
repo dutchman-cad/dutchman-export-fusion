@@ -659,11 +659,34 @@ def test_a_failed_step_is_kept_when_a_body_cannot_be_read(missing):
                                'measured just before it: ') for note in part['warnings'])
 
 
-@pytest.mark.parametrize('health', [0, 1, 4])
+@pytest.mark.parametrize('health', [0, 1])
 def test_an_unreadable_step_without_an_error_in_fusion_is_not_left_out(health):
     part = exported(with_failed(failing(), health=health))
     assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
     assert not any('it failed in Fusion' in note for note in part['warnings'])
+
+
+def test_a_step_that_fusion_never_computed_is_left_out_when_it_changes_nothing():
+    said = 'Info: Failed1: Fusion never computed it and it changes no body of this part there, so it is left out'
+    part = exported(with_failed(failing(), health=4))
+    assert (rows(part), part['warnings']) == (AROUND, [said])
+    part = exported(with_failed(failing(volume=At(.8, 5)), health=4))
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
+    assert "Info: Failed1: Fusion never computed it, but it can't be left out: it changes Body1" in part['warnings']
+
+
+def test_a_step_that_fusion_computes_just_after_it_is_not_left_out():
+    design = with_failed(failing(), health=4)
+    step = next(item for item in map(design.timeline.item, range(design.timeline.count)) if item.name == 'Failed1')
+    roll = step.rollTo
+
+    def computed(before):
+        step.healthState = 4 if before else 0
+        return roll(before)
+    step.rollTo = computed
+    part = exported(design)
+    assert rows(part) == [('sketch', 'Shared'), ('base_step', 'Failed1 start'), ('extrude', 'Cut2')]
+    assert any('Fusion computes it once the timeline stands just after it' in note for note in part['warnings'])
 
 
 def test_a_pattern_of_a_failed_step_is_refused():

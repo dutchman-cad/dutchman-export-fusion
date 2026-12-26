@@ -71,6 +71,7 @@ def _place(exc):
 
 # What Fusion marks a feature with, by its health: WarningFeatureHealthState and ErrorFeatureHealthState.
 _MARKED = {1: "a warning", 2: "an error"}
+_NOT_COMPUTED = "Fusion has not computed it"
 
 
 def _fusion_problem(tobj):
@@ -81,7 +82,7 @@ def _fusion_problem(tobj):
     except Exception:
         return ""
     if state == 4:  # RolledBackFeatureHealthState
-        return "Fusion has not computed it"
+        return _NOT_COMPUTED
     if state not in _MARKED:
         return ""
     try:
@@ -269,7 +270,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         if not read_only and versions.WITHOUT not in entry["reason"]:
             describe.note(design, getattr(tobj, "index", ctx.place), entry["name"], entry["fusion_type"], entry["reason"])
         if kept:
-            ctx.warn(f"Info: {entry['name']}: it failed in Fusion, but it can't be left out: {kept}")
+            ctx.warn(f"Info: {entry['name']}: it failed in Fusion, but it can't be left out: {kept}"
+                     if health == failed_step.FAILED else
+                     f"Info: {entry['name']}: Fusion never computed it, but it can't be left out: {kept}")
         if read_only:
             refused = True
         else:
@@ -328,11 +331,18 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
             native(item.entity) for item in map(tl.item, range(first, min(marker, tl.count)))
             if not getattr(item, "isGroup", False) and not getattr(item, "isSuppressed", False)]
 
-        if not suppressed and _says_failed(troubles.get(i, "")) and failed_step.can_be_left_out(ftype):
-            kept = failed_step.why_kept(starts, tobj, share)
+        said = troubles.get(i, "")
+        health = (failed_step.FAILED if _says_failed(said) else
+                  failed_step.NOT_COMPUTED if said == _NOT_COMPUTED else None)
+        if not suppressed and health is not None and failed_step.can_be_left_out(ftype):
+            kept = failed_step.why_kept(starts, tobj, share, health)
             if kept is None:
-                ctx.warn(f"Info: {name}: it failed in Fusion and changes no body of this part there, so it is "
-                         "left out")
+                if health == failed_step.FAILED:
+                    ctx.warn(f"Info: {name}: it failed in Fusion and changes no body of this part there, so it is "
+                             "left out")
+                else:
+                    ctx.warn(f"Info: {name}: Fusion never computed it and it changes no body of this part there, "
+                             "so it is left out")
                 ctx.split_steps[name] = failed_step.NOT_REPEATED
                 n -= 1
                 continue
