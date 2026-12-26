@@ -2543,6 +2543,9 @@
         "faces"
       ],
       "properties": {
+        "other_ways": {
+          "$ref": "#/$defs/otherWays"
+        },
         "kind": {
           "const": "offset_faces"
         },

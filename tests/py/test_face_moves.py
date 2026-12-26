@@ -1141,6 +1141,91 @@ def test_a_hole_that_the_chamfer_would_cut_into_is_refused():
         lowered(3.5)
 
 
+def blend_trial(before, after, distance=-.5, trying=True):
+    from extract.common import Context
+    ctx = Context()
+    ctx.trying = trying
+    entry = dict(id='t3', name='Step1', kind='offset_faces', suppressed=False,
+                 distance_mm=10 * distance, faces=[[20, 15, 10]], body='Body1')
+    state = dict(before=face_moves.shapes_of([before]), keys=[('Body1', 1)],
+                 distance=distance, ctx=ctx)
+    features._settle_chamfers(entry, state, {'Body1': after})
+    return entry, ctx
+
+
+def test_a_plate_with_a_chamfer_and_a_nearby_hole_has_both_readings():
+    before, after = drilled(3.5), drilled(3.5, .5)
+    with pytest.raises(Unsupported, match='too near to a chamfer that moved'):
+        blend_trial(before, after, trying=False)
+    entry, ctx = blend_trial(before, after)
+    assert ctx.tried == ['Step1']
+    assert 'too near to a chamfer that moved' in ctx.warnings[0]
+    # Reintersect the wall first; if that doesn't fit, explicitly move the chamfer.
+    assert (entry['distance_mm'], entry['faces'], entry['body']) == (-5, [[20, 15, 10]], 'Body1')
+    moved = entry['other_ways'][0]
+    assert moved['if_shape_differs']
+    assert [row['distance_mm'] for row in moved['steps']] == [pytest.approx(-5 * math.sqrt(.5)), -5]
+    assert [(row['id'], row['name'], row['body']) for row in moved['steps']] == [
+        ('t3', 'Step1', 'Body1'), ('t3_2', 'Step1_2', 'Body1')]
+    design, _ = box_design()
+    model = extract_design(fakes.fake_app(), design)
+    model['timeline'].append(entry)
+    validate(model)
+
+
+def angled_drilled(top, two=False):
+    made = drilled(3.5, top)
+    lean = 1 / math.sqrt(5)
+    slope = made.faces[6]
+    slope.geometry = obj('Plane', origin=pt(3.9, 1.5, top - .05), normal=pt(lean, 0, 2 * lean))
+    slope.pointOnFace = pt(3.9, 1.5, top - .05)
+    slope.evaluator = NS(getNormalAtPoint=lambda at: (True, pt(lean, 0, 2 * lean)))
+    if two:
+        other = face(8, 'Plane', (.1, 1.5, top - .1), (-math.sqrt(.5), 0, math.sqrt(.5)), .8,
+                     (0, 0, top - .2), (.2, 3, top),
+                     dict(origin=(.1, 1.5, top - .1), normal=(-math.sqrt(.5), 0, math.sqrt(.5))))
+        made.faces.append(other)
+        for neighbor in (1, 2, 3, 4):
+            edge = NS(faces=[made.faces[neighbor], other])
+            made.faces[neighbor].edges.append(edge)
+            other.edges.append(edge)
+    return made
+
+
+@pytest.mark.parametrize('two', [False, True])
+def test_blend_trials_use_each_chamfers_real_angle(two):
+    entry, _ = blend_trial(angled_drilled(1, two), angled_drilled(.5, two))
+    steps = entry['other_ways'][0]['steps']
+    expected = [-10 / math.sqrt(5)] + ([-5 * math.sqrt(.5)] if two else []) + [-5]
+    assert [row['distance_mm'] for row in steps] == pytest.approx(expected)
+    assert len({row['id'] for row in steps}) == len(steps)
+
+
+def test_an_unexplained_chamfer_keeps_its_refusal_even_in_a_trial():
+    before, after = drilled(3.5), drilled(3.5, .5)
+    after.faces[6].geometry.origin.z += .1
+    after.faces[6].pointOnFace.z += .1
+    with pytest.raises(Unsupported, match="isn't a chamfer that moved with the face beside it"):
+        blend_trial(before, after)
+
+
+def test_a_traveling_round_can_be_rebuilt_in_an_offset_trial():
+    def rounded_top(z):
+        wall = plane(0, 0, 4, 1, (4, 0, 0), (4, 3, z - .2), 2.4)
+        top = plane(1, 2, z, 1, (0, 0, z), (3.8, 3, z), 11.4)
+        slant = math.sqrt(.5)
+        blend = face(2, 'Cylinder', (3.8 + .2 * slant, 1.5, z - .2 + .2 * slant),
+                     (slant, 0, slant), .6, (3.8, 0, z - .2), (4, 3, z),
+                     dict(origin=(3.8, 0, z - .2), axis=(0, 1, 0), radius=.2))
+        return body([wall, top, blend], [(1, 2), (0, 2)], 12)
+    entry, _ = blend_trial(rounded_top(1), rounded_top(.5))
+    way, = entry['other_ways']
+    assert way['if_shape_differs']
+    assert [row['kind'] for row in way['steps']] == ['delete_faces', 'offset_faces', 'fillet']
+    assert way['steps'][-1]['edge_sets'] == [{'radius_mm': pytest.approx(2),
+                                           'edges': [{'point': pytest.approx([40, 15, 5])}]}]
+
+
 @pytest.mark.parametrize('picked,why', [(1, 'no chamfer moved'), (2, "the face it selects isn't a flat one that moved")])
 def test_a_face_without_a_moved_chamfer_is_not_taken_along(picked, why):
     was, now = face_moves.shapes_of([block()]), face_moves.shapes_of([block(z1=1.5)])

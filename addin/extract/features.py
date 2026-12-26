@@ -7358,6 +7358,7 @@ def settle_offset_faces(feature, entry, state, read_only):
         except Unsupported as why:
             if not _tries(state["ctx"], entry["name"], f"{_NO_TANGENT}: {why}"):
                 raise
+            _offset_blend_trial(entry, state, after)
             return  # the picked faces alone: SolidCraft takes tangent neighbors along where it has to
     except (Unsupported, AttributeError, RuntimeError, ValueError) as why:
         raise Unsupported(f"{_NO_TANGENT}: {why}") from None
@@ -7386,12 +7387,22 @@ def _settle_chamfers(entry, state, bodies):
             try:
                 rows = chamfers(True)
             except Unsupported as other:
+                refusal = f"{why}; {other}"
+                try:
+                    ways = _offset_blend_ways(entry, state, after)
+                except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+                    ways = None
+                if ways is not None:
+                    if not _tries(state["ctx"], entry["name"], refusal):
+                        raise Unsupported(refusal) from None
+                    entry["other_ways"] = ways
+                    return
                 try:
                     rows = chamfers(False)
                 except Unsupported:
                     rows = None
-                if rows is None or not _tries(state["ctx"], entry["name"], f"{why}; {other}"):
-                    raise Unsupported(f"{why}; {other}") from None
+                if rows is None or not _tries(state["ctx"], entry["name"], refusal):
+                    raise Unsupported(refusal) from None
             named = "body" in entry
             face_moves.fill_steps(entry, rows, named)
             return
@@ -7400,6 +7411,29 @@ def _settle_chamfers(entry, state, bodies):
     entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
     if "_owners" in entry:
         entry["_owners"] = [name for name, _ in found]
+
+
+def _offset_blend_ways(entry, state, after):
+    """Name the alternate steps exactly as fill_steps does, without changing the picked wall."""
+    from . import face_moves
+    if len(state["keys"] or ()) != 1:
+        raise Unsupported(face_moves.NO_STEP)
+    point = [v / units.CM_TO_MM for v in entry["faces"][0]]
+    ways = []
+    for rows in face_moves.offset_blend_ways(state["before"], after, state["distance"], state["keys"][0], point):
+        made = {"id": entry["id"], "name": entry["name"]}
+        face_moves.fill_steps(made, rows, "body" in entry)
+        steps = [made, *made.pop("_more_steps", [])]
+        ways.append({"steps": steps, "if_shape_differs": True})
+    return ways
+
+
+def _offset_blend_trial(entry, state, after):
+    """A failed proof of tangent travel may still have alternate blend readings."""
+    try:
+        entry["other_ways"] = _offset_blend_ways(entry, state, after)
+    except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        pass  # the picked faces alone remain the existing trial
 
 
 def _settle_by_points(component, entry, state):
