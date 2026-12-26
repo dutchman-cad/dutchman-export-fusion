@@ -42,11 +42,11 @@ def test_a_change_mark_that_fusion_does_not_give_is_none():
     assert shared_steps._mark(Broken()) is None
 
 
-def test_a_body_with_a_known_mark_is_not_measured_again():
+def test_a_body_with_a_known_mark_is_measured_again():
     # The volume differs, so this shows which of the two was taken.
     old = shared_steps._signature(body('A', 5))
     found, marked = shared_steps._read(NS(bRepBodies=[body('A', 1, mark='r1')]), {('A', 'r1'): old})
-    assert found == {'A': [old]} and marked == {('A', 'r1'): old}
+    assert found['A'][0][0] == 1.0 and marked == {('A', 'r1'): found['A'][0]}
     found, marked = shared_steps._read(NS(bRepBodies=[body('A', 1, mark='r2')]), {('A', 'r1'): old})
     assert found['A'][0][0] == 1.0 and list(marked) == [('A', 'r2')]
 
@@ -292,3 +292,40 @@ def test_a_component_that_cannot_be_read_at_the_end_does_not_stop_the_others():
     plate = [[], [], [body('P')], [body('P', .5)]]
     found, _owned, _notes = shared(['arm', 'plate', 'arm'], arm=ARM, plate=plate, lid=[[], [], [body('L')], None])
     assert found['Step3'].blind == {'Lid'}
+
+
+@pytest.mark.parametrize('field', ['volume', 'area', 'center', 'faces'])
+def test_a_reused_mark_cannot_hide_a_change(field):
+    a, b = body('A', mark='r'), body('A', mark='r')
+    if field == 'volume':
+        b.volume = 2
+    elif field == 'area':
+        b.area = 7
+    elif field == 'center':
+        b.physicalProperties.centerOfMass = pt(.1, 0, 0)
+    else:
+        b.faces.count = 7
+    was, marks = shared_steps._read(NS(bRepBodies=[a, body('B')]), {})
+    now, _ = shared_steps._read(NS(bRepBodies=[b, body('B')]), marks)
+    assert shared_steps._changed(was, now) == {'A'}
+
+
+def test_same_name_and_mark_do_not_merge_two_bodies():
+    was, marks = shared_steps._read(NS(bRepBodies=[body('A', 1, mark='r'), body('A', 2, mark='r')]), {})
+    now, _ = shared_steps._read(NS(bRepBodies=[body('A', 1, mark='r'), body('A', 3, mark='r')]), marks)
+    assert shared_steps._changed(was, now) == {'A'}
+
+
+@pytest.mark.parametrize('count', [1, 2])
+def test_occurrence_bodies_are_measured_in_native_space(count):
+    original = body('A')
+    proxy = obj('BRepBody', assemblyContext=NS(), nativeObject=original)
+    was, _ = shared_steps._read(NS(bRepBodies=[original] * count), {})
+    now, _ = shared_steps._read(NS(bRepBodies=[proxy] * count), {})
+    assert shared_steps._changed(was, now) == set()
+
+
+def test_renamed_replacement_does_not_change_an_untouched_body():
+    was, _ = shared_steps._read(NS(bRepBodies=[body('A'), body('B')]), {})
+    now, _ = shared_steps._read(NS(bRepBodies=[body('C', 2), body('B')]), {})
+    assert shared_steps._changed(was, now) == {'A'}

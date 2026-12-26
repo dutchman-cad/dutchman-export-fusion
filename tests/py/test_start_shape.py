@@ -1889,15 +1889,14 @@ def test_a_cut_that_lists_one_part_goes_to_every_part_it_changes():
 
 
 @pytest.mark.parametrize('marks', [True, False])
-def test_a_body_is_measured_again_only_when_its_change_mark_changes(marks, monkeypatch):
+def test_a_body_is_measured_at_each_marker_even_with_change_marks(marks, monkeypatch):
     design = two_parts(rounding('fillet', ('Arm', 1), ('Plate', 2)))
     design.marks = marks
     measured, signature = [], shared_steps._signature
     monkeypatch.setattr(shared_steps, '_signature', lambda body: measured.append(body.name) or signature(body))
     exported(design)
-    # Each body once when it appears and once when the step changes it; without marks, at every one
-    # of the positions it stands at: three for Plate's and two for Arm's.
-    assert len(measured) == (4 if marks else 5)
+    # Three positions for the first body's part, two for the second, regardless of marks.
+    assert len(measured) == 5
 
 
 def lost_offset(*parts):
