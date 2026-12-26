@@ -9,7 +9,7 @@ All notable changes to this project are listed here.
 - Keep the right commands when the design has hidden parts and a color, a thread label, or a constraint was left out. Another command near the end, such as a joint, could get lost in the saved design.
 - Write splines with two control points in one place, by adding a knot between them. SolidCraft refused them, and the design with them.
 - Leave out the first direction of a rectangular pattern when it has one instance and no length. SolidCraft refused it.
-- Export a pattern of a Move as a pattern of the bodies that it moved. Later steps on the copies find them now.
+- Export a pattern of a Move as a pattern of the bodies that it moved, when Fusion makes new bodies with it. Later steps on the copies find them now. When Fusion makes none, the part is kept as a finished shape.
 - Export a contour flange that goes on from the whole edge of a plain plate as edge flanges with the sizes of its profile. Every face of the finished sheet has to match. A later change of its sketch doesn't change them, and a note says so.
 - Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.
 - Say what stopped a variable radius fillet along free curves from being tried. The note only gave the general reason.
