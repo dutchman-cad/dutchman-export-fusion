@@ -3653,7 +3653,11 @@ def settle_hole_mouth(feature, entry, ctx, name=None):
             try:
                 for face in items(feature.sideFaces):
                     cylinder = face.geometry
-                    if type_name(cylinder) != "Cylinder":
+                    # The mouth is on the widest face: below a head, the narrow cylinder starts later.
+                    if type_name(cylinder) != ("Cone" if row["hole_type"] == "countersink" else "Cylinder"):
+                        continue
+                    if row["hole_type"] == "counterbore" and abs(
+                            units.cm_to_mm(2 * cylinder.radius) - row["counterbore_diameter_mm"]) > 1e-6:
                         continue
                     axis = geometry.normalize(units.vector3(cylinder.axis))
                     direction = row["direction"]
@@ -3668,6 +3672,8 @@ def settle_hole_mouth(feature, entry, ctx, name=None):
                         points, _ = _edge_line(edge)
                         heights = [geometry.dot(_sub(p, position), direction) for p in points]
                         rims.append((min(heights), max(heights)))
+                    if row["hole_type"] == "countersink" and len(rims) < 2:
+                        continue  # the drill's tip, which has one rim
                     if rims:
                         low, high = min(rims)
                         # A slanted entrance is deliberately left to the existing reading.

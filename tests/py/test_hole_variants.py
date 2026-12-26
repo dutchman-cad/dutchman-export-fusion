@@ -434,7 +434,7 @@ def test_a_hole_by_offsets_that_is_not_proven_stays_out(feature, suppressed, rea
     assert 'PlaneAndOffsetsHolePositionDefinition' in str(refused.value) and reason in str(refused.value)
 
 
-def mouth_face(x, low, high, slanted=False):
+def mouth_face(x, low, high, slanted=False, kind='Cylinder', radius=.2):
     class Evaluator:
         def getParameterExtents(self):
             return True, 0, 1
@@ -448,7 +448,7 @@ def mouth_face(x, low, high, slanted=False):
     class Bottom(Evaluator):
         def getStrokes(self, *args):
             return True, [fakes.pt(x + .2, 0, high), fakes.pt(x - .2, 0, high)]
-    return NS(geometry=obj('Cylinder', origin=fakes.pt(x, 0, 0), axis=fakes.pt(0, 0, 1)),
+    return NS(geometry=obj(kind, origin=fakes.pt(x, 0, 0), axis=fakes.pt(0, 0, 1), radius=radius),
               edges=[NS(evaluator=Evaluator()), NS(evaluator=Bottom())])
 
 
@@ -481,12 +481,35 @@ def test_air_gaps_split_positions_by_remaining_depth():
 def test_counterbore_depth_loses_air_gap():
     from extract.features import settle_hole_mouth
     entry = mouth_read([[0, 0, 0]], [])
-    entry.update(hole_type='counterbore', counterbore_depth_mm=6)
-    item = settle_hole_mouth(NS(sideFaces=[mouth_face(0, .4, .8)]), entry, Context())
+    entry.update(hole_type='counterbore', counterbore_depth_mm=6, counterbore_diameter_mm=8)
+    item = settle_hole_mouth(NS(sideFaces=[mouth_face(0, .4, .8, radius=.4), mouth_face(0, .8, 1)]), entry, Context())
     assert item['counterbore_depth_mm'] == 2
     entry['counterbore_depth_mm'] = 3
     with pytest.raises(Unsupported, match='no remaining counterbore depth'):
-        settle_hole_mouth(NS(sideFaces=[mouth_face(0, .4, .8)]), entry, Context())
+        settle_hole_mouth(NS(sideFaces=[mouth_face(0, .4, .8, radius=.4), mouth_face(0, .8, 1)]), entry, Context())
+
+
+@pytest.mark.parametrize('head', [True, False])
+@pytest.mark.parametrize('hole_type,fields', [
+    ('counterbore', {'counterbore_depth_mm': 3, 'counterbore_diameter_mm': 8}),
+    ('countersink', {'countersink_diameter_mm': 8, 'countersink_angle_deg': 90}),
+])
+def test_a_head_on_the_part_is_not_a_gap(hole_type, fields, head):
+    """The narrow cylinder starts below the head, whether or not Fusion lists the head's face."""
+    from extract.features import settle_hole_mouth
+    entry = {**mouth_read([[0, 0, 0]], []), 'hole_type': hole_type, **fields}
+    kind = 'Cone' if hole_type == 'countersink' else 'Cylinder'
+    tip = mouth_face(0, .8, .8, kind='Cone')
+    tip.edges.pop()
+    faces = [mouth_face(0, .3, .8), tip] + ([mouth_face(0, 0, .3, kind=kind, radius=.4)] if head else [])
+    assert settle_hole_mouth(NS(sideFaces=faces), dict(entry), Context()) == entry
+
+
+def test_a_countersink_in_the_air_is_refused():
+    from extract.features import settle_hole_mouth
+    entry = {**mouth_read([[0, 0, 0]], []), 'hole_type': 'countersink'}
+    with pytest.raises(Unsupported, match='a countersink starts in the air'):
+        settle_hole_mouth(NS(sideFaces=[mouth_face(0, .1, .3, kind='Cone')]), entry, Context())
 
 
 def test_supporting_sketch_face_proves_no_roll_needed():
