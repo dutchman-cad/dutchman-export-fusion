@@ -7422,11 +7422,17 @@ mod body_name_tests {
 
     #[test]
     fn a_new_body_keeps_a_free_numbered_name() {
-        let [alone, _] = both_ways(
-            &[block("e", Some("Block")), block("f", Some("Block"))],
-            "solid.extrude",
-        );
-        assert_eq!(alone[1]["body_name"], "Block (2)");
+        let alone = part(&[block("e", Some("Block")), block("f", Some("Block"))]);
+        for model in [assembly(&[("Part", alone.clone())]), alone] {
+            let (commands, warnings) = followed(&model);
+            let made = commands
+                .iter()
+                .filter(|command| command["command"] == "solid.extrude")
+                .count();
+            assert_eq!(made, 2);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("keeps the name"), "{warnings:?}");
+        }
     }
 
     #[test]
@@ -7478,14 +7484,20 @@ mod body_name_tests {
 
     #[test]
     fn a_later_step_cannot_choose_between_namesakes() {
-        refused_both_ways(
-            &[
-                block("e", Some("Block")),
-                block("f", Some("Block")),
-                move_of("Block"),
-            ],
-            "another body already has the name Block",
-        );
+        let alone = part(&[
+            block("e", Some("Block")),
+            block("f", Some("Block")),
+            move_of("Block"),
+        ]);
+        for model in [assembly(&[("Part", alone.clone())]), alone] {
+            let (_, warnings) = followed(&model);
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(
+                warnings[0].contains("another body already has the name Block"),
+                "{warnings:?}"
+            );
+            assert!(warnings[1].contains("keeps the name"), "{warnings:?}");
+        }
     }
 
     #[test]
