@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try translated tangent sweep cuts from matching side planes and cylinders when a cap is missing.
+
 - Leave a step that Fusion never computed, or that failed there, out of a part whose bodies it doesn't change, also when it changes another part's. The part it stands in lost all the steps before it.
 - Offer checked trial readings of variable fillets along sampled curves.
 - Measure a hole with a depth from the face it starts on when its sketch point lies in the air before the part. The hole no longer comes out too deep.
