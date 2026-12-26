@@ -6,7 +6,8 @@ import pytest
 
 import fakes
 from extract import extract_design, full_round
-from extract.features import Unsupported
+from extract.common import Context
+from extract.features import Unsupported, extract_fillet
 from extract.start_shape import used_bodies
 from fakes import NS, obj, pt
 from test_extract import box_design, validate
@@ -128,7 +129,7 @@ class Wall:
         return edge
 
 
-def cylinder(x, z, radius, reaches=lambda way: way[1] > 0):
+def cylinder(x, z, radius, reaches=lambda way: way[1] > 0, inward=False):
     """A round face along y. `reaches` says for which directions (x, z) from its axis it is there."""
     def outward(p):
         size = math.hypot(p[0] - x, p[2] - z) or 1
@@ -137,7 +138,8 @@ def cylinder(x, z, radius, reaches=lambda way: way[1] > 0):
     def nearest(p):
         way = outward(p)
         return (x + radius * way[0], p[1], z + radius * way[2])
-    return obj("BRepFace", edges=[], evaluator=evaluator(nearest, outward, lambda p: reaches(outward(p)[::2])),
+    normal = (lambda p: tuple(-v for v in outward(p))) if inward else outward
+    return obj("BRepFace", edges=[], evaluator=evaluator(nearest, normal, lambda p: reaches(outward(p)[::2])),
                geometry=NS(objectType="adsk::core::Cylinder", axis=pt(0, 1, 0), origin=pt(x, 0, z), radius=radius))
 
 
@@ -303,6 +305,117 @@ def test_the_floor_of_a_slot_is_no_full_round():
     slot = Wall([(0, 0), (3, 0), (3, 3), (2, 3), (2, 1), (1, 1), (1, 3), (0, 3)])
     with pytest.raises(Unsupported, match="the floor of a slot"):
         full_round.shape_of(slot.faces[3], slot.faces[4], slot.faces[5])
+
+
+SLOT = [(0, 0), (3.2, 0), (3.2, 3), (2.2, 3), (2.2, 1), (1, 1), (1, 3), (0, 3)]
+
+
+def slot_picks(slot):
+    return picks(slot, centerFace=slot.faces[4], sideOneFaces=[slot.faces[3]], sideTwoFaces=[slot.faces[5]])
+
+
+def slot_round(x=1.6, z=1.6, radius=.6, inward=True, reaches=lambda way: way[1] < 0):
+    return cylinder(x, z, radius, reaches, inward=inward)
+
+
+def read_slot(slot, made, trying=True):
+    ctx = Context()
+    ctx.trying = trying
+    feature = obj("FilletFeature", name="Round", faces=made, **slot_picks(slot))
+    entry = extract_fillet(feature, "t3", "Round", False, ctx)
+    full_round.settle(feature, entry, ctx)
+    return entry, ctx
+
+
+def test_a_slot_floor_is_only_tried_as_rounds():
+    slot = Wall(SLOT)
+    (refused,), _ = rounded([slot_round()], **slot_picks(slot))
+    assert refused["kind"] == "unsupported" and "the floor of a slot" in refused["reason"]
+    ctx = Context()
+    feature = obj("FilletFeature", **slot_picks(slot))
+    with pytest.raises(Unsupported, match="the floor of a slot"):
+        extract_fillet(feature, "t3", "Round", False, ctx)
+    assert ctx.tried == ["Round"]
+
+    entry, ctx = read_slot(slot, [slot_round()])
+    assert ctx.tried == ["Round"]
+    assert entry["kind"] == "fillet" and "fillet_type" not in entry and "faces" not in entry
+    edge_set, = entry["edge_sets"]
+    assert edge_set["radius_mm"] == pytest.approx(6)
+    assert near([edge["point"] for edge in edge_set["edges"]], [[22, 25, 10], [10, 25, 10]])
+    way, = entry["other_ways"]
+    assert way["if_shape_differs"]
+    assert len(way["steps"]) == 2
+    assert [row["kind"] for row in way["steps"]] == ["fillet", "fillet"]
+    assert [row["edge_sets"][0]["edges"][0] for row in way["steps"]] == edge_set["edges"]
+    assert all(row["edge_sets"][0]["radius_mm"] == pytest.approx(6) for row in way["steps"])
+    assert not any(key.startswith("_") for key in entry)
+    design, _ = box_design()
+    exported = extract_design(fakes.fake_app(), design)
+    exported["timeline"].append(entry)
+    validate(exported)
+
+
+def test_the_slot_axis_is_independent_of_side_order():
+    slot = Wall(SLOT)
+    for one, other in ((3, 5), (5, 3)):
+        shape = full_round.shape_of(slot.faces[one], slot.faces[4], slot.faces[other], allow_slot=True)
+        assert shape.radius == pytest.approx(6)
+        assert shape.axis == pytest.approx([16, 25, 16])
+
+
+def test_a_slot_round_may_have_two_cylindrical_halves():
+    made = [slot_round(reaches=lambda way, side=side: way[1] < 0 and way[0] * side > 0)
+            for side in (-1, 1)]
+    entry, _ = read_slot(Wall(SLOT), made)
+    assert entry["kind"] == "fillet"
+
+
+def test_a_slot_with_nonparallel_walls_is_refused_even_in_a_trial():
+    outline = list(SLOT)
+    outline[3] = (2.4, 3)
+    with pytest.raises(Unsupported, match="aren't parallel"):
+        read_slot(Wall(outline), [slot_round()])
+
+
+@pytest.mark.parametrize("made, why", [
+    ([slot_round(radius=.5)], "differs by -1 mm in radius"),
+    ([slot_round(x=1.7)], "1 mm in axis position"),
+    ([slot_round(z=1.7)], "1 mm in axis position"),
+    ([slot_round(inward=False)], "has no cylinder"),
+    ([slot_round(reaches=lambda way: way[1] < 0 and way[0] < 0)], "has no cylinder"),
+    ([], "doesn't give the faces"),
+])
+def test_a_slots_finished_cylinder_must_prove_the_reading(made, why):
+    with pytest.raises(Unsupported, match=why):
+        read_slot(Wall(SLOT), made)
+
+
+def test_a_slot_cylinder_with_another_axis_direction_is_refused():
+    made = slot_round()
+    made.geometry.axis = pt(1, 0, 0)
+    with pytest.raises(Unsupported, match="1 in axis direction"):
+        read_slot(Wall(SLOT), [made])
+
+
+def test_an_unreadable_slot_face_is_refused():
+    def unreadable(point):
+        raise RuntimeError("unreadable")
+
+    slot = Wall(SLOT)
+    slot.faces[4].evaluator.getNormalAtPoint = unreadable
+    with pytest.raises(Unsupported, match="the faces it was made on can't be read"):
+        read_slot(slot, [slot_round()])
+
+
+def test_a_reflected_wall_end_keeps_its_full_round():
+    wall = Wall([(0, 3), (-1, 3), (-1, 0), (0, 0)])
+    (entry,), notes = rounded([cylinder(-.5, 2.5, .5)], **picks(
+        wall, centerFace=wall.faces[0], sideOneFaces=[wall.faces[1]], sideTwoFaces=[wall.faces[3]]))
+    assert entry["fillet_type"] == "full_round"
+    assert "other_ways" not in entry
+    assert near(entry["faces"], [[-10, 25, 15], [-5, 25, 30], [0, 25, 15]])
+    assert any("only SolidCraft 0.71 and newer" in note for note in notes)
 
 
 def test_the_axis_of_a_round_on_a_slanted_top():

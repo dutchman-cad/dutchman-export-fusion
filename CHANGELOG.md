@@ -4,9 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try a full round fillet on the flat floor of a slot as two rounds of half the slot's width. It is only kept when the finished step has that round and the part it builds matches Fusion's finished shape.
 - Try a sweep whose flat path doesn't touch its profile, with the path moved to where the finished end faces show it. A mirror of faces also follows several offsets in a row, and an offset that is exported as several steps. Both are only kept when the part they build matches Fusion's finished shape.
 - Try a fillet whose rounds overlap on a low wall and use it up, or meet in a corner, in more than one way: all edges at once, in the order in which they were picked, and one pick at a time. A way is only kept when the part it builds matches Fusion's finished shape. Until now such a fillet was refused.
-- Try overlapping rounds together before trying their picked chains one after another, including rounds that consume their wall or share a corner. Only a trial checked against the finished bodies can keep these readings.
 - Keep a chamfer with two distances editable when its longer side changes from one face to the other along the edges. It becomes two chamfers. Where the change is at a corner, the two steps are only kept when the part they build matches Fusion's finished shape.
 - Keep a thin wall or groove along open sketch lines editable, also when it runs along several lines that don't touch. A thickness or depth that Fusion doesn't give is measured on the finished step's faces. Such a step was refused because its profile "is a Path".
 - Leave out a step that Fusion never computed when it changes no body of the part, as is done for a step that failed. Fusion gives almost nothing of such a step. It couldn't be exported, and that cost the part all the steps before it.

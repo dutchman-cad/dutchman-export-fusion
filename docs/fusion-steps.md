@@ -186,8 +186,11 @@ between the two sides gives the radius, so the round follows the wall when its t
 
 - It needs SolidCraft 0.71 or newer. When SolidCraft refuses the full round that stands for two rounds,
   the export writes the two rounds instead.
-- The floor of a slot stays finished shape. So does a wall that isn't flat, has more than four edges, or
-  has sides that aren't parallel.
+- A flat slot floor between parallel flat walls is tried as two edge rounds with half the slot's width as
+  radius. They are made together or one after the other. The floor needs four straight edges and has to be square to
+  the walls. The faces at its ends have to be flat and square to the round. The step is kept when the
+  finished round has that radius and place, and the part matches Fusion's finished shape. Other slots
+  stay finished shape.
 - SolidCraft can't repeat a full round. A full round that a pattern or mirror repeats makes that step stay
   finished shape. Two rounds that a later pattern or mirror repeats stay two rounds.
 - When Fusion doesn't give the picked faces, the step stays finished shape. The export list then says what
