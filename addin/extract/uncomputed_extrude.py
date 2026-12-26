@@ -26,7 +26,8 @@ def operation(before, after):
 
 
 def measured(feature, tid, name, ctx, starts, tobj):
-    """Read a single candidate. The caller keeps the original refusal on any failure."""
+    """Read the likeliest candidate, with its other ends under `other_ways`. The caller keeps the original
+    refusal on any failure."""
     if (feature.isSolid is not True or feature.hasTwoExtents or feature.isThinExtrude):
         raise features.Unsupported("only a solid, one-sided extrude can be measured")
     profiles = items(feature.profile)
@@ -109,7 +110,7 @@ def measured(feature, tid, name, ctx, starts, tobj):
                 "start_offset_mm": low, "taper_deg": 0.0,
                 "body_name": None, "targets": [body_name]}
         if alternatives:
-            row["other_ways"] = [{"steps": [{**row, "start_offset_mm": a,
+            row["other_ways"] = [{"if_shape_differs": True, "steps": [{**row, "start_offset_mm": a,
                 "extent": geometry.extrude_extent("one_side", b-a)}]} for a, b in alternatives]
         return row
     finally:
