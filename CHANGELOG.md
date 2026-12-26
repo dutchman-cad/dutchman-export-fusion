@@ -10,8 +10,6 @@ All notable changes to this project are listed here.
 - Write splines with two control points in one place, by adding a knot between them. SolidCraft refused them, and the design with them.
 - Leave out the first direction of a rectangular pattern when it has one instance and no length. SolidCraft refused it.
 - Export a pattern of a Move as a pattern of the bodies that it moved. Later steps on the copies find them now.
-- Export a step that moves a whole end of a body along straight walls. Everything on that end goes along. The step becomes a cut, a move, and a join, and that only happens when all faces before and after the step show it.
-- Try to write a raised face that was pushed in flush with the faces around it as a flat cut of the body. It is only kept when the rebuilt part matches.
 - Export a contour flange that goes on from the whole edge of a plain plate as edge flanges with the sizes of its profile. Every face of the finished sheet has to match. A later change of its sketch doesn't change them, and a note says so.
 - Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.
 - Say what stopped a variable radius fillet along free curves from being tried. The note only gave the general reason.
