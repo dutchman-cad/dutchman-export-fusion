@@ -13,6 +13,10 @@
 //! A fillet or chamfer picks an edge by the point in its middle. SolidCraft's body can have a corner
 //! there, and SolidCraft then says that edges meet at the point. The row has another point of each edge
 //! under `other_points`, and the edge that SolidCraft names is given by that one, once.
+//!
+//! SolidCraft can also have an edge in several pieces that is one edge in Fusion. The step then picks only
+//! the middle piece, and SolidCraft says that the edge continues tangentially into one that isn't picked.
+//! The step is written once more with its tangent chain, which has all the pieces.
 
 use crate::document_mut;
 use serde_json::{json, Value};
@@ -23,6 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The exporter writes this where the reason belongs, in the note about the step that a version
 /// does without. addin/extract/versions.py has the same text.
 const WITHOUT: &str = "this version of the part does without the step";
+
+/// SolidCraft's words about a picked edge that goes on smoothly into an edge that isn't picked.
+const GOES_ON: &str = " continues tangentially into the edge at ";
 
 /// How many versions of a part are built at most. Each costs a build, or two.
 const MOST: usize = 4;
@@ -74,9 +81,19 @@ pub fn of(document: &Value) -> Vec<&Value> {
 /// Whether a part has a version, or a step that can be written in another way.
 pub fn has_any(document: &Value) -> bool {
     let written_twice = |timeline: &Value| {
-        rows(timeline).any(|row| !ways_of(row).is_empty() || !list(row, "other_points").is_empty())
+        rows(timeline).any(|row| {
+            !ways_of(row).is_empty()
+                || !list(row, "other_points").is_empty()
+                || picks_edges_alone(row)
+        })
     };
     !of(document).is_empty() || written_twice(&document["timeline"])
+}
+
+/// Whether a row is a fillet or chamfer of just the edges that it picks, without their tangent chains.
+fn picks_edges_alone(row: &Value) -> bool {
+    matches!(row["kind"].as_str(), Some("fillet" | "chamfer"))
+        && row["tangent_chain"] == json!(false)
 }
 
 /// The other ways to write a step.
@@ -377,7 +394,8 @@ fn has_refused(version: &Value, failures: &[Failure]) -> bool {
 /// What is left to try for a part.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Turn {
-    /// The same steps, with another point for the edge that SolidCraft couldn't tell from the first.
+    /// The same steps, with another point for the edge that SolidCraft couldn't tell from the first, or
+    /// with the tangent chain of an edge that SolidCraft has in several pieces.
     Point,
     /// Another version is in use now.
     Version,
@@ -402,6 +420,10 @@ pub struct Versions {
     points: BTreeMap<String, Vec<Moved>>,
     /// The document key, step, and point of each edge that was given another one, even if it's taken back.
     points_tried: BTreeSet<(String, String, String)>,
+    /// The fillets and chamfers written with their tangent chains, and why, by document key.
+    chains: BTreeMap<String, Vec<(String, String)>>,
+    /// The document key and step of each of those, even if it's taken back.
+    chains_tried: BTreeSet<(String, String)>,
     /// What SolidCraft refused in each part, by document key, in the order it was found.
     reports: BTreeMap<String, Vec<Report>>,
 }
@@ -420,7 +442,10 @@ impl Versions {
     }
 
     pub fn any_in_use(&self) -> bool {
-        !self.using.is_empty() || !self.ways.is_empty() || !self.points.is_empty()
+        !self.using.is_empty()
+            || !self.ways.is_empty()
+            || !self.points.is_empty()
+            || !self.chains.is_empty()
     }
 
     /// Take over what `other` found out about parts that nothing is known of here.
@@ -455,9 +480,11 @@ impl Versions {
     /// their parts.
     pub fn drop_ways(&mut self) -> BTreeSet<String> {
         let points = std::mem::take(&mut self.points).into_keys();
+        let chains = std::mem::take(&mut self.chains).into_keys();
         std::mem::take(&mut self.ways)
             .into_keys()
             .chain(points)
+            .chain(chains)
             .collect()
     }
 
@@ -492,6 +519,32 @@ impl Versions {
             from,
             to,
         });
+        true
+    }
+
+    /// Write the refused fillet or chamfer with its tangent chain, when SolidCraft says that a picked edge
+    /// goes on smoothly into one that isn't picked. Gives whether it did, which is once for each step.
+    fn next_chain(&mut self, document: &Value, key: &str, failure: &Failure) -> bool {
+        let Some(step) = failure.step.as_deref() else {
+            return false;
+        };
+        if !failure.why.contains(GOES_ON) {
+            return false;
+        }
+        let timeline = timeline_of(document, self.using.get(key).copied());
+        let used = self.ways.get(key).map_or(&[][..], Vec::as_slice);
+        let written = rewritten(timeline, used);
+        if !step_named(&written, step).is_some_and(picks_edges_alone)
+            || !self
+                .chains_tried
+                .insert((key.to_string(), step.to_string()))
+        {
+            return false;
+        }
+        self.chains
+            .entry(key.to_string())
+            .or_default()
+            .push((step.to_string(), failure.said(Some(step))));
         true
     }
 
@@ -640,7 +693,7 @@ impl Versions {
         let why = if step.is_some() { problem } else { why }.to_string();
         let failure = Failure { step, why };
         // The step itself isn't refused yet, so nothing is noted against it.
-        if self.next_point(document, key, &failure) {
+        if self.next_point(document, key, &failure) || self.next_chain(document, key, &failure) {
             return Turn::Point;
         }
         // A command that no row is known for says nothing about the shape, so no way fits it.
@@ -759,6 +812,33 @@ impl Versions {
                 fields.insert("warnings".into(), Value::Array(warnings));
                 // These steps were compared with the part's shape, so nothing is left to choose.
                 fields.remove("other");
+            }
+        }
+        // Last, because a step that was written in another way can be one of them.
+        for (key, chains) in &self.chains {
+            let Some(document) = document_mut(&mut model, key) else {
+                continue;
+            };
+            let part = part_name(document).to_string();
+            let mut warnings = list(document, "warnings").to_vec();
+            for (step, why) in chains {
+                let row = document
+                    .get_mut("timeline")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                    .find(|row| is_step(row) && row["name"].as_str() == Some(step.as_str()));
+                // The version in use can do without the step.
+                let Some(row) = row else {
+                    continue;
+                };
+                row["tangent_chain"] = json!(true);
+                warnings.push(json!(format!(
+                    "Info: {part}: {step}: {why}, so the step takes the whole tangent chain of its edges"
+                )));
+            }
+            if let Some(fields) = document.as_object_mut() {
+                fields.insert("warnings".into(), Value::Array(warnings));
             }
         }
         model
@@ -1077,6 +1157,53 @@ mod tests {
                 json!([60, 38.5, 15])
             );
         }
+    }
+
+    #[test]
+    fn an_edge_in_several_pieces_is_picked_with_its_tangent_chain_once() {
+        let mut part = two_ways();
+        part["timeline"][1]["tangent_chain"] = json!(false);
+        let goes_on =
+            "invalid input: the chamfer cannot end on the edge at (1, 2, 3): it continues \
+                       tangentially into the edge at (4, 2, 3), which is not blended with it";
+        let mut versions = Versions::default();
+        let refused = Some("Round1 (Block)");
+        assert_eq!(
+            versions.next(&part, "part", refused, goes_on, "x"),
+            Turn::Point
+        );
+        assert!(versions.any_in_use() && !versions.in_use("part"));
+        let used = versions.applied(&part);
+        assert_eq!(names(&used), names(&part));
+        assert_eq!(used["timeline"][1]["tangent_chain"], json!(true));
+        let note = used["warnings"][0].as_str().unwrap();
+        assert!(note.starts_with("Info: Block: Round1: SolidCraft refused it: "));
+        assert!(note.ends_with("so the step takes the whole tangent chain of its edges"));
+
+        // The same words again: the chain didn't help, so the step's other ways are next.
+        assert_eq!(
+            versions.next(&part, "part", refused, goes_on, "x"),
+            Turn::Version
+        );
+
+        // Any other refusal, or a step that has its chain already, changes nothing about it.
+        for (chain, problem) in [(json!(false), "too large"), (json!(true), goes_on)] {
+            part["timeline"][1]["tangent_chain"] = chain;
+            let mut versions = Versions::default();
+            versions.next(&part, "part", refused, problem, "x");
+            let used = versions.applied(&part).to_string();
+            assert!(!used.contains("whole tangent chain"), "{problem}");
+        }
+
+        // Without a comparison nothing shows that the chain is right.
+        part["timeline"][1]["tangent_chain"] = json!(false);
+        let mut versions = Versions::default();
+        versions.next(&part, "part", refused, goes_on, "x");
+        assert_eq!(
+            versions.drop_ways().into_iter().collect::<Vec<_>>(),
+            ["part"]
+        );
+        assert_eq!(versions.applied(&part), part);
     }
 
     #[test]

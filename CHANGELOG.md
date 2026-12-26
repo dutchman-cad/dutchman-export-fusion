@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep a fillet or chamfer whose edge SolidCraft has in several pieces. It is written once more with its tangent chain, and kept only when the rebuilt part matches.
 - Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.
 - Always save the design when SolidCraft refuses to hide something, to color a body, or to add a joint. That command is left out, with a note. One such command stopped the whole design from being saved.
 - Keep the right commands when the design has hidden parts and a color, a thread label, or a constraint was left out. Another command near the end, such as a joint, could get lost in the saved design.
