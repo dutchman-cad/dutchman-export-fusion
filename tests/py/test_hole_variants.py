@@ -648,3 +648,17 @@ def test_two_holes_across_an_edge_are_a_cut_each():
         edge.geometry = obj('Arc3D')
     edge_holes.settle(NS(sideFaces=[face]), steps)
     assert [s['name'] for s in steps['other_ways'][0]['steps'] if s['kind'] == 'revolve'] == ['Drill_1', 'Drill_2']
+
+
+@pytest.mark.parametrize('radius, center, other', [(.1, (0, 0, .8), True), (.2, (0, 0, .8), False), (.1, (.05, 0, .8), False),
+                                                    (.1, (0, 0, 0), False)])
+def test_a_hole_around_a_narrower_one_is_also_a_turned_cut(radius, center, other):
+    from extract import edge_holes
+    entry = {k: v for k, v in edge_drill(True).items() if k != 'other_ways'}
+    wall = mouth_face(0, 0, .8)
+    rim = NS(geometry=obj('Circle3D', radius=radius, center=fakes.pt(*center)))
+    floor = NS(geometry=obj('Plane'), edges=[rim])
+    for edge in wall.edges:
+        edge.faces, edge.geometry = [wall, floor], obj('Circle3D', radius=.2, center=fakes.pt(0, 0, 0))
+    edge_holes.settle(NS(sideFaces=[wall]), entry)
+    assert ('other_ways' in entry) is other

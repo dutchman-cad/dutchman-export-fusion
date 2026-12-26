@@ -5,6 +5,10 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Try a pattern whose picked faces are the walls of whole round holes. The holes are cut once more and repeated, and the pattern stays editable when the rebuilt part matches Fusion's. Before, it was refused because only some faces of the step that made the holes were picked.
+- Write a drilled hole around a narrower one also as a turned cut, because its center isn't on a face any more.
+- Try a Move that stands in another component and also moves bodies of this part, which Fusion doesn't list. Kept only when the rebuilt part matches.
+- Try a thin extrude whose wall ends inside other material, when all its visible faces fit only one side. Kept only when the rebuilt part matches.
+- Try a mirror of faces whose copy meets other faces of the part and is cut short there. Kept only when the rebuilt part matches.
 - Write a simple hole as a turned cut when its mouth crosses the edge of the part and SolidCraft finds no face to drill on there. Kept only when the rebuilt part matches.
 - Try a sweep whose profile stands a bit before the start of its path. Fusion goes straight back to the profile and measures the length from there, which the plane of the end face shows. Kept only when the rebuilt part matches.
 - Try a step that moved a flat face until it is flush with another face. The faces between them are gone after it, so it was refused before. Kept only when the rebuilt part matches.
