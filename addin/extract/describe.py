@@ -196,8 +196,11 @@ _PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|(?<![\w.)])(?:~[\\/]|/(?=[^\s/\"])))
 # Names of files can have them too: everything from the last punctuation before one.
 _NAMED = re.compile(r"[^\"'<>|:;,()“”]*\.(?:f3d|f3z|f2d|json|sc|step|stp|stl|3mf|iges|igs|sat|smt|dxf|svg|obj|ipt|iam|"
                     r"sldprt|sldasm|py|txt|log|tmp)\b", re.IGNORECASE)
-# A relative path.
-_FILE = re.compile(r"\b[A-Za-z_][\w.-]*(?:[\\/][\w.-]+)+")
+# A relative path. Its first folder and its last name can have spaces too: it begins after the last small word
+# that leads to a place, or after punctuation, and goes to the end of the clause.
+_FILE = re.compile(r"(?:(?<=\bin\s)|(?<=\bat\s)|(?<=\bto\s)|(?<=\bof\s)|(?<=\bfrom\s)|(?<=\bfile\s)|(?<=\bfolder\s)|(?<=\bopen\s)|"
+                   r"(?<=\bread\s)|(?<=\bwrite\s)|(?<=\bfind\s)|(?<=[\"'<>|:;“”]\s)|(?<=[\"'<>|:;“”])|^)"
+                   r"(?:(?!\b(?:in|at|to|of|from|file|folder|open|read|write|find)\s)[^\"<>|:;“”\\/])*[\w)][\\/][\w(][^\"<>|:;“”]*")
 
 
 class _Names:
@@ -242,7 +245,8 @@ class _Names:
 
     def hide(self, text):
         text = _PATH.sub("<path>", " ".join(str(text).split()))
-        text = _FILE.sub("<path>", " ".join(_NAMED.sub(" <path>", text).split()))
+        text = _FILE.sub(" <path>", " ".join(_NAMED.sub(" <path>", text).split()))
+        text = " ".join(text.split())
         if self._found:
             text = self._found.sub(lambda hit: self._known[hit[0]], text)
         # A name can be given in quotes that isn't in the design any more.

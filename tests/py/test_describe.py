@@ -146,12 +146,19 @@ def test_no_name_text_or_path_of_the_design_is_in_the_file(design):
 @pytest.mark.parametrize("said", [
     r"3 : no guide in C:\Users\Jane Mary Smith\client.f3d", r"3 : no guide in C:\work\Jane Mary Smith's order\part",
     "3 : no guide in /home/Jane Mary Smith/part", "3 : no guide: Jane Mary Smith.f3d", r"3 : no guide in \\Jane\Mary Smith",
-    r"3 : no guide in D:\O'Brien Smith, Jane (Mary)\part.step is there", "3 : no guide in ~/Jane Mary/Smith's part"])
+    r"3 : no guide in D:\O'Brien Smith, Jane (Mary)\part.step is there", "3 : no guide in ~/Jane Mary/Smith's part",
+    "3 : no guide in Jane Mary/part", r"3 : no guide from Smith, Jane\Mary Smith's part", "3 : Jane Mary/work/Smith part"])
 def test_a_path_with_spaces_is_hidden_as_a_whole(design, said):
     hidden = describe._Names(design).hide(said)
     assert hidden.startswith("3 : ") and "<path>" in hidden
     for secret in ("Jane", "Mary", "Smith", "Brien", "work", "part"):
         assert secret not in hidden, hidden
+
+
+def test_words_before_a_relative_path_stay(design):
+    hide = describe._Names(design).hide
+    assert hide("3 : no guide in Jane Mary/part") == "3 : no guide in <path>"
+    assert hide("3 : the guide is too short; 2 edges of 5 failed") == "3 : the guide is too short; 2 edges of 5 failed"
 
 
 def test_a_step_that_the_exporter_refused_is_described_until_it_is_editable(design):
