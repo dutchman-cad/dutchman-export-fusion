@@ -366,8 +366,8 @@ A step size that uses a user parameter keeps its formula, such as `depth / 2`, s
 parameter in SolidCraft changes the step.
 
 - **Assemblies:** all parts of a design share its parameters, so changing one changes every part, as in
-  Fusion. When a linked design has another parameter with the same name, that one gets the name of its
-  design as well, such as `wall_Bracket`.
+  Fusion. A linked design keeps its own parameters, also when they are equal. Where a name is taken, it
+  gets the name of its design as well, such as `wall_Bracket`.
 - **Which sizes:** the distances, start, taper, and wall of an extrude; the angles of a revolve;
   the sizes of a fillet, chamfer, hole, shell, thicken, face offset, draft, scale, coil, emboss, rib,
   web, edge flange, or contour flange; the twist and end scale of a sweep; the length and offset of a
