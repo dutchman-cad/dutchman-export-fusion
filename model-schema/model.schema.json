@@ -2063,6 +2063,10 @@
         "edges"
       ],
       "properties": {
+        "tangent_chain": {
+          "type": "boolean",
+          "description": "True also takes the edges that go on smoothly from the picked ones. Without it only the picked edges are cut."
+        },
         "flat_corners": {
           "type": "array",
           "minItems": 1,

@@ -1803,7 +1803,7 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         return Err("chamfer: positive distance and complete edge points required".into());
     }
     let mut params = json!({"name":need_str(item,"name","chamfer")?,
-        "edges":edges,"distance":distance,"tangent_chain":false});
+        "edges":edges,"distance":distance,"tangent_chain":item["tangent_chain"] == json!(true)});
     let two = item.get("distance2_mm").is_some();
     let angle = item.get("angle_deg").is_some();
     if two || angle {
@@ -6824,6 +6824,19 @@ mod refusal_tests {
         let mut commands = Vec::new();
         emit_chamfer(&item, &mut commands).unwrap();
         assert_eq!(commands[0]["params"]["body"], "Body2");
+    }
+
+    #[test]
+    fn a_chamfer_takes_its_tangent_chain_only_when_the_model_says_so() {
+        for (given, wanted) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let mut item = json!({"name":"Chamfer1", "distance_mm":2, "edges":[[1,2,3]]});
+            if let Some(given) = given {
+                item["tangent_chain"] = json!(given);
+            }
+            let mut commands = Vec::new();
+            emit_chamfer(&item, &mut commands).unwrap();
+            assert_eq!(commands[0]["params"]["tangent_chain"], wanted);
+        }
     }
 
     #[test]

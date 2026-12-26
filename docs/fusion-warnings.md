@@ -290,6 +290,7 @@ The part has its exact finished shape, without some or all of its steps. [What t
 | `…: three or more chamfered edges meet at a corner. Fusion cuts a small flat there, and SolidCraft a pointed corner, so the shape is slightly different at that corner`<br>`SolidCraft a pointed corner` | The chamfer came over, but SolidCraft makes the corner pointed where Fusion cuts a small flat. | Nothing, if the small difference doesn't matter. Otherwise set the corner type to Mitered in Fusion, and export again. |
 | `it's written in another way`<br>`it's written as … steps: …` | SolidCraft refused the fillet or chamfer as one step, and took it [in another way](fusion-steps.md#fillets-that-solidcraft-refuses). The bodies match Fusion's. | Nothing. To change the size later, change it in each of the steps. |
 | `Info: …: …: …, so the edge is given by another point on it`<br>`edges meet: give a point along one edge` | A step picks an edge by the point in its middle. SolidCraft's body has a corner there, so SolidCraft couldn't tell which edge is meant, and got another point of the same edge. | Nothing. |
+| `Info: …: …: …, so the step takes the whole tangent chain of its edges`<br>`continues tangentially into the edge at` | SolidCraft's body has an edge in several pieces that is one edge in Fusion, so the step didn't pick all of it. It is written once more with the smooth chain of its edges, and kept only when the rebuilt part matches. | Nothing. |
 
 ## Hole and thread
 
