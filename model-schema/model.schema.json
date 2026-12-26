@@ -622,6 +622,15 @@
           "exclusiveMinimum": 0,
           "description": "The volume of a fine triangle mesh of a solid with spline faces. Only there when two fine meshes agree on it and `volume_mm3`, which the application states, is imprecise."
         },
+        "mesh_center_mm": {
+          "$ref": "#/$defs/point3",
+          "description": "The center of mass of the mesh that `mesh_volume_mm3` comes from."
+        },
+        "mesh_area_mm2": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The area of the mesh that `mesh_volume_mm3` comes from."
+        },
         "area_mm2": {
           "type": "number"
         },

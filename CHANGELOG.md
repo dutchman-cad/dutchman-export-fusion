@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Don't call a body with spline faces different when the area or the center of mass that Fusion states is imprecise too. The two fine meshes that already confirm such a body's volume now also confirm these. A lead screw nut read as wrong because Fusion places its center of mass 0.03 mm beside where it is.
 - Name the body in every step that picks a face: deleted, offset, and moved faces, shells, drafts, and split faces. A flange and a hem name their sheet, and other parts stand out of the way while an extrude ends at a face. Where two bodies or parts touched, SolidCraft changed the first one, and only a warning said so. The check against Fusion's shape found that, but the part then lost its steps, and an export without SolidCraft installed wasn't checked.
 - Keep a cut editable whose second side has a negative distance next to a through-all, when the cut runs from that distance across its sketch. The finished step's side faces and points inside its profile both have to show it.
 - Keep an extrude editable when a line of its sketch ends inside the region. Fusion lists such a line, and a hole that it leads to, with the outline, and the step was refused because "a curve is missing".

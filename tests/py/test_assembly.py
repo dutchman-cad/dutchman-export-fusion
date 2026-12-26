@@ -3763,11 +3763,13 @@ def test_the_mesh_volume_of_a_linked_body_that_changed_is_dropped(volume, kept):
     fakes.component_document([leaf], 'linked')
     on_screen.take(NS(rootComponent=root, allComponents=[root]))
     try:
-        part = dict(warnings=[], bodies=[dict(name='Body1', volume_mm3=volume, mesh_volume_mm3=1000.5, area_mm2=600.0,
+        part = dict(warnings=[], bodies=[dict(name='Body1', volume_mm3=volume, mesh_volume_mm3=1000.5, mesh_area_mm2=600.1,
+                                              mesh_center_mm=[10.0, 10.0, 10.0], area_mm2=600.0,
                                               center_of_mass_mm=[10.0, 10.0, 10.0])])
         on_screen.settle(part, (('file', 'linked'), 'block'), 'Block')
         assert part['bodies'][0]['volume_mm3'] == 1000
-        assert ('mesh_volume_mm3' in part['bodies'][0]) == kept
+        for key in ('mesh_volume_mm3', 'mesh_area_mm2', 'mesh_center_mm'):
+            assert (key in part['bodies'][0]) == kept
     finally:
         on_screen.forget()
 
