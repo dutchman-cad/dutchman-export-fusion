@@ -5,10 +5,9 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Try readable chamfer edge sets in definition order when their separation is unproven, keeping them only when the rebuilt part matches.
-- Store a pasted solid that differs from its source at the copy step, keeping later steps editable and naming the lost link.
+- Store a pasted solid that differs from its source as a finished shape. Later steps stay editable, and a note says that the copy no longer follows its source.
 - Prove shared occurrence placements for sketches and pattern directions, and try up to six distinct sketch placements against the finished part.
 - Try tangent lofts whose sections are bounded by pieces of longer sketch curves, keeping them only when the rebuilt part matches.
-
 - Try full rounds on strips with split edges, notches, or nonsquare ends, keeping them only when the rebuilt part matches.
 - Keep a hole editable when Fusion doesn't give its position: it is read from the faces that the hole made. When they don't prove it fully, it is only kept when the rebuilt part matches.
 - Try a sweep along model edges whose cut runs out of the material, so that an end face is missing. Its side faces show the path. It is only kept when the rebuilt part matches.
@@ -19,15 +18,12 @@ All notable changes to this project are listed here.
 - Keep disconnected flat surface offset groups editable with unique area and center matches and separate body names.
 - Give shared threads and asymmetric chamfers to each part whose cylinders or edges they change.
 - Try a closed straight pocket or blind hole selected from a stored shape or a larger step as a separate extrusion seed for a face pattern or mirror. Keep it only when the rebuilt part matches.
-
 - Try an uncertain face offset beside chamfers or rounds in more than one way, including when a nearby hole prevents proving the intermediate shape. Keep a reading only when the part it builds matches the finished shape.
 - Try a lost extrude profile from a closed section of its straight planar walls. This also works for a cut through everything or an end at an object; keep it only when the trial part matches the finished shape.
 - Pick sketch profiles away from their borders and holes when their existing point is too close or outside, and report regions too narrow for a safe point.
 - Try the edges of a fillet on another part from its new round faces and stated radius, keeping the original refusal until the rebuilt part matches.
 - Try up to four Offset Faces selections when tangent neighbors split or merge. Each trial must rebuild every body to match the finished shape.
-
 - Try a mirror whose selections or plane Fusion no longer gives: the bodies before and after the step show them. It is only kept when the part it builds matches Fusion's finished shape.
-
 - Try a full round fillet on the flat floor of a slot as two rounds of half the slot's width. It is only kept when the finished step has that round and the part it builds matches Fusion's finished shape.
 - Try a sweep whose flat path doesn't touch its profile, with the path moved to where the finished end faces show it. A mirror of faces also follows several offsets in a row, and an offset that is exported as several steps. Both are only kept when the part they build matches Fusion's finished shape.
 - Try a fillet whose rounds overlap on a low wall and use it up, or meet in a corner, in more than one way: all edges at once, in the order in which they were picked, and one pick at a time. A way is only kept when the part it builds matches Fusion's finished shape. Until now such a fillet was refused.
