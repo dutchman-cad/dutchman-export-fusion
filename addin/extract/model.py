@@ -202,7 +202,18 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="patter
     try:
         makers = features.face_makers(rest, earlier, what) if rest else []
     except features.Unsupported as refusal:
-        from . import selected_volume
+        from . import selected_holes, selected_volume
+        try:
+            recovered = (selected_holes.pattern(features.Reads(pattern), rest, f"t{ctx.place + 1}_faces", ctx)
+                         if ctx is not None and not behind and what == "pattern" else None)
+        except features.Unsupported:
+            raise refusal from None
+        if recovered is not None:
+            if not tries(str(refusal)):
+                raise
+            ctx.face_hole_rows, seeds = recovered
+            ctx.face_hole_refusal = str(refusal)
+            return seeds
         recovered = selected_volume.read(rest, f"t{ctx.place + 1}_faces") if ctx is not None and not behind else None
         if recovered is not None and tries(str(refusal)):
             rows, seed = recovered
@@ -443,6 +454,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 ctx.placement_ways = None
                 options = {}
                 ctx.face_volume_rows = []
+                ctx.face_hole_rows = []
+                ctx.face_hole_refusal = None
                 if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
                         and not suppressed and not (ftype == "MirrorFeature" and unpicked_mirror.missing(entity))):
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
@@ -840,11 +853,16 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     raise features.Unsupported("a suppressed pattern has no instances that show which way it runs")
                 if check and not suppressed:
                     # Only its instances show which way a pattern along an edge runs.
-                    if check["needs_proof"] or read_only:
-                        others = features.settle_pattern(finished("where its instances are"), entry, check)
-                    elif _roll(tl, tobj, False, marker):
-                        rolled_after, entity = True, native(tobj.entity)
-                        others = features.settle_pattern(entity, entry, check)
+                    try:
+                        if check["needs_proof"] or read_only:
+                            others = features.settle_pattern(finished("where its instances are"), entry, check)
+                        elif _roll(tl, tobj, False, marker):
+                            rolled_after, entity = True, native(tobj.entity)
+                            others = features.settle_pattern(entity, entry, check)
+                    except features.Unsupported:
+                        if ctx.face_hole_refusal:
+                            raise features.Unsupported(ctx.face_hole_refusal) from None
+                        raise
                 named = entry.get("features") or entry.get("parameters", {}).get("features") or []
                 split = [n for n in named if n in ctx.split_patterns]
                 if split:
@@ -871,6 +889,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                                          ctx, state)
                 if feature_mirror is not None and order == "features":
                     timeline.append(feature_mirror)
+                timeline.extend(ctx.face_hole_rows)
                 timeline.append(entry)
                 timeline.extend(more_steps)
                 if order == "joined":
