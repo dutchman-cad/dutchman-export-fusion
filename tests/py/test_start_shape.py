@@ -510,6 +510,8 @@ def test_a_name_that_no_kept_row_gives_moves_the_cut_behind_the_step():
     assert volumes(part['timeline'][0]) == [('Body1', '2'), ('Body2', '1')]
     assert any('Cut1: ' in note and 'it works on Body2, and neither the shape stored after Odd1 nor a step after '
                'that has a body of that name' in note for note in part['warnings'])
+    assert any(note.startswith('Info: Cut1: the bodies known at this step are ') and 'Body2' not in note
+               for note in part['warnings'])
 
 
 def test_a_hem_on_a_stored_shape_moves_the_cut_behind_it(monkeypatch):
