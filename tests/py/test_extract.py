@@ -61,6 +61,14 @@ def test_box_sketch_and_extrude():
     validate(model)
 
 
+def test_lines_on_top_of_each_other_get_the_same_points():
+    from extract import units
+    drawn, projected = NS(x=2.293913666783449, y=1.2), NS(x=2.2939136667834372, y=1.2)
+    assert drawn.x != projected.x
+    assert units.point2_mm(drawn) == units.point2_mm(projected) == [22.939136668, 12.0]
+    assert str(units.point2_mm(NS(x=-1e-14, y=0.0))[0]) == "0.0"  # and not -0.0
+
+
 def test_parameters_and_bodies_are_in_millimeters():
     design, _ = box_design()
     model = extract_design(fakes.fake_app(), design)
