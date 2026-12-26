@@ -630,6 +630,23 @@ fn used_bodies(params: &Value, used: &mut Vec<String>) {
     }
 }
 
+/// The bodies that a command uses up. Their names are free for what it makes.
+fn consumed(command: &Value) -> &[Value] {
+    let params = &command["params"];
+    match command["command"].as_str().unwrap_or("") {
+        "solid.remove" => arr_of(params, "bodies"),
+        // The others are sewn into the first one.
+        "surface.stitch" => arr_of(params, "bodies").get(1..).unwrap_or(&[]),
+        "solid.combine" if params["keep_tools"] == false => arr_of(params, "tools"),
+        "solid.boundary_fill" if params["remove_tools"] == true => arr_of(params, "tools"),
+        // The others become part of the first one.
+        "solid.boundary_fill" if params["operation"] == "join" => {
+            arr_of(params, "participants").get(1..).unwrap_or(&[])
+        }
+        _ => &[],
+    }
+}
+
 /// What a command does to the set of bodies, beyond changing the ones it works on.
 #[derive(PartialEq)]
 enum Makes {
@@ -694,6 +711,9 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
 #[derive(Clone, Default)]
 struct BodyNames {
     known: HashSet<String>,
+    /// Actual command name and the requested name, in creation order.
+    pending: Vec<(String, String)>,
+    ambiguous: HashSet<String>,
     /// Stored bodies that are more than one body in SolidCraft: one of separate pieces, or two
     /// of one name.
     several: HashSet<String>,
@@ -726,16 +746,90 @@ impl BodyNames {
     }
 
     /// Follow the commands of one step, from `start` on. An error leaves the names as they were.
-    fn follow(&mut self, commands: &mut [Value], start: usize, step: &str) -> Result<(), String> {
+    fn follow(
+        &mut self,
+        commands: &mut Vec<Value>,
+        start: usize,
+        step: &str,
+    ) -> Result<(), String> {
         let mut next = self.clone();
         let mut named_only = None;
-        for (at, command) in commands.iter().enumerate().skip(start) {
+        let end = commands.len();
+        let mut settled = Vec::new();
+        for (at, command) in commands.iter_mut().enumerate().take(end).skip(start) {
+            let renaming = command["command"] == "body.rename";
+            let mut used = Vec::new();
+            used_bodies(&command["params"], &mut used);
+            for body in used {
+                // Rename rows name the bodies before the rename sequence. Other steps
+                // cannot choose between the old owner and a newly created namesake.
+                if next.ambiguous.contains(&body)
+                    || (!renaming && next.pending.iter().any(|(_, wanted)| wanted == &body))
+                {
+                    return Err(format!("{step}: another body already has the name {body}"));
+                }
+            }
             if let Some(found) = next.take_missing(command, step)? {
-                // It is the only body there is, so the step that made it can state this name.
                 named_only = Some(found);
             }
+            let mut reserved = next.known.clone();
+            for body in consumed(command).iter().filter_map(Value::as_str) {
+                reserved.remove(body);
+            }
+            if renaming {
+                if let Some(body) = str_of(&command["params"], "body") {
+                    reserved.remove(body);
+                }
+            }
+            let keys = if renaming {
+                vec!["name"]
+            } else {
+                vec!["body_name", "body_names"]
+            };
+            for key in keys {
+                if let Some(value) = command["params"].get_mut(key) {
+                    let values = match value {
+                        Value::Array(values) => values.as_mut_slice(),
+                        value => std::slice::from_mut(value),
+                    };
+                    for value in values {
+                        if let Some(wanted) = value.as_str().filter(|s| !s.is_empty()) {
+                            let wanted = wanted.to_string();
+                            let mut actual = wanted.clone();
+                            let mut number = 2;
+                            while reserved.contains(&actual) {
+                                actual = format!("{wanted} ({number})");
+                                number += 1;
+                            }
+                            reserved.insert(actual.clone());
+                            if actual != wanted {
+                                if !renaming {
+                                    next.ambiguous.insert(wanted.clone());
+                                }
+                                next.pending.push((actual.clone(), wanted));
+                                *value = json!(actual);
+                            }
+                        }
+                    }
+                }
+            }
             next.apply(command, at, step)?;
+            next.pending
+                .retain(|(actual, _)| next.known.contains(actual));
         }
+        // Settle only after the original commands of the step have all run.
+        loop {
+            let ready = next
+                .pending
+                .iter()
+                .position(|(_, wanted)| !next.known.contains(wanted));
+            let Some(ready) = ready else { break };
+            let (actual, wanted) = next.pending.remove(ready);
+            next.known.remove(&actual);
+            next.known.insert(wanted.clone());
+            settled.push(cmd("body.rename", json!({"body": actual, "name": wanted})));
+        }
+        commands.extend(settled);
         if let Some((maker, body)) = named_only {
             commands[maker]["params"]["body_name"] = json!(body);
         }
@@ -779,18 +873,7 @@ impl BodyNames {
     fn apply(&mut self, command: &Value, at: usize, step: &str) -> Result<(), String> {
         let params = &command["params"];
         let kind = command["command"].as_str().unwrap_or("");
-        let gone = match kind {
-            "solid.remove" => arr_of(params, "bodies"),
-            // The others are sewn into the first one.
-            "surface.stitch" => arr_of(params, "bodies").get(1..).unwrap_or(&[]),
-            "solid.combine" if params["keep_tools"] == false => arr_of(params, "tools"),
-            "solid.boundary_fill" if params["remove_tools"] == true => arr_of(params, "tools"),
-            // The others become part of the first one.
-            "solid.boundary_fill" if params["operation"] == "join" => {
-                arr_of(params, "participants").get(1..).unwrap_or(&[])
-            }
-            _ => &[],
-        };
+        let gone = consumed(command);
         for body in gone.iter().filter_map(Value::as_str) {
             self.known.remove(body);
         }
@@ -2135,9 +2218,6 @@ fn emit_surface_step(
             }
             // The others are sewn into the first body, which keeps its name.
             let made = str_of(item, "body_name").unwrap_or(bodies[0]);
-            if named_bodies.contains(made) {
-                return Err(format!("{name}: another body already has the name {made}"));
-            }
             if made != bodies[0] {
                 out.push(cmd("body.rename", json!({"body": bodies[0], "name": made})));
             }
@@ -5307,7 +5387,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 "rename_body" => {
                     let body = need_str(item, "body", name)?;
                     let made = need_str(item, "body_name", name)?;
-                    if !named_bodies.contains(body) || named_bodies.contains(made) {
+                    if !named_bodies.contains(body) {
                         return Err(format!(
                             "{name}: body {body:?} can't be renamed to {made:?}"
                         ));
@@ -5427,12 +5507,22 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         named_bodies.clone_from(&names.known);
     }
 
+    for (actual, wanted) in &names.pending {
+        warnings.push(format!(
+            "Info: body {wanted} keeps the name {actual}, because its final name is still in use"
+        ));
+    }
     infos.extend(formulas.note());
 
     // Hidden solids are written like visible ones and then hidden, so geometry and
     // mass match. SolidCraft finds a body by name, and only bodies that a command
     // created under a known name have one here. When every body is hidden, the
     // features that made them name them; else the rest stay visible, with a note.
+    // A final duplicate name provides no correspondence for per-body appearance or
+    // visibility. Keep the geometry, but never assign one body's metadata to another.
+    for (_, wanted) in &names.pending {
+        named_bodies.remove(wanted);
+    }
     let solids = arr_of(model, "bodies");
     let mut named: Vec<String> = Vec::new();
     let mut hidden_bodies: Vec<String> = Vec::new();
@@ -5486,6 +5576,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     paint_faces(model, shown, &named_bodies, &mut commands, &mut infos);
     share_files(&mut commands, &mut sidecars, &stored_files, &see_through);
 
+    for (actual, wanted) in &names.pending {
+        for body in [wanted, actual] {
+            if names.known.contains(body) && !named.contains(body) {
+                named.push(body.clone());
+            }
+        }
+    }
     let emitted = Emitted {
         script: json!({ "commands": commands }),
         warnings,
@@ -7324,9 +7421,69 @@ mod body_name_tests {
     }
 
     #[test]
-    fn a_new_body_can_not_take_the_name_of_another() {
-        refused_both_ways(
+    fn a_new_body_keeps_a_free_numbered_name() {
+        let [alone, _] = both_ways(
             &[block("e", Some("Block")), block("f", Some("Block"))],
+            "solid.extrude",
+        );
+        assert_eq!(alone[1]["body_name"], "Block (2)");
+    }
+
+    #[test]
+    fn a_name_that_the_step_itself_frees_is_taken_at_once() {
+        let mut names = BodyNames::default();
+        let mut commands = vec![
+            cmd(
+                "solid.extrude",
+                json!({"operation": "new", "body_name": "A"}),
+            ),
+            cmd(
+                "solid.boundary_fill",
+                json!({"operation": "new", "tools": ["A"], "remove_tools": true, "body_name": "A"}),
+            ),
+        ];
+        names.follow(&mut commands, 0, "Fill").unwrap();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[1]["params"]["body_name"], "A");
+        assert!(names.pending.is_empty());
+    }
+
+    #[test]
+    fn colliding_renames_settle_when_the_name_is_freed() {
+        let mut names = BodyNames::default();
+        let mut commands = vec![
+            cmd(
+                "solid.extrude",
+                json!({"operation": "new", "body_name": "A"}),
+            ),
+            cmd(
+                "solid.extrude",
+                json!({"operation": "new", "body_name": "B"}),
+            ),
+        ];
+        names.follow(&mut commands, 0, "Make").unwrap();
+        let start = commands.len();
+        commands.push(cmd("body.rename", json!({"body": "A", "name": "B"})));
+        names.follow(&mut commands, start, "First").unwrap();
+        assert_eq!(commands[start]["params"]["name"], "B (2)");
+        let start = commands.len();
+        commands.push(cmd("body.rename", json!({"body": "B", "name": "A"})));
+        names.follow(&mut commands, start, "Second").unwrap();
+        assert!(names.pending.is_empty());
+        assert_eq!(
+            commands.last().unwrap()["params"],
+            json!({"body": "B (2)", "name": "B"})
+        );
+    }
+
+    #[test]
+    fn a_later_step_cannot_choose_between_namesakes() {
+        refused_both_ways(
+            &[
+                block("e", Some("Block")),
+                block("f", Some("Block")),
+                move_of("Block"),
+            ],
             "another body already has the name Block",
         );
     }

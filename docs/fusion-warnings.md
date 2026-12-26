@@ -433,3 +433,5 @@ These come up when a `model.json` was changed by hand, is cut off, or was writte
 | `the timeline couldn't return to before it` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `its side faces don't fit the profile` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 An uncomputed extrude can be tried with several profiles from one sketch, including lines, arcs, and circles. Each new wall must fit an outline curve; a profile may miss the body. Missing cut ends extend past the changed body, and joins require both ends. These readings are kept only after the rebuilt part matches.
+
+| `Info: body … keeps the name …, because its final name is still in use` | Two bodies request the same final name. The later body keeps a numbered name. Body-specific appearance and visibility cannot be assigned by the shared name. | Give the bodies different names and export again. |

@@ -8,6 +8,7 @@ All notable changes to this project are listed here.
 - Store a pasted solid that differs from its source as a finished shape. Later steps stay editable, and a note says that the copy no longer follows its source.
 - Prove shared occurrence placements for sketches and pattern directions, and try up to six distinct sketch placements against the finished part.
 - Try tangent lofts whose sections are bounded by pieces of longer sketch curves, keeping them only when the rebuilt part matches.
+- Keep a step whose new body has the name of another body. The body gets a numbered name until its own is free.
 - Try full rounds on strips with split edges, notches, or nonsquare ends, keeping them only when the rebuilt part matches.
 - Keep a hole editable when Fusion doesn't give its position: it is read from the faces that the hole made. When they don't prove it fully, it is only kept when the rebuilt part matches.
 - Try a sweep along model edges whose cut runs out of the material, so that an end face is missing. Its side faces show the path. It is only kept when the rebuilt part matches.
