@@ -116,3 +116,43 @@ def test_a_body_that_got_shorter_than_its_volume_says_stays_refused():
 def test_a_round_pin_keeps_its_two_plain_steps():
     from test_face_moves import post
     assert moved_end.plain_pin(moved_end.read(*shapes(post(), post(drop=.4))))
+
+
+def padded(pad=.3, hole=True):
+    """A plate of 3 x 4 x .5 with a pad of .8 x 1 on it that a hole of radius .15 may go through."""
+    low, high, r, top = (0, 0, 0), (3, 4, .5), .15, .5 + pad
+    ring = math.pi * r * r if hole else 0
+    faces = [plane(0, 2, 0, -1, low, high, 12 - ring), plane(1, 2, .5, 1, low, high, 12 - (.8 if pad else ring)),
+             plane(2, 1, 0, -1, low, high, 1.5), plane(3, 1, 4, 1, low, high, 1.5),
+             plane(4, 0, 0, -1, low, high, 2), plane(5, 0, 3, 1, low, high, 2)]
+    pairs = [(end, side) for end in (0, 1) for side in (2, 3, 4, 5)]
+    if hole:
+        faces.append(face(6, 'Cylinder', (1.4 + r, 2, top / 2), (-1, 0, 0), 2 * math.pi * r * top, (1.4 - r, 2 - r, 0),
+                          (1.4 + r, 2 + r, top), dict(origin=(1.4, 2, 0), axis=(0, 0, 1), radius=r)))
+        pairs.append((0, 6))
+    if pad:
+        a, b, at = (1, 1.5, .5), (1.8, 2.5, top), len(faces)
+        faces += [plane(at, 2, top, 1, a, b, .8 - ring), plane(at + 1, 1, 1.5, -1, a, b, .8 * pad),
+                  plane(at + 2, 1, 2.5, 1, a, b, .8 * pad), plane(at + 3, 0, 1, -1, a, b, pad), plane(at + 4, 0, 1.8, 1, a, b, pad)]
+        pairs += [(1, at + i) for i in range(1, 5)] + [(at, at + i) for i in range(1, 5)]
+    return body(faces, pairs, 6 + .8 * pad - ring * top)
+
+
+def test_a_pad_pushed_flush_is_a_flat_cut_of_the_body():
+    split, gone = moved_end.cut_flat('Body1', *shapes(padded(), padded(0)), 'Step1')
+    assert split['plane']['origin'][2] == pytest.approx(5) and split['plane']['normal'] == [0, 0, 1]
+    assert split['keep_name_at'][2] < 5 and gone == {'kind': 'remove', 'bodies': ['Body1 top (Step1)']}
+
+
+def test_a_flat_cut_is_only_tried():
+    assert "faces before it and" in refusal(padded(), padded(0))
+
+
+@pytest.mark.parametrize('before,after', [
+    (padded(), padded()),             # nothing changed
+    (padded(0), padded()),            # it got higher
+    (padded(), bar()),  # another body altogether
+])
+def test_other_changes_are_no_flat_cut(before, after):
+    with pytest.raises(Unsupported, match='no end of the body'):
+        moved_end.cut_flat('Body1', *shapes(before, after), 'Step1')

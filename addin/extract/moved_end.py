@@ -197,3 +197,32 @@ def rows(name, was, now, step, inside):
 def plain_pin(found):
     """Whether only one wall runs to the end. A flat end and its chamfer are two steps then, and no cut."""
     return len(found.walls) == 1
+
+
+def cut_flat(name, was, now, step):
+    """The steps, without ids, that cut body `name` off flat where the highest face on one side was pushed in to.
+    That is the same as the push when nothing else stood out there. The faces that vanished and those that
+    are left have to agree with it; whether nothing else changed is for the finished part to show."""
+    others = dict(enumerate(now.faces))
+    kept = _pairs(dict(enumerate(was.faces)), others, _equal)
+    for top in sorted((face for i, face in enumerate(was.faces) if i not in kept and face.kind == "Plane"),
+                      key=lambda face: -face.area):
+        way = list(top.normal)
+        high = max(_span(face, way)[1] for face in was.faces)
+        level = max(_span(face, way)[1] for face in now.faces)
+        if top.level < high - _LENGTH or level > high - _ROOM:
+            continue
+        flat = [face for face in now.faces if face.kind == "Plane" and geometry.dot(face.normal, way) > 1 - 1e-9
+                and abs(face.level - level) <= _LENGTH]
+        below = [face for face in was.faces if _span(face, way)[1] < level - _ROOM]
+        # Each face that is left was there before, maybe longer, or is the flat one.
+        if not flat or not below or not all(any(_same_surface(face, one) for one in was.faces)
+                                            for j, face in enumerate(now.faces) if j in others and face not in flat):
+            continue
+        off = f"{name} top ({step})"
+        origin = [units.cm_to_mm(v) for v in _at(top.point, way, level)]
+        low = min(below, key=lambda face: _span(face, way)[1])
+        return [{"kind": "split", "body": name, "plane": {"origin": origin, "normal": way},
+                 "keep_name_at": [units.cm_to_mm(v) for v in low.point],
+                 "result_bodies": [{"name": name}, {"name": off}]}, {"kind": "remove", "bodies": [off]}]
+    raise Unsupported(_REFUSED)

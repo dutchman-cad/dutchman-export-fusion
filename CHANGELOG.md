@@ -4,7 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Export a step that moves a whole end of a body, with its holes and chamfers, along straight walls. It is written as a cut, a move, and a join, and only when every face before and after the step shows it.
+- Export a step that moves a whole end of a body along straight walls. Holes and chamfers on that end go along. It is written as a cut, a move, and a join, but only when every face before and after the step shows it.
+- Try to write a raised face that was pushed in flush with the faces around it as a flat cut of the body. It is only kept when the rebuilt part matches.
 - Export a contour flange that goes on from the whole edge of a plain plate as edge flanges with the sizes of its profile. Every face of the finished sheet has to match. A later change of its sketch doesn't change them, and a note says so.
 - Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.
 - Say what stopped a variable radius fillet along free curves from being tried. The note only gave the general reason.
