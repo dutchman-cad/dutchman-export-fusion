@@ -455,3 +455,5 @@ Offset Faces trials can include up to four selections, with fewer explicitly mov
 Surviving offset surfaces and tangent edge neighbors suggest these selections; they do not
 prove a split, a merge, or a consumed face. The first reading keeps its refusal, and a trial
 is accepted only after every rebuilt body matches the finished shape.
+
+Variable fillets along evaluable open curves can be tried in both directions, using length shares and, for a single edge, parameter shares when these differ. These sampled readings are never proof: they are kept only after the whole part matches. Tangent chains keep the existing completeness and smoothness checks.
