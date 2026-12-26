@@ -432,5 +432,6 @@ These come up when a `model.json` was changed by hand, is cut off, or was writte
 | `its side walls have no travel` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `the timeline couldn't return to before it` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
 | `its side faces don't fit the profile` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
-An uncomputed extrude can be tried with several profiles from one sketch, including lines, arcs, and circles. Each new wall must fit an outline curve; a profile may miss the body. Missing cut ends extend past the changed body, and joins require both ends. These readings are kept only after the rebuilt part matches.
 | `body … keeps the name …, because its final name is still in use` | Two bodies have the same name in Fusion. SolidCraft needs a name of its own for each, so the later one keeps a number. Its color and visibility from Fusion aren't carried over, because the name doesn't tell which of the two they belong to. | Give the bodies different names in Fusion and export again. |
+
+An uncomputed extrude can be tried with several profiles from one sketch, including lines, arcs, and circles. Each new wall must fit an outline curve; a profile may miss the body. Missing cut ends extend past the changed body, and joins require both ends. These readings are kept only after the rebuilt part matches.
