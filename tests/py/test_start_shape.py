@@ -2522,3 +2522,23 @@ def test_a_note_about_the_steps_before_a_trial_is_about_none_of_the_versions():
     assert second_look._at(['one', 'two'], {'version': 1}) == 'two'
     assert second_look._at(['one', 'two'], {'version': 2}) is None  # the part's own steps, which a trial replaced
     assert second_look._at(['one', 'two'], {}) is None
+
+
+@pytest.mark.parametrize('candidates, expected', [(['Stored'], 'Stored'),
+                                                 (['First', 'Second'], 'Current'),
+                                                 ([], 'Current')])
+@pytest.mark.parametrize('kind', ['combine', 'remove'])
+def test_unknown_body_requires_one_measured_candidate(monkeypatch, candidates, expected, kind):
+    from extract.start_shape import StartShapes
+    starts = object.__new__(StartShapes)
+    starts.read_only = False
+    starts.roll = lambda *args: True
+    shape = ((2.0, 6.0, 6, (0, 0, 0), (0, 0, 0, 1, 1, 1)), (True, 12, 8))
+    starts.body_shapes = {name: shape for name in candidates}
+    starts.named_bodies = lambda rows: set(candidates) | {'Tool'}
+    starts._measured = lambda bodies: {'Current': shape}
+    monkeypatch.setattr('extract.start_shape.used_bodies', lambda *args: [])
+    entry = ({'kind': kind, 'target': 'Current', 'tools': ['Tool']} if kind == 'combine'
+             else {'kind': kind, 'bodies': ['Current']})
+    starts.resolve_bodies(None, None, entry, [])
+    assert (entry['target'] if kind == 'combine' else entry['bodies'][0]) == expected

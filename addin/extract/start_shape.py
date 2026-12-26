@@ -254,6 +254,7 @@ class StartShapes:
         self.stored = set()  # names whose starting shape is written
         self.lent = set()    # names given to stored tools of other components
         self.notes = []
+        self.body_shapes = {}  # measurements under the names exported at the current row
         self.cut = None      # the last step that can't be exported, when the part is cut behind it
 
     def standing(self, share):
@@ -370,7 +371,8 @@ class StartShapes:
         if self.cut is None or self.cut.names is not None or self.cut.why:
             return
         try:
-            self.cut.names = self._bodies_at_cut()[1]
+            present, self.cut.names = self._bodies_at_cut()
+            self.body_shapes = self._measured(present)
             self.stored = set(self.cut.names)
         except Exception as exc:
             self.cut.why = str(exc) or type(exc).__name__
@@ -405,6 +407,68 @@ class StartShapes:
             if not _sheet_edge_bodies(feature) <= sheets - {None}:
                 raise features.Unsupported("it isn't certain that it stands on sheet metal made after "
                                            f"{self.cut.name}, and a stored shape has no sheet metal rule")
+
+    @staticmethod
+    def _measured(bodies):
+        from .failed_step import _measure
+        found = {}
+        for body in bodies or []:
+            try:
+                name = _name(body)
+                measured = _measure(body)
+                found.setdefault(name, []).append(measured)
+            except Exception:
+                continue
+        return {name: values[0] for name, values in found.items() if name and len(values) == 1}
+
+    def remember_bodies(self, tobj, timeline):
+        """Snapshot only names actually available after an accepted row; never retain stale shapes."""
+        self.body_shapes = {}
+        if self.read_only or self.component is None:
+            return
+        try:
+            if self.roll(tobj, False):
+                known = self.named_bodies(timeline)
+                self.body_shapes = {name: shape for name, shape in self._measured(self._present()).items()
+                                    if name in known}
+        except Exception:
+            self.body_shapes = {}
+
+    def resolve_bodies(self, tobj, entity, entry, timeline):
+        """Pair unknown Combine/Remove inputs only when measurements prove one exported name."""
+        self.input_aliases = {}
+        if entry.get("suppressed") or entry["kind"] not in ("combine", "remove") or self.read_only:
+            return
+        known = self.named_bodies(timeline)
+        unknown = set(_named_inputs(entry)) - known
+        if not unknown:
+            return
+        from .shared_steps import _unchanged
+        try:
+            if not self.roll(tobj, True):
+                return
+            measured = self._measured(used_bodies(entity, entry))
+            aliases = {}
+            for name in unknown:
+                if name not in measured:
+                    return
+                matches = [other for other, shape in self.body_shapes.items()
+                           if other in known and shape[1] == measured[name][1]
+                           and _unchanged(shape[0], measured[name][0])]
+                if len(matches) != 1:
+                    return
+                aliases[name] = matches[0]
+            inputs = _named_inputs(entry)
+            if len(set(aliases.get(name, name) for name in inputs)) != len(inputs):
+                return
+            self.input_aliases = aliases
+            if entry["kind"] == "combine":
+                entry["target"] = aliases.get(entry["target"], entry["target"])
+                entry["tools"] = [aliases.get(name, name) for name in entry["tools"]]
+            else:
+                entry["bodies"] = [aliases.get(name, name) for name in entry["bodies"]]
+        except Exception:
+            return
 
     def check_bodies(self, entry, start, timeline):
         """Refuse a step behind the cut that names a body SolidCraft doesn't have by that name."""
@@ -677,6 +741,7 @@ class StartShapes:
                     raise features.Unsupported(
                         f"no earlier step of this part makes {_name(body)}, and it can't be found "
                         "among the bodies just before this step")
+        chosen = [getattr(self, "input_aliases", {}).get(body, body) for body in chosen]
         wanted = [body for body in dict.fromkeys(chosen) if self._unmade(body, tobj)]
         if self.rolled:
             if not self.roll(tobj, True):

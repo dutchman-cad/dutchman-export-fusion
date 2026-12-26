@@ -560,6 +560,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     starts.check_references(entity, entry["_feature_mirror"], timeline)
                     if "_derived" not in entry:
                         features.settle_copied_bodies(entity, entry["_feature_mirror"], ctx)
+                starts.resolve_bodies(tobj, entity, entry, timeline)
                 start = None if refused else starts.prepare(
                     tobj, entity, tid, name, entry, ftype in _READ_AFTER, changed)
                 if start is SKIP:
@@ -819,6 +820,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     timeline.append(feature_mirror)
                 timeline.append(entry)
                 timeline.extend(more_steps)
+                starts.remember_bodies(tobj, timeline)
                 if order == "joined":
                     ctx.warn(f"Info: {name}: its inputs are bodies and features; written as a mirror of the "
                              "bodies, because mirroring the features too changes nothing")
