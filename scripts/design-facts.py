@@ -11,7 +11,9 @@ import gc
 import json
 import math
 import os
+import struct
 import traceback
+import zlib
 
 import adsk.core
 import adsk.fusion
@@ -50,7 +52,9 @@ def plain(value):
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     if hasattr(value, "asArray"):
-        return list(value.asArray())
+        return plain(value.asArray())
+    if isinstance(value, (list, tuple)):  # a transform comes as a tuple
+        return [plain(item) for item in value]
     name = getattr(value, "name", None)
     return {"type": type(value).__name__, "name": name if isinstance(name, str) else None}
 
@@ -141,11 +145,17 @@ class Case:
         matrix.translation = adsk.core.Vector3D.create(x, 0, 0)
         return owner.occurrences.addNewComponent(matrix)
 
-    def joint(self, owner, a, b, kind="revolute", axis="XAxisJointDirection"):
+    def free(self, name, moving, standing):
+        """A new component is held in its parent, and two held parts leave a joint nothing to move."""
+        for part, held in ((moving, False), (standing, True)):
+            self.result[name + "-held-before-" + part.name] = read(lambda: part.isGroundToParent)
+            self.attempt(name + "-hold-" + part.name, lambda: setattr(part, "isGroundToParent", held))
+
+    def joint(self, owner, a, b, kind="revolute", axis="XAxisJointDirection", second=None):
         # Geometry is deliberately simple; record every refusal rather than substituting a different joint.
         geometry = adsk.fusion.JointGeometry
         one = geometry.createByPoint(a.component.originConstructionPoint.createForAssemblyContext(a))
-        two = geometry.createByPoint(b.component.originConstructionPoint.createForAssemblyContext(b))
+        two = second or geometry.createByPoint(b.component.originConstructionPoint.createForAssemblyContext(b))
         made = owner.joints.createInput(one, two)
         direction = getattr(adsk.fusion.JointDirections, axis)
         if kind == "revolute":
@@ -155,9 +165,9 @@ class Case:
         elif kind == "pin":
             made.setAsPinSlotJointMotion(adsk.fusion.JointDirections.ZAxisJointDirection, direction)
         elif kind == "planar":
-            made.setAsPlanarJointMotion(adsk.fusion.JointDirections.ZAxisJointDirection, direction)
+            made.setAsPlanarJointMotion(adsk.fusion.JointDirections.ZAxisJointDirection)
         else:
-            made.setAsBallJointMotion(direction)
+            made.setAsBallJointMotion(adsk.fusion.JointDirections.ZAxisJointDirection, direction)
         return owner.joints.add(made)
 
     def motion(self, joint, occurrences):
@@ -166,7 +176,11 @@ class Case:
             self.result["occurrence-" + str(index)] = {
                 "transform": read(lambda: occurrence.transform.asArray()),
                 "transform2": read(lambda: occurrence.transform2.asArray())}
-        motion = joint.jointMotion
+        try:
+            motion = joint.jointMotion
+        except Exception as exc:  # a joint that went with its part
+            self.result["positive-motion"] = error(exc)
+            return
         trials = {}
         for name in ("rotationValue", "slideValue", "primarySlideValue", "secondarySlideValue",
                      "rollValue", "pitchValue", "yawValue"):
@@ -198,17 +212,14 @@ def joint_case(c, name):
     a, b = c.occurrence(owner), c.occurrence(owner, 4)
     c.block(a.component)
     c.block(b.component, True)
-    b.isGrounded = True  # Fusion moves the first part of a joint, and refuses when that one is grounded
+    c.free("parts", a, b)  # Fusion moves the first part of a joint
     kind = "slider" if name.startswith("slider") else "pin" if name.startswith("pin") else (
         "ball" if name.startswith("ball") else "planar" if name.startswith("planar") else "revolute")
     axis = "YAxisJointDirection" if name in ("pin-slot-y", "planar-primary-y") else "XAxisJointDirection"
-    joint = c.joint(owner, a, b, kind, axis)
-    if name == "hinge-x-offset":
-        c.attempt("offset", lambda: setattr(joint.offset, "expression", "1 cm"))
-    if name == "slider-x-angle":
-        c.attempt("angle", lambda: setattr(joint.angle, "expression", "30 deg"))
+    second = None
     if name in ("hinge-flipped-origin", "hinge-tilted"):
-        def flip():
+        # Made before the joint: Fusion doesn't let a finished joint change its origins in place.
+        def origin():
             geometry = adsk.fusion.JointGeometry.createByPoint(
                 b.component.originConstructionPoint.createForAssemblyContext(b))
             made = owner.jointOrigins.createInput(geometry)
@@ -216,9 +227,18 @@ def joint_case(c, name):
                 made.isFlipped = True
             else:
                 made.angleX = val(math.pi / 6)
-            origin = owner.jointOrigins.add(made)
-            joint.geometryOrOriginTwo = origin
-        c.attempt("flipped-origin" if name == "hinge-flipped-origin" else "tilted-origin", flip)
+            return owner.jointOrigins.add(made)
+        second = c.attempt("origin", origin)
+        if second is None:
+            raise ValueError("The joint origin wasn't made, so the joint would show nothing about it")
+    joint = c.joint(owner, a, b, kind, axis, second)
+    if name == "planar-primary-y":
+        c.attempt("primary-y", lambda: setattr(
+            joint.jointMotion, "primarySlideDirection", adsk.fusion.JointDirections.YAxisJointDirection))
+    if name == "hinge-x-offset":
+        c.attempt("offset", lambda: setattr(joint.offset, "expression", "1 cm"))
+    if name == "slider-x-angle":
+        c.attempt("angle", lambda: setattr(joint.angle, "expression", "30 deg"))
     if name == "locked":
         c.attempt("lock", lambda: setattr(joint, "isLocked", True))
     if name == "failed":
@@ -234,16 +254,18 @@ def joint_case(c, name):
     if name.startswith("link"):
         third = c.occurrence(owner, 8)
         c.block(third.component)
+        c.free("third", third, b)
         other = c.joint(owner, third, b)
         def link():
             made = owner.motionLinks.createInput(joint, other)
-            made.motionOne = val(math.pi / 2)
-            made.motionTwo = val(-math.pi / 6 if name.endswith("reversed") else math.pi / 6)
+            made.valueOne = val(math.pi / 2)
+            made.valueTwo = val(math.pi / 6)
+            made.isReversed = name.endswith("reversed")
             return owner.motionLinks.add(made)
         linked = c.attempt("link", link)
         if linked is not None:
             c.snapshot("link-members", linked)
-            for member in ("ratio", "unit", "motionOne", "motionTwo", "isReversed"):
+            for member in ("motionOne", "motionTwo", "valueOne", "valueTwo", "isReversed"):
                 c.result["link-" + member] = read(lambda member=member: getattr(linked, member))
     if name == "nested-twice-turned":
         matrix = adsk.core.Matrix3D.create()
@@ -260,7 +282,7 @@ def joint_case(c, name):
                 for field in ("origin", "primaryAxisVector", "secondaryAxisVector", "thirdAxisVector")}
         except Exception as exc:
             c.result[member] = error(exc)
-    c.motion(joint, (a, b))
+    c.motion(joint, (a, b, third) if name.startswith("link") else (a, b))
 
 
 def data_case(c, name):
@@ -284,7 +306,7 @@ def data_case(c, name):
     elif name == "parameters":
         q = d.userParameters.add("length", val(2), "cm", "synthetic favorite")
         c.attempt("favorite", lambda: setattr(q, "isFavorite", True))
-        c.attempt("text", lambda: d.userParameters.add("label", adsk.core.ValueInput.createByString('"sample"'), "text", "synthetic text"))
+        c.attempt("text", lambda: d.userParameters.add("label", adsk.core.ValueInput.createByString("'sample'"), "text", "synthetic text"))
         for q in each(d.userParameters):
             c.snapshot(q.name, q)
     elif name == "construction":
@@ -300,7 +322,8 @@ def data_case(c, name):
         c.attempt("axis", axis)
         def location():
             made = r.constructionPoints.createInput()
-            made.setByPoint(point(1, 2, 3))
+            sketch = r.sketches.add(r.xYConstructionPlane)
+            made.setByPoint(sketch.sketchPoints.add(point(1, 2)))
             return r.constructionPoints.add(made)
         c.attempt("point", location)
         for collection in ("constructionPlanes", "constructionAxes", "constructionPoints"):
@@ -332,7 +355,7 @@ def data_case(c, name):
                 camera = viewport.camera
                 camera.cameraType = getattr(adsk.core.CameraTypes, camera_type)
                 viewport.camera = camera
-                return d.namedViews.add(name_)
+                return d.namedViews.add(viewport.camera, name_)
             c.attempt(name_, view)
         for i, view in enumerate(each(d.namedViews)):
             c.snapshot("view-" + str(i), view)
@@ -343,9 +366,7 @@ def data_case(c, name):
         o = c.occurrence(r, 10)
         b = c.block(o.component)
         face = b.faces.item(0).createForAssemblyContext(o)
-        objects = adsk.core.ObjectCollection.create()
-        objects.add(face)
-        c.attempt("set", lambda: d.selectionSets.add(objects))
+        c.attempt("set", lambda: d.selectionSets.add([face], "one face"))
         c.result["native-point"] = read(lambda: b.faces.item(0).pointOnFace.asArray())
         c.result["proxy-point"] = read(lambda: face.pointOnFace.asArray())
         for s in each(d.selectionSets):
@@ -360,19 +381,30 @@ def data_case(c, name):
         c.result["active-row"] = read(lambda: d.configurationTopTable.activeRow.name)
     elif name == "images":
         c.block(r)
-        # A generated PPM avoids any private or externally sourced image.
-        image = os.path.join(OUTPUT, "design-facts-image.ppm")
-        with open(image, "w", encoding="ascii") as out:
-            out.write("P3\n2 2\n255\n255 0 0  0 255 0\n0 0 255  255 255 255\n")
+        # A generated picture avoids any private or externally sourced one.
+        image = os.path.join(OUTPUT, "design-facts-image.png")
+        with open(image, "wb") as out:
+            out.write(png())
         for collection in ("canvases", "decals"):
             def create():
                 items = getattr(r, collection)
-                made = items.createInput(image, r.bRepBodies.item(0).faces.item(0))
+                face = r.bRepBodies.item(0).faces.item(0)
+                made = (items.createInput(image, face) if collection == "canvases"
+                        else items.createInput(image, [face], face.pointOnFace))
                 return items.add(made)
             c.attempt("create-" + collection, create)
             def inspect():
                 return [members(x) for x in each(getattr(r, collection))]
             c.attempt("read-" + collection, inspect)
+
+
+def png():
+    """A picture of two by two pixels: red, green, blue, and white."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"\0" + bytes((255, 0, 0, 0, 255, 0)) + b"\0" + bytes((0, 0, 255, 255, 255, 255))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
 def run_case(app, name):

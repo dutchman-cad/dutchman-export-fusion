@@ -4,8 +4,10 @@ import importlib.util
 import json
 import math
 from pathlib import Path
+import struct
 import sys
 from unittest.mock import MagicMock
+import zlib
 
 import pytest
 
@@ -203,3 +205,35 @@ def test_design_script_never_reads_existing_document():
     tree = ast.parse(SCRIPT.with_name("design-facts.py").read_text())
     used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
     assert not used & {"activeDocument", "activeProduct", "save", "saveAs", "messageBox", "userInterface"}
+
+
+def test_design_positions_and_the_picture_are_written_whole(design_facts):
+    class Matrix:
+        def asArray(self):
+            return (1.0, 0.0, 4.0)
+
+    assert design_facts.plain(Matrix()) == design_facts.plain((1.0, 0.0, 4.0)) == [1.0, 0.0, 4.0]
+    data = design_facts.png()
+    size = struct.unpack(">I", data[33:37])[0]
+    assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[37:41] == b"IDAT"
+    assert zlib.decompress(data[41:41 + size]) == bytes(
+        (0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255))
+
+
+def test_design_parts_of_a_joint_are_freed_and_a_lost_joint_is_recorded(design_facts):
+    class Part:
+        def __init__(self, name):
+            self.name, self.isGroundToParent = name, True
+
+    class Lost:
+        @property
+        def jointMotion(self):
+            raise RuntimeError("deleted")
+
+    case = design_facts.Case(MagicMock(), {})
+    moving, standing = Part("a"), Part("b")
+    case.free("parts", moving, standing)
+    assert (moving.isGroundToParent, standing.isGroundToParent) == (False, True)
+    assert case.result["parts-held-before-a"] is True
+    case.motion(Lost(), ())
+    assert case.result["positive-motion"] == {"error": "RuntimeError: deleted"}
