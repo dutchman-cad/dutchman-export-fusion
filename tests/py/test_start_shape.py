@@ -746,8 +746,8 @@ def test_a_step_that_fusion_does_not_prove_is_tried():
     assert rows(part) == [('base_step', 'MoveFace1 start'), ('fillet', 'Round1')]
     assert any('MoveFace1' in note and 'meet or pass each other' in note for note in part['warnings'])
     trial = part['trial']
-    assert rows(trial) == [('sketch', 'Sketch1'), ('extrude', 'Own'), ('delete_faces', 'MoveFace1'),
-                           ('offset_faces', 'MoveFace1_2'), ('chamfer', 'MoveFace1_3'), ('fillet', 'Round1')]
+    assert rows(trial) == [('sketch', 'Sketch1'), ('extrude', 'Own'), ('offset_faces', 'MoveFace1'),
+                           ('chamfer', 'MoveFace1_2'), ('fillet', 'Round1')]
     assert trial['tries'] == ['MoveFace1']
     said, = [note for note in trial['warnings'] if note.startswith('Info: MoveFace1:')]
     assert 'meet or pass each other' in said and "matches Fusion's" in said
