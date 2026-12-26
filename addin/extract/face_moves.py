@@ -1201,27 +1201,10 @@ def settle_face_move(entry, state, feature=None):
         try:
             rows = likely_moves(before, after)
         except Unsupported:
-            rows = _cut_flat(entry["name"], before, after)
+            rows = None
         if rows is None or not ctx.tries(entry["name"], refusal):
             raise Unsupported(refusal) from why
     return fill_steps(entry, rows, len(before) > 1)
-
-
-def _cut_flat(step, before, after):
-    """The rows (fields, body name) that cut each changed body off flat (see moved_end.cut_flat), or None."""
-    from . import moved_end
-    if set(before) != set(after):
-        return None
-    found = []
-    for name, was in before.items():
-        now = after[name]
-        if len(was.faces) == len(now.faces) and all(map(moved_end.unchanged, was.faces, now.faces)):
-            continue
-        try:
-            found += [(row, name) for row in moved_end.cut_flat(name, was, now, step)]
-        except Unsupported:
-            return None
-    return found or None
 
 
 def _moved_ends(step, component, before, after):
