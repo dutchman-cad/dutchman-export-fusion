@@ -639,3 +639,32 @@ def test_other_part_tangent_chain_choices_start_with_one_edge(monkeypatch):
     assert row['tangent_chain'] is True
     assert len(row['edge_sets'][0]['edges']) == 1
     assert [len(way[0][1][0]['edges']) for way in ways] == [1, 2]
+
+
+def test_second_parts_two_distance_chamfer_uses_finished_flat():
+    from extract.common import Context
+    feature = chamfer(obj('TwoDistancesChamferEdgeSet',
+                          distanceOne=fakes.param(.2), distanceTwo=fakes.param(.4), edges=[]))
+    before, after = prism(BOX), prism(*cut(BOX, {2: (.2, .4)}))
+    ctx = Context()
+    ctx.starts = NS(component=NS(bRepBodies=[before]))
+    entry = unpicked_blend._start(feature, 't', 'Step1', ctx, 'chamfer')
+    state = entry.pop('_lost_picks')
+    state.said = "the edges it cuts on this part can't be worked out: only a plain constant radius or equal distance can be"
+    state.component.bRepBodies = [after]
+    unpicked_blend.settle(entry, state, feature, ctx)
+    assert entry['distance_mm'] == pytest.approx(2)
+    assert entry['distance2_mm'] == pytest.approx(4)
+
+
+def test_second_parts_unresolved_chamfer_side_is_trial_only():
+    from extract.common import Context
+    pick = NS(high=None, size=(.2, .4), at=(0, 0, 0))
+    stated = [('TwoDistancesChamferEdgeSet', .2, .4)]
+    ctx = Context()
+    with pytest.raises(Unsupported, match="neither face"):
+        unpicked_blend._chamfer_fields(pick, stated, (ctx, 'Step1'))
+    ctx.trying = True
+    _, fields = unpicked_blend._chamfer_fields(pick, stated, (ctx, 'Step1'))
+    assert pick.try_sides
+    assert fields['distance2_mm'] == pytest.approx(4)
