@@ -714,6 +714,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_tapped" in entry:
                     tapped = entry.pop("_tapped")
                     features.settle_tapped_hole(finished("the diameter it cut"), entry, tapped, read_only)
+                lost_hole = entry.pop("_lost_hole_position", None)
+                if lost_hole is not None:
+                    entry = features.settle_lost_hole_position(
+                        finished("where the hole starts"), entry, ctx, lost_hole)
                 hole_name = entry.pop("_hole_mouth", None)
                 if hole_name is not None:
                     entry = features.settle_hole_mouth(finished("where the hole starts"), entry, ctx, hole_name)
