@@ -1228,6 +1228,12 @@ def test_a_trial_is_read_again_from_behind_a_step_that_solidcraft_refuses(looked
     assert any('keeps 3 more step(s) editable' in line for line in made.result['messages'])
 
 
+def test_a_trial_may_always_take_longer_than_the_first_reading():
+    # A part that took ten minutes to read had only five for its trial, which could never be done.
+    limits = [(0.1, 4), (10, 40), (75, 300), (100, 300), (110, 330), (576, 1728), (700, 1800)]
+    assert [(took, versions._trial_time(took)) for took, _ in limits] == limits
+
+
 def endings():
     """Each way in which the reading for a trial can go, and what the part then says."""
     def raising(error):

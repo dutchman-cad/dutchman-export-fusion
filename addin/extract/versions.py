@@ -12,6 +12,8 @@ builds exactly Fusion's bodies from it.
 The first reading keeps what it knows behind each such step. A version goes on from there, so it costs
 only the steps that it has. The versions of a part may take TIMES as long as the first reading of its
 steps, and LONGEST at most. Each part has a time of its own, so it loses no version to another part.
+A trial reads all steps, so a part that takes long to read gets more: TRY_TIMES as long, and TRY_LONGEST
+at most.
 """
 
 import copy
@@ -35,6 +37,10 @@ MOST = 4
 # took, and no more than so many seconds.
 TIMES = 4
 LONGEST = 300.0
+# The same for trying the steps that Fusion doesn't prove. It reads at least the steps of the first reading
+# again, so its limit has to be above the time that took, however long that was.
+TRY_TIMES = 3
+TRY_LONGEST = 1800.0
 # Stands for the reason in the note about the cut. The converter puts SolidCraft's words there, so
 # crates/dutchman-export-fusion/src/versions.rs has the same text.
 WITHOUT = "this version of the part does without the step"
@@ -298,12 +304,17 @@ class Budget:
                 ] if count else []
 
 
+def _trial_time(took):
+    """How many seconds the trial of a part may take whose first reading took so many."""
+    return max(min(TIMES * max(took, 1.0), LONGEST), min(TRY_TIMES * took, TRY_LONGEST))
+
+
 def _read_trial(each, budget):
     """Read a part once more with the most likely reading of the steps that Fusion doesn't prove, and put
     that under "trial" when it has more steps. Whatever goes wrong here costs only the trial."""
     part, first = each.part, each.first
     began = now()
-    until = began + min(TIMES * max(first.took, 1.0), LONGEST)
+    until = began + _trial_time(first.took)
     try:
         reading = Reading(shapes=first.shapes, until=until, trying=True)
         trial = each.read(reading)
