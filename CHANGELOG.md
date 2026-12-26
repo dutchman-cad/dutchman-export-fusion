@@ -32,6 +32,7 @@ All notable changes to this project are listed here.
 - Give a body with a picture as its appearance, such as wood, the color of its material. It came out black, because Fusion has no color for a picture. A note says so when the material has none either.
 - Try the measured S-curve of convex and concave rounds on a low wall as exact joins and cuts, after the existing fillet tries, only when every cylinder pair is proven and the rebuilt bodies match.
 - Tell two new bodies apart when Fusion gives both the same name, because one was joined to the other later. The step that joins them was refused before.
+- Add a recorded-timeline comparison tool to locate the first differing body state or refused editable step in each part.
 
 - Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.
 - Always save the design when SolidCraft refuses to hide something, to color a body, or to add a joint. That command is left out, with a note. One such command stopped the whole design from being saved.
