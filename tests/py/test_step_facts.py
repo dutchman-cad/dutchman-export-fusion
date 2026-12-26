@@ -237,3 +237,158 @@ def test_design_parts_of_a_joint_are_freed_and_a_lost_joint_is_recorded(design_f
     assert case.result["parts-held-before-a"] is True
     case.motion(Lost(), ())
     assert case.result["positive-motion"] == {"error": "RuntimeError: deleted"}
+
+
+def test_retry_list_excludes_removed_cases(facts):
+    assert set(facts.RUN_AGAIN) <= set(facts.RUN)
+    assert len([name for name in facts.RUN_AGAIN if name.startswith(('flange-', 'contour-'))]) == 13
+    assert not {'move-copy', 'thicken-two-sides'} & set(facts.CASES)
+
+
+@pytest.mark.parametrize('fails', [False, True])
+def test_editing_always_restores_timeline(facts, fails):
+    part, feature = MagicMock(), MagicMock()
+    def read():
+        if fails:
+            raise ValueError('unavailable')
+        return 3
+    if fails:
+        with pytest.raises(ValueError):
+            facts.editing(part, feature, read)
+    else:
+        assert facts.editing(part, feature, read) == 3
+    feature.timelineObject.rollTo.assert_called_once_with(True)
+    part.design.timeline.moveToEnd.assert_called_once_with()
+
+
+@pytest.mark.parametrize('name', ['ribFeatures', 'webFeatures'])
+def test_wall_input_has_target_body(facts, name, monkeypatch):
+    part = MagicMock()
+    feature = MagicMock(faces=[])
+    part.add.return_value = feature
+    monkeypatch.setattr(facts, 'group', lambda *x: x)
+    monkeypatch.setattr(facts, 'value', lambda x: x)
+    class Input:
+        isSymmetric = False
+    getattr(part.features, name).createInput.return_value = Input()
+    body, line = object(), object()
+    facts.make_wall(part, name, line, True, body)
+    getattr(part.features, name).createInput.assert_called_once_with((line,), 0.5, body)
+
+
+@pytest.mark.parametrize('case', ['mirror_body_feature', 'mirror_body_combined'])
+def test_mirror_seeds_are_separate(facts, case, monkeypatch):
+    part = MagicMock()
+    part.snap.return_value = [{'volume': 16}, {'volume': 16}]
+    seeds = []
+    monkeypatch.setattr(facts, 'mirror', lambda part, entities, *a, **kw: seeds.append(entities))
+    getattr(facts, case)(part)
+    assert [len(row) for row in seeds] == [1, 1]
+    assert seeds[0] != seeds[1]
+
+
+@pytest.mark.parametrize('case', ['thicken_symmetric', 'thicken_chain'])
+def test_thicken_uses_surface(facts, case, monkeypatch):
+    part = MagicMock()
+    part.lines.return_value = [MagicMock()]
+    row = {'box': [[0, 0, 0.85], [4, 4, 1.15]], 'volume': 3}
+    monkeypatch.setattr(facts, 'thicken', lambda *a, **kw: row)
+    getattr(facts, case)(part)
+    part.block.assert_not_called()
+    if case == 'thicken_symmetric':
+        part.sheet.assert_called_once()
+    else:
+        assert part.extrude.call_args.kwargs['solid'] is False
+
+
+def test_rule_search_records_failures_and_library_candidates(facts):
+    from types import SimpleNamespace as NS
+    rule = NS(thickness=0.1, name='sample')
+    class Design:
+        designSheetMetalRules = []
+        libraries = [NS(rules=[rule])]
+        @property
+        def badRules(self):
+            raise ValueError('unavailable')
+    class Part:
+        design = Design()
+        class Component:
+            activeSheetMetalRule = None
+        component = Component()
+        def __init__(self):
+            self.read = {}
+        def tell(self, key, value):
+            self.read[key] = value
+    part = Part()
+    assert facts.activate_rule(part) is rule
+    assert 'unavailable' in part.read['rule_places']['design.badRules']
+    assert part.read['rule_activation']
+
+
+def test_hand_attempt_records_readonly_property(facts):
+    class Info:
+        @property
+        def isRightHanded(self):
+            return True
+    attempts = []
+    facts.try_hand(Info(), 'before feature', attempts)
+    assert attempts[0]['read']['isRightHanded'] is True
+    assert 'error' in attempts[0]
+
+
+def test_owner_retry_uses_root_paths(facts, monkeypatch):
+    part, above, child = MagicMock(), MagicMock(), MagicMock()
+    above.component.rigidGroups.add.side_effect = ValueError('invalid paths')
+    monkeypatch.setattr(facts, 'subassembly', lambda p: (above, [child]))
+    monkeypatch.setattr(facts, 'member_rows', lambda *a: [])
+    facts.rigid_group_owner(part)
+    child.createForAssemblyContext.assert_called_once_with(above)
+    part.component.rigidGroups.add.assert_called_once()
+
+
+@pytest.mark.parametrize('case', ['path_suppressed', 'grid_suppressed'])
+def test_suppression_by_id_rolls_timeline(facts, case, monkeypatch):
+    class Element:
+        id = 'element'
+    class Feature:
+        patternElements = [Element()] * 6
+        suppressedElementsIds = []
+        timelineObject = MagicMock()
+    part, feature = MagicMock(), Feature()
+    part.said = {"read": {}}
+    part.first_of = lambda what, ways: facts.Part.first_of(part, what, ways)
+    # Both pattern cases use this shared mutation helper.
+    facts.suppress(part, feature, 2)
+    assert feature.suppressedElementsIds == ['element']
+    feature.timelineObject.rollTo.assert_called_once_with(True)
+    part.design.timeline.moveToEnd.assert_called_once_with()
+
+
+def test_mirror_read_failure_restores_timeline(facts, monkeypatch):
+    class Feature:
+        timelineObject = MagicMock()
+        @property
+        def inputEntities(self):
+            raise ValueError('unavailable')
+    part = MagicMock()
+    part.add.return_value = Feature()
+    with pytest.raises(ValueError, match='unavailable'):
+        facts.mirror(part, [], 0)
+    part.design.timeline.moveToEnd.assert_called_once_with()
+
+
+def test_left_thread_cannot_prove_right_hand(facts, monkeypatch):
+    class Info:
+        @property
+        def isRightHanded(self):
+            return True
+    class Input:
+        isModeled = False
+        isFullLength = True
+    part = MagicMock()
+    part.first_of.return_value = Info()
+    part.features.threadFeatures.createInput.return_value = Input()
+    part.add.return_value.threadInfo = Info()
+    with pytest.raises(facts.NotMade, match='left thread not shown'):
+        facts.thread(part, [], right=False)
+    assert any(call.args == ('hand', 'not shown') for call in part.tell.call_args_list)

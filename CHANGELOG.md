@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Retry disposable step probes with target bodies, surface inputs, rule discovery, timeline editing, owner contexts, and verified thread hands.
+
 - Add a disposable-design Fusion script that records joint and design data questions, member errors, and unproven exporter assumptions.
 
 - Try a full round fillet on the flat floor of a slot as two rounds of half the slot's width. It is only kept when the finished step has that round and the part it builds matches Fusion's finished shape.
