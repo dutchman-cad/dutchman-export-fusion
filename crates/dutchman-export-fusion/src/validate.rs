@@ -489,29 +489,39 @@ pub fn drop_extra(script: &mut Value, step: usize, problem: &str) -> Option<Stri
     Some(format!("{note}: {problem}"))
 }
 
-/// Keep the places of commands that `occurrence_visibility` states, after some of the commands `before`
-/// were taken out of `script`. The add-in leaves out the commands between two of them.
-pub fn renumber(script: &mut Value, before: &[Value]) {
-    let Some(commands) = script["commands"].as_array() else {
-        return;
-    };
-    if commands.len() == before.len() || script.get("occurrence_visibility").is_none() {
-        return;
+/// Take commands out of `script` with `change`, and keep the places of the others that
+/// `occurrence_visibility` states. The add-in leaves out the commands between two of them. Each command
+/// carries its old place meanwhile, because two that follow each other can look the same.
+pub fn keeping_places<T>(script: &mut Value, change: impl FnOnce(&mut Value) -> T) -> T {
+    const PLACE: &str = "place before";
+    if script.get("occurrence_visibility").is_none() {
+        return change(script);
     }
-    // For each old place, how many commands before it are left.
-    // One that stayed can have lost a thread, but not its name.
-    let same = |a: &Value, b: &Value| {
-        a["command"] == b["command"] && a["params"]["name"] == b["params"]["name"]
-    };
-    let mut left = Vec::with_capacity(before.len() + 1);
-    let mut kept = 0;
-    for command in before {
-        left.push(kept);
-        if commands.get(kept).is_some_and(|now| same(now, command)) {
-            kept += 1;
+    let commands = script["commands"].as_array_mut();
+    let count = commands.as_ref().map_or(0, |commands| commands.len());
+    for (place, command) in commands.into_iter().flatten().enumerate() {
+        if let Some(command) = command.as_object_mut() {
+            command.insert(PLACE.to_string(), json!(place));
         }
     }
-    left.push(kept);
+    let changed = change(script);
+    let mut kept = vec![false; count];
+    for command in script["commands"].as_array_mut().into_iter().flatten() {
+        let place = command
+            .as_object_mut()
+            .and_then(|command| command.remove(PLACE))
+            .and_then(|place| usize::try_from(place.as_u64()?).ok());
+        if let Some(kept) = place.and_then(|place| kept.get_mut(place)) {
+            *kept = true;
+        }
+    }
+    // For each old place, how many commands before it are left.
+    let mut left = vec![0];
+    let mut total = 0;
+    for kept in kept {
+        total += usize::from(kept);
+        left.push(total);
+    }
     let moved = |place: &mut Value| {
         let at = place.as_u64().and_then(|at| usize::try_from(at).ok());
         if let Some(new) = at.and_then(|at| left.get(at)) {
@@ -538,6 +548,7 @@ pub fn renumber(script: &mut Value, before: &[Value]) {
             moved(place);
         }
     }
+    changed
 }
 
 fn remove_thread(command: &mut Value) {
@@ -1763,28 +1774,39 @@ mod tests {
     #[test]
     fn the_places_of_hidden_parts_follow_when_a_command_is_taken_out() {
         let command = |id: &str, name: &str| json!({"command": id, "params": {"name": name}});
+        let label = |name: &str| json!({"command": "solid.thread", "params": {"name": name, "modeled": false}});
+        let hide = |item: &str| json!({"command": "browser.visibility", "params": {"items": [item], "visible": false}});
         let mut hole = command("solid.hole", "Hole1");
         hole["params"]["thread"] = json!("M3");
-        let mut script = json!({
-            "commands": [command("component.create", "Lid"), command("solid.thread", "Thread1"), hole,
-                command("solid.thread", "Thread2"), command("occurrence.copy", "Pin"),
-                command("browser.visibility", "a"), command("browser.visibility", "b"),
+        let whole = json!({
+            "commands": [command("component.create", "Lid"), label("Thread1"), hole, label("Thread2"),
+                command("occurrence.copy", "Pin"), hide("a sketch"), hide("Lid"), hide("Pin"),
                 command("joint.create", "Hinge")],
             "occurrence_visibility": {"placements": [4], "body_hides": [{"placement": 0}, {"placement": 4}, {}],
-                "fallback_start": 5, "fallback_end": 7}});
-        let whole = script.clone();
-        let before = script["commands"].as_array().unwrap().clone();
-        renumber(&mut script, &before);
+                "fallback_start": 6, "fallback_end": 8}});
+        let places = |script: &Value| script["occurrence_visibility"].clone();
+        let mut script = whole.clone();
+        keeping_places(&mut script, |_| ());
         assert_eq!(script, whole);
-        assert!(drop_untried_threads(&mut script).is_some());
-        renumber(&mut script, &before);
+        // Both labels before the placement go, and the hole only loses its thread.
+        assert!(keeping_places(&mut script, drop_untried_threads).is_some());
+        assert_eq!(script["commands"].as_array().unwrap().len(), 7);
         assert_eq!(
-            script["occurrence_visibility"],
+            places(&script),
             json!({"placements": [2], "body_hides": [{"placement": 0}, {"placement": 2}, {}],
-                "fallback_start": 3, "fallback_end": 5})
+                "fallback_start": 4, "fallback_end": 6})
         );
-        assert_eq!(script["commands"][3]["params"]["name"], "a");
-        assert_eq!(script["commands"][5]["params"]["name"], "Hinge");
+        // Commands that look alike follow each other here: the range still starts and ends at its own.
+        for (step, start, end) in [(6, 5, 7), (7, 6, 7), (8, 6, 7), (9, 6, 8)] {
+            let mut script = whole.clone();
+            assert!(keeping_places(&mut script, |script| drop_extra(script, step, "no")).is_some());
+            let range = places(&script);
+            assert_eq!(range["fallback_start"], start, "step {step}");
+            assert_eq!(range["fallback_end"], end, "step {step}");
+            let mut left = whole["commands"].as_array().unwrap().clone();
+            left.remove(step - 1);
+            assert_eq!(script["commands"], json!(left));
+        }
     }
 
     #[test]

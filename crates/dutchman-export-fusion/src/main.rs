@@ -377,24 +377,13 @@ fn drop_label(
     problem: &str,
     failed: &mut BTreeSet<(String, usize)>,
 ) -> Option<String> {
-    renumbered(script, |script| {
+    validate::keeping_places(script, |script| {
         validate::drop_face_color(script, step, problem)
             .or_else(|| validate::drop_hole_thread(script, step, problem))
             .or_else(|| validate::drop_thread_label(script, step, problem))
             .or_else(|| validate::drop_sketch_relation(script, step, problem, failed))
             .or_else(|| validate::drop_extra(script, step, problem))
     })
-}
-
-/// Take commands out of `script` with `change`, and keep the places of the others that it states.
-fn renumbered<T>(script: &mut Value, change: impl FnOnce(&mut Value) -> T) -> T {
-    let before = match script.get("occurrence_visibility") {
-        Some(_) => script["commands"].as_array().cloned().unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let changed = change(script);
-    validate::renumber(script, &before);
-    changed
 }
 
 /// Emit and validate, switching wrong parts to another version of their steps, and then to their
@@ -671,7 +660,7 @@ fn run_rounds(job: &Job, found: &mut Found, written: &mut Vec<PathBuf>) -> Resul
                 let untried = report.json["compared"] == json!(false)
                     && report.json.get("failed_step").is_none();
                 if untried {
-                    let untried = renumbered(&mut emitted.script, |script| {
+                    let untried = validate::keeping_places(&mut emitted.script, |script| {
                         [
                             validate::drop_untried_threads(script),
                             validate::drop_untried_relations(script),
