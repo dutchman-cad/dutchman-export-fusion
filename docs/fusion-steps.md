@@ -205,6 +205,10 @@ between the two sides gives the radius, so the round follows the wall when its t
   the walls. The faces at its ends have to be flat and square to the round. The step is kept when the
   finished round has that radius and place, and the part matches Fusion's finished shape. Other slots
   stay finished shape.
+- A strip with split long edges, a notch, or slanted or curved ends can also be tried. The sides must
+  still be flat and parallel, and the finished cylinder must prove the half-width round. Every straight
+  edge piece bordering a side is picked for the edge-round alternative. Each strip in a step must be
+  readable, and the reading is kept only when all rebuilt bodies match Fusion.
 - SolidCraft can't repeat a full round. A full round that a pattern or mirror repeats makes that step stay
   finished shape. Two rounds that a later pattern or mirror repeats stay two rounds.
 - When Fusion doesn't give the picked faces, the step stays finished shape. The export list then says what
