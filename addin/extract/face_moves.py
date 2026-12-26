@@ -1191,12 +1191,40 @@ def settle_face_move(entry, state, feature=None):
     except Unsupported as why:
         refusal = f"{_PLAIN}it isn't a face move that can be worked out: {why}"
         try:
+            rows = _moved_ends(entry["name"], component, before, after)
+        except Unsupported as other:
+            rows, refusal = None, f"{refusal}; {other}"
+        if rows is not None:
+            ctx.warn(f"Info: {entry['name']}: this step moves a whole end of the body, and SolidCraft moves one face "
+                     "at a time, so it is exported as steps that cut the end off, move it, and join it again")
+            return fill_steps(entry, rows, False)
+        try:
             rows = likely_moves(before, after)
         except Unsupported:
             rows = None
         if rows is None or not ctx.tries(entry["name"], refusal):
             raise Unsupported(refusal) from why
     return fill_steps(entry, rows, len(before) > 1)
+
+
+def _moved_ends(step, component, before, after):
+    """The rows (fields, body name) of a step that moves a whole end of each body it changes, or None for
+    one that the likely moves write in fewer steps."""
+    from . import moved_end
+    if set(before) != set(after):
+        return None
+    try:
+        bodies, found = {str(body.name): body for body in items(component.bRepBodies)}, []
+        for name, was in before.items():
+            now = after[name]
+            if len(was.faces) == len(now.faces) and all(map(moved_end.unchanged, was.faces, now.faces)):
+                continue
+            if moved_end.plain_pin(moved_end.read(was, now)):
+                return None
+            found += [(row, name) for row in moved_end.rows(name, was, now, step, moved_end.within(bodies[name]))]
+        return found or None
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        return None  # the shapes don't tell
 
 
 def fill_steps(entry, rows, several):
