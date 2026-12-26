@@ -406,8 +406,9 @@ def run_case(app, name):
 
 
 def write(result):
+    text = json.dumps(result, indent=2, default=repr)  # first, so that a refused value leaves the file whole
     with open(os.path.join(OUTPUT, "design-facts.json"), "w", encoding="utf-8") as out:
-        json.dump(result, out, indent=2, allow_nan=False)
+        out.write(text)
     with open(os.path.join(OUTPUT, "design-facts.txt"), "w", encoding="utf-8") as out:
         out.write("Synthetic Fusion design facts. See JSON for each member and error.\n")
         out.write("Source: runtime observations only; API names and units were assumed before this run.\n")
