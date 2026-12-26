@@ -105,7 +105,8 @@ def why_kept(starts, tobj, share, health=FAILED):
         return "a linked design's timeline isn't rolled, so the bodies around it can't be compared"
     if starts.component is None:
         return "the design has more than one component"
-    if share is not None:
+    # A step can stand in this part and change only another one's bodies. That part gets it on its own.
+    if share is not None and starts.key in share.changed:
         return "it changes bodies of several components, or of another one"
     try:
         # Forward, as Fusion then computes nothing again that the step doesn't touch.

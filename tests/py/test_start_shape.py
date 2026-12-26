@@ -1768,6 +1768,28 @@ def test_a_rounding_of_the_other_part_only_is_left_to_that_part():
     assert any('Step1' in note and 'exported with' in note for note in arm['warnings'])
 
 
+@pytest.mark.parametrize('health, said', [(2, 'it failed in Fusion'), (4, 'Fusion never computed it')])
+def test_an_uncomputed_step_costs_only_the_part_that_it_changes(health, said):
+    design = two_parts(lambda body: failing()(body)[1], arm_after=None)
+    for name in ('Plate', 'Arm'):
+        design.body(name, 'Body1').boundingBox = NS(minPoint=pt(0, -1, -1), maxPoint=pt(10, 1, 1))
+        design.body(name, 'Body1').vertices = Counted(8)
+        design.shapes[name, 'Body1'] = lambda marker: (Counted(12), Counted(6))
+    for *_, changes in design.steps:
+        changes.update({key: At(volume, 5) for key, volume in changes.items()})
+    marked(design, 'Step1', health)
+    arm = exported(design, 'Arm')
+    assert kinds(arm) == ['sketch', 'extrude']
+    assert arm['warnings'] == [f'Info: Step1: {said} and changes no body of this part there, so it is left out'
+                               if health == 2 else
+                               f'Info: Step1: {said} and it changes no body of this part there, so it is left out']
+    plate = exported(design)
+    assert kinds(plate) == ['base_step']
+    assert volumes(plate['timeline'][0]) == [('Body1', str(At(3.9, 5)))]
+    assert any(f"{said}, but it can't be left out: it changes bodies of several components" in note
+               for note in plate['warnings'])
+
+
 def through(body):
     sketch = fakes.box_sketch('sk3')
     sketch.name = 'Sketch3'
