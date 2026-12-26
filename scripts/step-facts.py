@@ -2,7 +2,8 @@
 
 How to run it
 1. Copy this file into a folder named `step-facts`, and make an empty folder for the results.
-2. Set OUTPUT below to that second folder. Shorten RUN to run only some cases.
+2. To repeat the changed cases only, set RUN = RUN_AGAIN after both lists below.
+   Set OUTPUT below to that second folder. Shorten RUN to run only some cases.
 3. Run the script from Fusion's Scripts and Add-Ins dialog. Progress goes to the Text Commands window.
 
 Every case draws made-up shapes with round sizes in a new design of its own, reads them, and closes that design
@@ -39,17 +40,15 @@ path-patterns
 | path-turned | How do copies turn with the path, and what does `transform` say then? | Open path, 3 copies, spacing 4, orientation along the path | centers of the bodies, `transform` of each instance | each body turns with the tangent about the path's point | the centers are elsewhere |
 | path-suppressed | Does the quantity count a suppressed copy, and do the others stay? | Open path, 5 copies, spacing 2, the third one suppressed | quantity, suppressedElementsIds, faces, centers | quantity 5, one id, one place empty | the others move, or the quantity drops |
 | mirror-faces | What does a mirror of a hole's wall leave? | A plate of 10 x 6 x 1 with a hole at (2, 3), mirrored across x = 5 | volume, round faces | the volume of one more hole, and its wall at (8, 3) | anything else |
-| mirror-body-feature | Is the body or the feature mirrored first when the plane cuts the body? | A block from x = -4 to 6 with a hole at x = 3, body and hole mirrored across x = 0 | volumes of both bodies | the copy has 1 hole (body first) or 2 (feature first) | another volume, or more bodies |
-| mirror-body-combined | Are copies joined to their own originals with isCombine? | A block that touches x = 0, with a hole, body and hole mirrored | volume, number of bodies | one body of twice the volume | anything else |
+| mirror-body-feature | What do a mirror of a body that the plane cuts and then one of its hole leave? | A block from x = -4 to 6 with a hole at x = 3, two separate mirrors: body, then hole across x = 0 (mixed seeds are refused) | volumes of both bodies | the copy has 1 hole (body first) or 2 (feature first) | another volume, or more bodies |
+| mirror-body-combined | Are copies joined to their own originals with isCombine? | A block that touches x = 0, with a hole, two separate mirrors: body, then hole (mixed seeds are refused) | volume, number of bodies | one body of twice the volume | anything else |
 
 copy-thicken
 | case | question | part | read | right | wrong |
 |---|---|---|---|---|---|
 | grid-suppressed | In which order are the elements of a grid listed? | A block, 3 x 4 copies, element 5 suppressed | ids, `transform`, centers | 12 elements, and exactly one place is empty; the order isn't used | more places are empty |
-| thicken-two-sides | Which side does thicknessTwo go to? | The top of a 4 x 4 x 1 block, 0.3 and 0.2 | box and volume of the new body | 0.8 to 1.3, or 0.7 to 1.2 in height | another height |
-| thicken-symmetric | Is a symmetric thickness the whole or the half? | The same face, 0.3, symmetric | box of the new body | 0.3 or 0.6 high, even on both sides | another height |
-| thicken-chain | Which faces does Chain Selection take along? | The top of a 4 x 4 x 2 block with one edge rounded by 0.5 | volume of the new body | the top, the round, and the side beside it | only the top, or more faces |
-| move-copy | Where does a Move with Create Copy put its copy, and does the source stay? | A 1 x 2 x 3 block, a quarter turn and a shift by (5, 1, 0) | `transform`, `isCopy`, centers | the source stays, and the copy is where the matrix puts it | the source moves, or the copy is elsewhere |
+| thicken-symmetric | Is a symmetric thickness the whole or the half? | A flat 4 x 4 surface at z = 1, 0.3, symmetric | box of the new body | 0.3 or 0.6 high, even on both sides | another height |
+| thicken-chain | Which faces does Chain Selection take along? | An extruded open line of 3 tangent to a quarter arc of radius 1, height 4 | volume of the new body | line and arc thickened together | only the line, or more faces |
 | cut-paste | What does a cut and pasted body leave behind? | A block in one component, cut and pasted into another | bodies of both components, `sourceBody` | gone from the first, in the same place in the second | it stays in the first |
 
 surface-steps
@@ -165,6 +164,8 @@ thin-walls
 | thin-open-one, thin-open-two, thin-open-center | On which side of an open line is Fusion's wall, and which faces does the step list for it? | Lines of 4 and 3 with a corner that turns left, thickness 0.2, height 1 | every member of the feature, its lists of faces, place of each side face, volume | the side faces are those of SolidCraft's wall inside or outside (in the middle for center), with square ends and a sharp corner | another place or a rounded corner; the step is refused |
 | thin-closed-one, thin-closed-two, thin-closed-center | The same around a closed outline. | A rectangle of 4 x 3, thickness 0.2, height 1 | the same | the side faces are those of a wall inside or outside the rectangle (in the middle for center) | the same |
 
+The API has no thicknessTwo on thicken inputs and no isCopy on move inputs; those cases were removed.
+
 Not covered, because no call for them is even guessed here: drafts from a parting line, the depth of the thread in a
 tapped hole, a Straight relief beside a flange, the K-factor of a drawn arc, and groups in linked designs. The
 read-only scripts in those branches still need a part drawn by hand.
@@ -193,8 +194,8 @@ RUN = (
     "path-turned", "path-suppressed",
     "mirror-faces", "mirror-body-feature", "mirror-body-combined",
     "grid-suppressed",
-    "thicken-two-sides", "thicken-symmetric", "thicken-chain",
-    "move-copy", "cut-paste",
+    "thicken-symmetric", "thicken-chain",
+    "cut-paste",
     "extend-tangent", "extend-tangent-round", "extend-corner",
     "fill-join", "fill-cut", "trim-surface-body",
     "split-face-curves", "split-face-short",
@@ -215,6 +216,13 @@ RUN = (
     "through-all-ahead", "through-all-back", "through-all-both", "through-all-pocket", "through-all-same-way",
 )
 
+# Only the remaining cases affected by the first run.
+RUN_AGAIN = tuple(name for name in RUN if name in {
+    "rib-symmetric", "rib-one-side", "web", "mirror-faces", "mirror-body-feature", "mirror-body-combined",
+    "path-suppressed", "grid-suppressed", "thicken-symmetric", "thicken-chain", "rigid-group-owner",
+    "thread-right", "thread-left", "thread-several",
+} or name.startswith(("flange-", "contour-")))
+
 # ASSUMED: names of Fusion's API that nothing in this repository used before. The class in front is assumed too.
 ASSUMED = (
     "Path.create", "ChainedCurveOptions.noChainedCurves", "Features.createPath", "Path.item",
@@ -225,8 +233,8 @@ ASSUMED = (
     "PathPatternFeature.startPoint", "PathPatternFeature.isOrientationAlongPath", "PathPatternFeature.isFlipDirection",
     "PathEntity.isOpposedToEntity", "PatternElement.id",
     "MirrorFeatureInput.isCombine",
-    "ThickenFeatures.createInput", "ThickenFeatures.add", "ThickenFeatureInput.thicknessTwo",
-    "MoveFeatures.createInput2", "MoveFeatures.add", "MoveFeatureInput.defineAsFreeMove", "MoveFeatureInput.isCopy",
+    "DesignSheetMetalRules.addByCopy", "ThickenFeatures.createInput", "ThickenFeatures.add",
+    "MoveFeatures.createInput2", "MoveFeatures.add", "MoveFeatureInput.defineAsFreeMove",
     "CutPasteBodies.add", "CutPasteBody.sourceBody",
     "ExtendFeatures.createInput", "ExtendFeatures.add", "ExtendFeatureInput.extendAlignment",
     "SurfaceExtendTypes.NaturalSurfaceExtendType", "SurfaceExtendTypes.TangentSurfaceExtendType",
@@ -909,6 +917,16 @@ def circle_case(part, start=0.1):
                any(where in known for where, _text in found), {"yes": True})
 
 
+def editing(part, feature, action):
+    """Restore the finished timeline even when editing or reading raises."""
+    try:
+        if feature.timelineObject.rollTo(True) is False:
+            raise NotMade("the timeline could not roll before the feature")
+        return action()
+    finally:
+        part.design.timeline.moveToEnd()
+
+
 def suppress(part, feature, number):
     """Suppress one element of a pattern, by its number in Fusion's list."""
     def by_element():
@@ -916,8 +934,12 @@ def suppress(part, feature, number):
         return bool(each(feature.patternElements)[number].isSuppressed)
 
     def by_id():
-        put(feature, "suppressedElementsIds", [each(feature.patternElements)[number].id])
-        return len(each(feature.suppressedElementsIds)) == 1
+        identity = each(feature.patternElements)[number].id
+        def change():
+            put(feature, "suppressedElementsIds", [identity])
+            return len(each(feature.suppressedElementsIds)) == 1
+        return editing(part, feature, change)
+
     part.first_of("suppress an element", [("PatternElement.isSuppressed", by_element),
                                           ("suppressedElementsIds", by_id)])
 
@@ -947,7 +969,8 @@ def mirror(part, seeds, x, combine=False):
     if combine:
         put(made, "isCombine", True)
     feature = part.add(mirrors, made)
-    part.tell("step", {**stated(feature, "isCombine"), "inputs": [kind(entity) for entity in each(feature.inputEntities)]})
+    inputs = editing(part, feature, lambda: [kind(entity) for entity in each(feature.inputEntities)])
+    part.tell("step", {**stated(feature, "isCombine"), "inputs": inputs})
 
 
 HOLE = math.pi / 4  # the volume of a hole of radius 0.5 through a height of 1
@@ -969,7 +992,8 @@ def mirror_body_feature(part):
     body = part.block(-4, 0, 6, 4, 1).bodies.item(0)
     hole = part.rod(3, 2, 0.5, 1, how="cut", body=body)
     part.snap("before")
-    mirror(part, [body, hole], 0)
+    mirror(part, [body], 0)
+    mirror(part, [hole], 0)
     after = part.snap("after")
     part.check("bodies", len(after), {"the original and a copy": 2})
     part.check("volumes, smaller one first", sorted(row["volume"] for row in after), {
@@ -982,7 +1006,8 @@ def mirror_body_combined(part):
     body = part.block(0, 0, 4, 4, 1).bodies.item(0)
     hole = part.rod(2, 2, 0.5, 1, how="cut", body=body)
     part.snap("before")
-    mirror(part, [body, hole], 0, combine=True)
+    mirror(part, [body], 0, combine=True)
+    mirror(part, [hole], 0)
     after = part.snap("after")
     part.check("bodies", len(after), {"joined": 1}, {"not joined": 2})
     part.check("volume of all bodies", sum(row["volume"] for row in after), {"twice the original": 2 * (16 - HOLE)})
@@ -1015,13 +1040,11 @@ def grid_suppressed(part):
                     for two in (True, False) for seed, n in ((True, 5), (False, 6))})
 
 
-def thicken(part, face, first, second=None, symmetric=False, chain=False):
+def thicken(part, face, first, symmetric=False, chain=False):
     """Thicken a face into a new body, and return the row of that body."""
     before = [row["name"] for row in part.snap("before")]
     steps = part.features.thickenFeatures
     made = steps.createInput(group(face), value(first), symmetric, operation("new"), chain)
-    if second is not None:
-        put(made, "thicknessTwo", value(second), second)
     feature = part.add(steps, made)
     part.tell("step", {**stated(feature, "thickness", "thicknessTwo", "isSymmetric", "isChainSelection", "thickenType"),
                        "input_faces": told(lambda: [face_row(one) for one in each(feature.inputFaces)])})
@@ -1036,16 +1059,10 @@ def heights(row):
     return [row["box"][0][2], row["box"][1][2]]
 
 
-def thicken_two_sides(part):
-    row = thicken(part, part.facing(part.block(0, 0, 4, 4, 1).bodies.item(0), (0, 0, 1)), 0.3, 0.2)
-    part.check("height of the new body", heights(row), {
-        "the first thickness goes out, the second one in": [0.8, 1.3],
-        "the first thickness goes in, the second one out": [0.7, 1.2]},
-               {"the second thickness isn't used, out": [1, 1.3], "the second thickness isn't used, in": [0.7, 1]})
-
-
 def thicken_symmetric(part):
-    row = thicken(part, part.facing(part.block(0, 0, 4, 4, 1).bodies.item(0), (0, 0, 1)), 0.3, symmetric=True)
+    line = part.lines(part.sketch("xz"), [(0, 0, 1), (4, 0, 1)])[0]
+    body = part.sheet(line, 4)
+    row = thicken(part, part.facing(body, (0, 0, 1)), 0.3, symmetric=True)
     # createInput(0.3) made a step that states 0.6, and the body went 0.6 to each side.
     part.check("height of the new body", heights(row),
                {"0.3 is the whole": [0.85, 1.15], "0.3 is each side": [0.7, 1.3], "twice 0.3 is each side": [0.4, 1.6]})
@@ -1060,32 +1077,18 @@ def fillet(part, body, point, radius):
 
 
 def thicken_chain(part):
-    body = part.block(0, 0, 4, 4, 2).bodies.item(0)
-    fillet(part, body, (4, 2, 2), 0.5)
-    row = thicken(part, part.facing(body, (0, 0, 1)), 0.2, chain=True)
-    bend = 4 * math.pi / 4 * (0.7 ** 2 - 0.5 ** 2)
-    part.check("volume of the new body", row["volume"], {
-        "the top, the round, and the side": 0.2 * (3.5 * 4 + 1.5 * 4) + bend},
-               {"only the top": 0.2 * 3.5 * 4, "the top and the round": 0.2 * 3.5 * 4 + bend})
-
-
-def move_copy(part):
-    body = part.block(0, 0, 1, 2, 3).bodies.item(0)
-    matrix = adsk.core.Matrix3D.create()
-    matrix.setToRotation(QUARTER, adsk.core.Vector3D.create(0, 0, 1), adsk.core.Point3D.create(0, 0, 0))
-    matrix.translation = adsk.core.Vector3D.create(5, 1, 0)
-    moves = part.features.moveFeatures
-    part.snap("before")
-    made = moves.createInput2(group(body))
-    if made.defineAsFreeMove(matrix) is False:
-        raise NotMade("the matrix was refused")
-    put(made, "isCopy", True)
-    feature = part.add(moves, made)
-    part.tell("step", stated(feature, "transform", "isCopy", "definition", "inputEntities"))
-    centers = sorted(row["center"] for row in part.snap("after"))
-    # A quarter turn takes (0.5, 1) to (-1, 0.5), and the shift takes that to (4, 1.5).
-    part.check("centers of the bodies", centers, {"the source stays, the copy is at the matrix": [[0.5, 1, 1.5], [4, 1.5, 1.5]]},
-               {"the source is moved": [[4, 1.5, 1.5]]})
+    sketch = part.sketch()
+    line = part.lines(sketch, [(0, 0, 0), (3, 0, 0)])[0]
+    arc = part.arc(sketch, line.endSketchPoint, (3 + math.sqrt(0.5), 1 - math.sqrt(0.5), 0), (4, 1, 0))
+    profile = part.component.createOpenProfile(group(line, arc), False)
+    body = part.extrude(profile, 4, solid=False).bodies.item(0)
+    part.tell("surface", told(lambda: [face_row(face) for face in each(body.faces)]))
+    row = thicken(part, body.faces.item(0), 0.2, chain=True)
+    part.tell("chain_result", row)
+    part.check("volume with tangent arc", row["volume"],
+               {"outward": 2.4 + 0.44 * math.pi, "inward": 2.4 + 0.36 * math.pi},
+               {"only the line": 2.4})
+    part.check("more than one source face", told(lambda: body.faces.count > 1), {"yes": True})
 
 
 def new_component(owner, x):
@@ -1399,7 +1402,7 @@ def sweep_rail(part, scaling, area=None, **settings):
 def rib(part, symmetric):
     body = part.prism([(0, 0), (6, 0), (6, 1), (1, 1), (1, 5), (0, 5)], 4).bodies.item(0)
     line = part.lines(part.sketch("xy", 2), [(1, 4, 2), (5, 1, 2)])[0]
-    feature = make_wall(part, "ribFeatures", line, symmetric)
+    feature = make_wall(part, "ribFeatures", line, symmetric, body)
     boxes = [box_of(face) for face in feature.faces]
     part.check("volume gained", mass_of(body).volume - 40, {"0.5 is the whole thickness": 3}, {"0.5 is each side": 6})
     wall = [min(box[0][2] for box in boxes), max(box[1][2] for box in boxes)]
@@ -1414,14 +1417,14 @@ def web(part):
     part.block(1, 1, 5, 3, 2, z=1, how="cut", body=body)
     line = part.lines(part.sketch("xy", 2.5), [(1, 2, 2.5), (5, 2, 2.5)])[0]
     before = mass_of(body).volume
-    feature = make_wall(part, "webFeatures", line, True)
+    feature = make_wall(part, "webFeatures", line, True, body)
     boxes = [box_of(face) for face in feature.faces]
     part.check("volume gained", mass_of(body).volume - before, {"down to the floor": 3}, {"0.5 is each side": 6, "up to the top": 1})
     part.check("the wall from side to side", [min(box[0][1] for box in boxes), max(box[1][1] for box in boxes)],
                {"even on both sides": [1.75, 2.25]}, {"0.5 is each side": [1.5, 2.5]})
 
 
-def make_wall(part, name, line, symmetric):
+def make_wall(part, name, line, symmetric, body):
     """A rib or a web of thickness 0.5 along one line."""
     part.snap("before")
     steps = getattr(part.features, name)
@@ -1433,14 +1436,7 @@ def make_wall(part, name, line, symmetric):
         put(made, "isSymmetric", symmetric)
         return part.add(steps, made)
 
-    def bare():
-        made = steps.createInput(group(line))
-        put(made, "thickness", value(0.5), 0.5)
-        return finished(made)
-    feature = part.first_of(name, [
-        ("createInput(curves, thickness)", lambda: finished(steps.createInput(group(line), value(0.5)))),
-        ("createInput(curves, thickness, isSymmetric)", lambda: finished(steps.createInput(group(line), value(0.5), symmetric))),
-        ("createInput(curves), then thickness", bare)])
+    feature = finished(steps.createInput([line], value(0.5), body))  # a list; a collection is refused
     part.tell("step", stated(feature, "thickness", "isSymmetric", "isFlipped", "depth", "extentType"))
     part.tell("wall_faces", [face_row(face) for face in feature.faces])
     part.snap("after")
@@ -1473,6 +1469,16 @@ def emboss_cylinder(part):
 
 # ---- the cases of threads
 
+def try_hand(owner, stage, attempts):
+    row = {"stage": stage, "members": members(owner)}
+    attempts.append(row)
+    try:
+        put(owner, "isRightHanded", False)
+    except Exception as exc:
+        row["error"] = str(exc)
+    row["read"] = stated(owner, "isRightHanded")
+
+
 def thread(part, faces, right=True, modeled=False, length=None, offset=None):
     """An external M10x1.5 6g thread. Returns the step."""
     steps = part.features.threadFeatures
@@ -1481,15 +1487,29 @@ def thread(part, faces, right=True, modeled=False, length=None, offset=None):
         ("ThreadInfo.create(tapered, internal, type, size, class, right-hand)",
          lambda: adsk.fusion.ThreadInfo.create(False, False, *size, right)),
         ("ThreadFeatures.createThreadInfo(internal, type, size, class)", lambda: steps.createThreadInfo(False, *size))])
+    attempts = []
+    part.tell("hand_attempts", attempts)
+    if not right:
+        try_hand(info, "before feature", attempts)
     made = steps.createInput(group(*faces), info)
-    if not right and told(lambda: info.isRightHanded) is not False:
-        put(made, "isRightHanded", False)
+    if not right:
+        try_hand(made, "feature input", attempts)
     put(made, "isModeled", modeled)
     put(made, "isFullLength", length is None)
     if length is not None:
         put(made, "threadLength", value(length))
         put(made, "threadOffset", value(offset or 0))
     feature = part.add(steps, made)
+    if not right:
+        try:
+            try_hand(feature.threadInfo, "after feature", attempts)
+        except Exception as exc:
+            attempts.append({"stage": "after feature", "error": str(exc)})
+        part.tell("hand_attempts", attempts)
+        hand = told(lambda: feature.threadInfo.isRightHanded)
+        part.tell("hand", "left" if hand is False else "not shown")
+        if hand is not False:
+            raise NotMade("left thread not shown; see hand_attempts")
     part.tell("step", stated(feature, "isModeled", "isFullLength", "threadLength", "threadOffset", "threadLocation",
                              "isRightHanded"))
     part.tell("info", told(lambda: stated(feature.threadInfo, "threadType", "threadSize", "threadDesignation", "threadClass",
@@ -1568,9 +1588,23 @@ def rigid_group_children(part):
 
 def rigid_group_owner(part):
     above, inner = subassembly(part)
-    rigid = above.component.rigidGroups.add(group(above, inner[0]), False)
+    attempts = []
+    part.tell("owner_attempts", attempts)
+    rigid = None
+    for label, owner, seeds in (
+            ("local paths in nested owner", above.component, lambda: [above, inner[0]]),
+            ("paths in root owner", part.component,
+             lambda: [above, inner[0].createForAssemblyContext(above)])):
+        try:
+            rigid = owner.rigidGroups.add(group(*seeds()), False)
+            attempts.append({"context": label, "made": rigid is not None})
+            if rigid is not None:
+                break
+        except Exception as exc:
+            attempts.append({"context": label, "error": str(exc)})
+    part.tell("owner_attempts", attempts)
     if rigid is None:
-        raise NotMade("Fusion makes no group of a component and a part inside it")
+        raise NotMade("neither owner context made a rigid group; see owner_attempts")
     rows = member_rows(rigid, above.component)
     part.tell("members", rows)
     part.check("the members", [None if row is None else row["is_the_owner"] for row in rows],
@@ -1638,14 +1672,73 @@ def outline_ellipse(part):
 POSITIONS = {"legacy": 0, "outside": 1, "inside": 2, "start-edge": 3, "tangent": 4}
 
 
+def activate_rule(part):
+    """Inspect only exposed rule/library members, recording every failed read or assignment."""
+    places, candidates, visited = {}, [], set()
+
+    def look(owner, path, depth=0):
+        if owner is None or id(owner) in visited or depth > 4:
+            return
+        visited.add(id(owner))
+        for name in members(owner):
+            if not any(word in name.lower() for word in ("rule", "librar")):
+                continue
+            key = path + "." + name
+            try:
+                value = getattr(owner, name)
+                if callable(value):
+                    places[key] = "callable; not invoked"
+                    continue
+                places[key] = told(lambda: plain(value))
+                if "rule" in name.lower() and "thickness" in members(value):
+                    candidates.append((key, value))
+                else:
+                    try:
+                        items = each(value)
+                    except Exception:
+                        items = []
+                    for i, item in enumerate(items):
+                        places[key + "[" + str(i) + "]"] = stated(item, "name")
+                        if "thickness" in members(item):
+                            candidates.append((key, item))
+                        look(item, key + "[" + str(i) + "]", depth + 1)
+                    look(value, key, depth + 1)
+            except Exception as exc:
+                places[key] = str(exc)
+
+    look(part.design, "design")
+    look(part.component, "component")
+    look(adsk.core.Application.get(), "application")
+    part.tell("rule_places", places)
+    candidates = [one for one in candidates if "sheetmetal" in one[0].lower()]  # plastic has rules of its own
+    attempts = []
+    part.tell("rule_activation", attempts)
+
+    def as_it_is(rule):
+        return rule
+
+    def copied(rule):  # ASSUMED: a library's rule may have to be copied into the design first
+        return part.design.designSheetMetalRules.addByCopy(rule, "step-facts")
+    for path, rule, ready in [(*one, ready) for ready in (as_it_is, copied) for one in candidates[:6]]:
+        try:
+            put(part.component, "activeSheetMetalRule", ready(rule))
+            active = part.component.activeSheetMetalRule
+            attempts.append({"place": path, "active": stated(active, "name")})
+            part.tell("rule_activation", attempts)
+            if active is not None and "thickness" in members(active):
+                return active
+        except Exception as exc:
+            attempts.append({"place": path, "error": str(exc)})
+    part.tell("rule_activation", attempts)
+    raise NotMade("no sheet metal rule could be activated; see rule_places and rule_activation")
+
+
 def set_rule(part, thickness, radius):
     """Give the sheet metal rule of the new design its sizes. A rule of the library stays as it is."""
-    rule = part.component.activeSheetMetalRule
-    if rule is None:
-        raise NotMade("the new design has no active sheet metal rule")
-    own = [one.name for one in each(part.design.designSheetMetalRules)]
-    if rule.name not in own:
-        raise NotMade("the active sheet metal rule isn't listed as one of the new design, so it isn't changed")
+    rule = activate_rule(part)
+    # By name: Fusion may give a new object with every read. Activating a library rule may have made a copy.
+    if rule.name not in [one.name for one in each(part.design.designSheetMetalRules)]:
+        raise NotMade("the active rule is not design-owned; library rules are left unchanged")
     for name, size in (("thickness", thickness), ("bendRadius", radius)):
         def by_value():
             getattr(rule, name).value = size
@@ -2059,10 +2152,8 @@ CASES = {
     "mirror-body-feature": mirror_body_feature,
     "mirror-body-combined": mirror_body_combined,
     "grid-suppressed": grid_suppressed,
-    "thicken-two-sides": thicken_two_sides,
     "thicken-symmetric": thicken_symmetric,
     "thicken-chain": thicken_chain,
-    "move-copy": move_copy,
     "cut-paste": cut_paste,
     "extend-tangent": lambda part: extend_tangent(part, False),
     "extend-tangent-round": lambda part: extend_tangent(part, True),

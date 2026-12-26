@@ -26,6 +26,10 @@ All notable changes to this project are listed here.
 - Try the edges of a fillet on another part from its new round faces and stated radius, keeping the original refusal until the rebuilt part matches.
 - Try up to four Offset Faces selections when tangent neighbors split or merge. Each trial must rebuild every body to match the finished shape.
 - Try a mirror whose selections or plane Fusion no longer gives: the bodies before and after the step show them. It is only kept when the part it builds matches Fusion's finished shape.
+- Retry disposable step probes with target bodies, surface inputs, rule discovery, timeline editing, owner contexts, and verified thread hands.
+
+- Add a disposable-design Fusion script that records joint and design data questions, member errors, and unproven exporter assumptions.
+
 - Try a full round fillet on the flat floor of a slot as two rounds of half the slot's width. It is only kept when the finished step has that round and the part it builds matches Fusion's finished shape.
 - Try a sweep whose flat path doesn't touch its profile, with the path moved to where the finished end faces show it. A mirror of faces also follows several offsets in a row, and an offset that is exported as several steps. Both are only kept when the part they build matches Fusion's finished shape.
 - Try a fillet whose rounds overlap on a low wall and use it up, or meet in a corner, in more than one way: all edges at once, in the order in which they were picked, and one pick at a time. A way is only kept when the part it builds matches Fusion's finished shape. Until now such a fillet was refused.
