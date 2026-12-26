@@ -87,7 +87,14 @@ pub fn has_any(document: &Value) -> bool {
                 || picks_edges_alone(row)
         })
     };
-    !of(document).is_empty() || written_twice(&document["timeline"])
+    !of(document).is_empty()
+        || written_twice(&document["timeline"])
+        || starts_from_a_shape(&document["timeline"])
+}
+
+/// Whether a timeline has a stored shape that can state a finer accuracy.
+fn starts_from_a_shape(timeline: &Value) -> bool {
+    rows(timeline).any(solidcraft_emit::can_be_finer)
 }
 
 /// Whether a row is a fillet or chamfer of just the edges that it picks, without their tangent chains.
@@ -428,6 +435,11 @@ pub struct Versions {
     chains: BTreeMap<String, Vec<(String, String)>>,
     /// The document key and step of each of those, even if it's taken back.
     chains_tried: BTreeSet<(String, String)>,
+    /// The step that SolidCraft refused, and why, in each part whose stored shapes state a finer
+    /// accuracy since, by document key.
+    finer: BTreeMap<String, (String, String)>,
+    /// The document keys of those, even if it's taken back.
+    finer_tried: BTreeSet<String>,
     /// What SolidCraft refused in each part, by document key, in the order it was found.
     reports: BTreeMap<String, Vec<Report>>,
 }
@@ -450,6 +462,7 @@ impl Versions {
             || !self.ways.is_empty()
             || !self.points.is_empty()
             || !self.chains.is_empty()
+            || !self.finer.is_empty()
     }
 
     /// Take over what `other` found out about parts that nothing is known of here.
@@ -463,6 +476,8 @@ impl Versions {
         self.points_tried.extend(other.points_tried);
         self.chains.extend(other.chains);
         self.chains_tried.extend(other.chains_tried);
+        self.finer.extend(other.finer);
+        self.finer_tried.extend(other.finer_tried);
         self.reports.extend(other.reports);
     }
 
@@ -478,6 +493,7 @@ impl Versions {
             .chain(ways.map(|way| &mut way.why))
             .chain(points.map(|point| &mut point.why))
             .chain(chains.map(|(_, why)| why))
+            .chain(self.finer.values_mut().map(|(_, why)| why))
             .chain(reports.map(|report| &mut report.why))
         {
             *why = change(why);
@@ -489,10 +505,12 @@ impl Versions {
     pub fn drop_ways(&mut self) -> BTreeSet<String> {
         let points = std::mem::take(&mut self.points).into_keys();
         let chains = std::mem::take(&mut self.chains).into_keys();
+        let finer = std::mem::take(&mut self.finer).into_keys();
         std::mem::take(&mut self.ways)
             .into_keys()
             .chain(points)
             .chain(chains)
+            .chain(finer)
             .collect()
     }
 
@@ -553,6 +571,41 @@ impl Versions {
             .entry(key.to_string())
             .or_default()
             .push((step.to_string(), failure.said(Some(step))));
+        true
+    }
+
+    /// State a finer accuracy for the stored shapes that a part starts from, when SolidCraft refused a
+    /// step. Gives whether the part has to be built again, which is twice at most: it's taken back when
+    /// SolidCraft doesn't get past that step with it, or builds another shape.
+    fn next_finer(&mut self, document: &Value, key: &str, failure: &Failure) -> bool {
+        let timeline = timeline_of(document, self.using.get(key).copied());
+        let used = self.ways.get(key).map_or(&[][..], Vec::as_slice);
+        let place = |step: &str| {
+            let step = own_step(timeline, used, step);
+            rows(timeline).position(|row| row["name"].as_str() == Some(step.as_str()))
+        };
+        if let Some((known, _)) = self.finer.get(key).cloned() {
+            let further = match (&failure.step, place(&known)) {
+                (Some(step), Some(known)) => place(step).is_some_and(|at| at > known),
+                _ => false,
+            };
+            if further {
+                return false;
+            }
+            self.finer.remove(key);
+            // What was refused with it is no word about the part without it.
+            return failure.step.as_deref() != Some(known.as_str());
+        }
+        let Some(step) = failure.step.as_deref() else {
+            return false;
+        };
+        if !starts_from_a_shape(timeline) || !self.finer_tried.insert(key.to_string()) {
+            return false;
+        }
+        self.finer.insert(
+            key.to_string(),
+            (step.to_string(), failure.said(Some(step))),
+        );
         true
     }
 
@@ -701,7 +754,10 @@ impl Versions {
         let why = if step.is_some() { problem } else { why }.to_string();
         let failure = Failure { step, why };
         // The step itself isn't refused yet, so nothing is noted against it.
-        if self.next_point(document, key, &failure) || self.next_chain(document, key, &failure) {
+        if self.next_point(document, key, &failure)
+            || self.next_chain(document, key, &failure)
+            || self.next_finer(document, key, &failure)
+        {
             return Turn::Point;
         }
         // A command that no row is known for says nothing about the shape, so no way fits it.
@@ -845,6 +901,25 @@ impl Versions {
                     "Info: {part}: {step}: {why}, so the step takes the whole tangent chain of its edges"
                 )));
             }
+            if let Some(fields) = document.as_object_mut() {
+                fields.insert("warnings".into(), Value::Array(warnings));
+            }
+        }
+        for (key, (step, why)) in &self.finer {
+            let Some(document) = document_mut(&mut model, key) else {
+                continue;
+            };
+            let part = part_name(document).to_string();
+            let mut warnings = list(document, "warnings").to_vec();
+            let rows = document.get_mut("timeline").and_then(Value::as_array_mut);
+            for row in rows.into_iter().flatten() {
+                if solidcraft_emit::can_be_finer(row) {
+                    row[solidcraft_emit::FINER] = json!(true);
+                }
+            }
+            warnings.push(json!(format!(
+                "Info: {part}: {step}: {why}, so the shape that the part starts from is given with a finer accuracy"
+            )));
             if let Some(fields) = document.as_object_mut() {
                 fields.insert("warnings".into(), Value::Array(warnings));
             }
@@ -1165,6 +1240,61 @@ mod tests {
                 json!([60, 38.5, 15])
             );
         }
+    }
+
+    #[test]
+    fn a_shape_states_a_finer_accuracy_until_that_does_not_help() {
+        let mut part = two_ways();
+        let text = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),SI_UNIT(.MILLI.,.METRE.))";
+        part["timeline"][0] = json!({"kind": "base_step", "name": "Base",
+            "step_bodies": [{"name": "Body1", "step_text": text}]});
+        let finer = |versions: &Versions| {
+            versions.applied(&part)["timeline"][0][solidcraft_emit::FINER] == json!(true)
+        };
+        let refused = Some("Round1 (Block)");
+        let mut versions = Versions::default();
+        let turn = versions.next(&part, "part", refused, "too large", "x");
+        assert_eq!(turn, Turn::Point);
+        assert!(finer(&versions) && versions.any_in_use());
+        let used = versions.applied(&part);
+        assert_eq!(
+            used["warnings"],
+            json!(["Info: Block: Round1: SolidCraft refused it: too large, so the shape that the part \
+                    starts from is given with a finer accuracy"])
+        );
+
+        // Another step is refused now, so it helped, and stays.
+        let mut further = Versions::default();
+        further.add(versions.clone());
+        let turn = further.next(&part, "part", Some("Chamfer1 (Block)"), "too large", "x");
+        assert_eq!(turn, Turn::Version);
+        assert!(finer(&further));
+
+        // The same step is refused again: its other ways are next, without it.
+        let turn = versions.next(&part, "part", refused, "too large", "x");
+        assert_eq!(turn, Turn::Version);
+        assert!(!finer(&versions));
+
+        // An earlier step, or another shape, takes it back too, and the part is built again without it.
+        for (stopped, problem) in [(Some("Round1 (Block)"), "too large"), (None, "")] {
+            let mut versions = Versions::default();
+            let turn = versions.next(&part, "part", Some("Chamfer1 (Block)"), "too large", "x");
+            assert_eq!(turn, Turn::Point);
+            let turn = versions.next(&part, "part", stopped, problem, "another volume");
+            assert_eq!(turn, Turn::Point);
+            assert!(!finer(&versions));
+            let turn = versions.next(&part, "part", Some("Chamfer1 (Block)"), "too large", "x");
+            assert_eq!(turn, Turn::Version);
+        }
+
+        // A different shape says nothing about it, and a part without a stored shape has none.
+        let mut versions = Versions::default();
+        versions.next(&part, "part", None, "", "another volume");
+        assert!(!finer(&versions));
+        let part = two_ways();
+        let mut versions = Versions::default();
+        let turn = versions.next(&part, "part", refused, "too large", "x");
+        assert_eq!(turn, Turn::Version);
     }
 
     #[test]
