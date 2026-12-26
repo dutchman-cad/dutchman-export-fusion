@@ -96,6 +96,29 @@ def test_objects_that_lead_back_to_their_owner_end_there():
     assert (len(again.loops[0].coEdges), again.loops[0].isOuter, again.loops[0].face.area) == (12, True, 1.0)
 
 
+def test_the_timeline_is_read_once_at_a_place_however_many_objects_lead_to_it():
+    design = box()
+
+    class Again:
+        """Another object for the same timeline, as Fusion gives each time."""
+        objectType, count, asked = "adsk::fusion::Timeline", 1, 0
+
+        def __eq__(self, other):
+            return isinstance(other, Again)
+
+        def item(self, at):
+            Again.asked += 1
+            return at
+    for number in range(20):
+        body = fakes.obj("BRepBody", name=f"Body{number}", isSolid=True, revisionId="r1", faces=[], edges=[], vertices=[],
+                         timeline=Again())
+        design.allComponents[0].bRepBodies.append(body)
+    record = full_record.record_design(design, "2.0.0")
+    assert 0 < Again.asked <= len(record["states"])
+    bodies = Player(json.loads(json.dumps(record))).design.allComponents[0].bRepBodies
+    assert [body.timeline.count for body in list(bodies)[1:]] == [1] * 20
+
+
 def test_a_stopped_reading_puts_the_marker_back():
     design = box()
 

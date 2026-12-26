@@ -57,7 +57,11 @@ _ELSEWHERE = ("Component", "Occurrence", "Design", "Sketch", "Parameter", "Featu
 _CHANGING = {"Component": ("objectType", "entityToken", "name", "bRepBodies", "parentDesign", "occurrences"),
              "Design": ("objectType", "rootComponent", "designType", "allComponents")}
 # Worked out by Fusion over the whole assembly, and slow in a big one.
-_SLOW = {"Component": {"physicalProperties"}, "Occurrence": {"physicalProperties"}, "Design": {"physicalProperties"}}
+_EXACT = {"orientedMinimumBoundingBox", "preciseBoundingBox"}
+_SLOW = {"Component": {"physicalProperties", *_EXACT}, "Occurrence": {"physicalProperties", *_EXACT},
+         "Design": {"physicalProperties"}, "BRepBody": _EXACT}
+# Lists without a token that very many objects lead to. Each is read once at a place.
+_ONCE = {"Timeline", "TimelineGroups", "TimelineGroup"}
 # Left out: a part of a body leads back to the whole shell that it is in, and Fusion measures that one anew each
 # time. In a part with 182 faces this took 13 minutes. A profile's face is a copy that no other object leads to.
 _LEFT_OUT = {"BRepFace": {"shell", "lump"}, "BRepEdge": {"shell", "lump"}, "BRepVertex": {"shell", "lump"},
@@ -116,6 +120,7 @@ class Recorder:
         self._bodies = {}  # body key: (revision, {key: hash}) of its last full reading
         self._parts, self._settled = {}, {}  # what is read of each body at this place, and whether it's unchanged
         self._objects = None
+        self._known = []  # (list, its value) of the lists in _ONCE that were read at this place
         self._queue = None
         self._above = frozenset()
         self._at, self._home = "", None  # the key of the object that is read now, and of the body it is on
@@ -195,6 +200,18 @@ class Recorder:
             return ["ref", key]
         if kind in self._above and kind != "SimpleNamespace":  # that one is a stand-in without a kind
             return ["back", kind]
+        if kind in _ONCE:
+            # Fusion gives another object for the same list each time, but the two are equal.
+            for known, said in self._known:
+                if known is found or (type(found).__name__ != "SimpleNamespace" and known == found):
+                    return said
+            said = self._inside(found, path, depth)
+            self._known.append((found, said))
+            return said
+        return self._inside(found, path, depth)
+
+    def _inside(self, found, path, depth):
+        """The value of an object without a key: what it holds is written where it's met."""
         if hasattr(found, "count") and hasattr(found, "item"):
             try:
                 inside = [self.value(found.item(at), f"{path}[{at}]", depth + 1) for at in range(found.count)]
@@ -260,7 +277,7 @@ class Recorder:
     # --- one place of the marker -------------------------------------------------------------------
     def walk(self, starts):
         """Read `starts` and everything they lead to, at the place where the marker is now."""
-        self._objects, self._queue = {}, []
+        self._objects, self._queue, self._known = {}, [], []
         self._parts, self._settled = {}, {}
         for obj in starts:
             key = self.key_of(obj)
