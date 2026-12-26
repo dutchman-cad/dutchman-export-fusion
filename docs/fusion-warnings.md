@@ -413,3 +413,13 @@ These come up when a `model.json` was changed by hand, is cut off, or was writte
 | What it says | What it means | What you can do |
 | --- | --- | --- |
 | `thin extrude: missing wall values need two flat parallel side faces per line`<br>`thin extrude: its side faces disagree about wall thickness`<br>`thin extrude: its end faces don't show the missing distance` | The finished open wall doesn't show a single centered thickness or a flat depth. | Draw both sides as a closed profile, or state the wall thickness and distance. |
+
+| What it says | What it means | What to do |
+| --- | --- | --- |
+| `lost mirror: the earlier shapes can't be read in a linked design` | Mirror recovery lacks proof. | Open the linked design. |
+| `lost mirror: the bodies before the step can't be read` | Mirror recovery lacks proof. | Repair the mirror in the source document. |
+| `lost mirror: the readable inputs aren't whole bodies` | Mirror recovery lacks proof. | Restore the mirror plane. |
+| `lost mirror: the bodies after the step can't be read` | Mirror recovery lacks proof. | Repair the mirror in the source document. |
+| `lost mirror: … new face(s) have no proven partner` | Mirror recovery lacks proof. | Restore the selections and plane. |
+| `lost mirror: the face measurements don't prove a unique boundary and input history` | Mirror recovery lacks proof. | A second reading needs a successful finished-part comparison. |
+| `its mirrored bodies` | Mirror recovery lacks proof. | Repair the mirror so its result can be read. |

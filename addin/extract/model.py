@@ -7,7 +7,7 @@ from . import (boundary_fill, chamfer_sides, combine_across, contour_flange, des
                extrude_ends, extrude_taper, face_moves, face_split, failed_step, features, flange_options,
                formulas, full_round, loft_ends, mirror_proof, object_end, path_patterns, placed_copies,
                places, primitive_operation, progress, region, surfaces, sweep_kinds, thickening, thin_walls,
-               threads, through_side, unpicked_blend, unpicked_offset, unread, versions, walls)
+               threads, through_side, unpicked_mirror, unpicked_blend, unpicked_offset, unread, versions, walls)
 from .bodies import extract_bodies, extract_surface_bodies
 from .common import (DIRECT, NOT_CARRIED_OVER, Context, component_key, is_direct, native, no_shape_notes,
                      refuse_collapsed, timeline_of, type_name)
@@ -433,7 +433,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         ctx.offset_part = starts.component
                 options = {}
                 if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
-                        and not suppressed):
+                        and not suppressed and not (ftype == "MirrorFeature" and unpicked_mirror.missing(entity))):
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
                                                    "mirror" if ftype == "MirrorFeature" else "pattern",
                                                    lambda why, name=name: ctx.tries(name, why), ctx)
@@ -442,6 +442,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 try:
                     entry = (unread.start_extrude(features.Reads(entity), tid, name, lost, ctx, share is not None)
                              if lost else
+                             unpicked_mirror.start(entity, tid, name, ctx, done)
+                             if ftype == "MirrorFeature" and not suppressed and unpicked_mirror.missing(entity) else
                              _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
                     if ctx.trying and entry.get("kind") == "offset_faces":
                         ctx.offset_makers[tid] = features.makers_of(
@@ -657,6 +659,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         and len(entry.get("profiles", ())) > 1):
                     entry = features.split_extrude_bodies(finished("which body each region made"), entry,
                                                           ctx.sketch_entries.get(entry["sketch"]), ctx)
+                if "_lost_mirror" in entry:
+                    unpicked_mirror.settle(finished("its mirrored bodies"), entry,
+                                           entry.pop("_lost_mirror"), ctx)
                 if "_mirrored" in entry:
                     before_names = entry.pop("_mirrored")
                     if not suppressed:
