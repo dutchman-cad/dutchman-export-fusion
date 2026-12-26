@@ -292,3 +292,38 @@ def test_a_packed_record_plays_back_like_the_whole_one_and_has_each_key_once():
     assert unpacked(small) == {**json.loads(json.dumps(record)), "format": 2}
     assert len({json.dumps(each) for each in small["keys"]}) == len(small["keys"])
     assert model_of(small)[0] == model_of(record)[0]
+
+
+def test_a_timeline_met_first_below_a_step_is_whole_and_ends_at_itself():
+    class Kept:
+        """An object of the timeline. Each leads back to the timeline and to the group it is in."""
+        objectType = "adsk::fusion::TimelineObject"
+
+        def __init__(self, name, timeline, group=None):
+            self.name, self.timeline, self.parentGroup = name, timeline, group
+
+    class Items(Kept):
+        def __init__(self, kind, name, timeline=None, group=None):
+            super().__init__(name, timeline or self, group)
+            self.objectType, self.inside = "adsk::fusion::" + kind, []
+
+        @property
+        def count(self):
+            return len(self.inside)
+
+        def item(self, at):
+            return self.inside[at]
+    line = Items("Timeline", "all")
+    outer = Items("TimelineGroup", "outer", line)
+    inner = Items("TimelineGroup", "inner", line, outer)
+    outer.inside, inner.inside = [Kept("a", line, outer), inner], [Kept("b", line, inner)]
+    line.inside = [outer, Kept("c", line)]
+    recorder = full_record.Recorder(fakes.NS())
+    first = Kept("c", line)
+    objects = recorder.walk([first])
+    said = recorder.pool[objects["start0"]]["timeline"]
+    assert said[0] == "list"
+    assert [each[0] for each in said[1]] == ["list", "ref"]
+    group = said[1][0]
+    assert [each[0] for each in group[1]] == ["ref", "list"]
+    assert group[1][1][1][0][0] == "ref"

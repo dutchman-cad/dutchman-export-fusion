@@ -125,6 +125,7 @@ class Recorder:
         self._parts, self._settled = {}, {}  # what is read of each body at this place, and whether it's unchanged
         self._objects = None
         self._known = []  # (list, its value) of the lists in _ONCE that were read at this place
+        self._open = []   # those that are being read now, one inside the other
         self._queue = None
         self._above = frozenset()
         self._at, self._home = "", None  # the key of the object that is read now, and of the body it is on
@@ -202,16 +203,27 @@ class Recorder:
             if key not in self._objects and (self.end or not kind.endswith(_ELSEWHERE)):
                 self._queue.append((key, found))
             return ["ref", key]
-        if kind in self._above and kind != "SimpleNamespace":  # that one is a stand-in without a kind
-            return ["back", kind]
         if kind in _ONCE:
             # Fusion gives another object for the same list each time, but the two are equal.
+            def same(known):
+                return known is found or (type(found).__name__ != "SimpleNamespace" and known == found)
             for known, said in self._known:
-                if known is found or (type(found).__name__ != "SimpleNamespace" and known == found):
+                if same(known):
                     return said
-            said = self._inside(found, path, depth)
+            if any(same(each) for each in self._open):  # met again inside itself
+                return ["back", kind]
+            # Every later place gets this reading, so it's whole wherever it is met first: below a step, too.
+            above, self._above = self._above, frozenset({kind})
+            self._open.append(found)
+            try:
+                said = self._inside(found, path, depth)
+            finally:
+                self._above = above
+                self._open.pop()
             self._known.append((found, said))
             return said
+        if kind in self._above and kind != "SimpleNamespace":  # that one is a stand-in without a kind
+            return ["back", kind]
         return self._inside(found, path, depth)
 
     def _inside(self, found, path, depth):
