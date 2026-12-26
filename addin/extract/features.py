@@ -7107,7 +7107,9 @@ def extract_thicken(feature, tid, name, suppressed, ctx):
     return {"id": tid, "name": name, "kind": "thicken", "suppressed": suppressed,
             "surface_bodies": bodies, "source_faces": source_faces,
             # A copy of a picked face is only there to be thickened: Fusion has no such body.
-            "remove_source_faces": bool(source_faces), "thickness_mm": units.cm_to_mm(thickness),
+            # Fusion gives each side its one value, and SolidCraft takes the whole.
+            "remove_source_faces": bool(source_faces),
+            "thickness_mm": units.cm_to_mm(thickness * 2 if feature.isSymmetric else thickness),
             "symmetric": bool(feature.isSymmetric), "operation": _operation(feature, ctx, name),
             "targets": [str(b.name) for b in items(getattr(feature, "participantBodies", None))],
             "body_name": _body_name(feature)}

@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Write a thicken to both sides as thick as the body that Fusion made. It came out half as thick, so the part was kept as a finished shape.
 - Try readable chamfer edge sets in definition order when their separation is unproven, keeping them only when the rebuilt part matches.
 - Store a pasted solid that differs from its source as a finished shape. Later steps stay editable, and a note says that the copy no longer follows its source.
 - Prove shared occurrence placements for sketches and pattern directions, and try up to six distinct sketch placements against the finished part.

@@ -1046,7 +1046,9 @@ def thicken_two_sides(part):
 
 def thicken_symmetric(part):
     row = thicken(part, part.facing(part.block(0, 0, 4, 4, 1).bodies.item(0), (0, 0, 1)), 0.3, symmetric=True)
-    part.check("height of the new body", heights(row), {"0.3 is the whole": [0.85, 1.15], "0.3 is each side": [0.7, 1.3]})
+    # createInput(0.3) made a step that states 0.6, and the body went 0.6 to each side.
+    part.check("height of the new body", heights(row),
+               {"0.3 is the whole": [0.85, 1.15], "0.3 is each side": [0.7, 1.3], "twice 0.3 is each side": [0.4, 1.6]})
 
 
 def fillet(part, body, point, radius):

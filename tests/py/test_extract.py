@@ -3423,13 +3423,14 @@ def test_rule_fillet_resolved_edges_disable_tangent_expansion():
 def test_thicken_whole_surface(thickness, symmetric):
     surface = obj('BRepBody', name='Surface1', isSolid=False)
     feature = obj('ThickenFeature', inputFaces=[surface], thickness=fakes.param(thickness),
-                  isSymmetric=symmetric, operation=3)
+                  isSymmetric=symmetric, operation=0 if symmetric else 3)
     design, _ = box_design([fakes.timeline_object(feature, 'Thicken1')])
     model = extract_design(fakes.fake_app(), design)
     entry = model['timeline'][-1]
     assert entry['kind'] == 'thicken'
     assert entry['surface_bodies'] == ['Surface1']
-    assert entry['thickness_mm'] == thickness * 10
+    # No body of its own shows how thick it is. Fusion's one value is that of each side, not the whole.
+    assert entry['thickness_mm'] == thickness * (20 if symmetric else 10)
     assert entry['symmetric'] == symmetric
     validate(model)
 

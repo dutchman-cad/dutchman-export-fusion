@@ -118,11 +118,24 @@ def test_two_equal_distances_are_a_symmetric_thicken(adsk):
     assert "distance_mm" not in row["source_faces"][0]
 
 
+@pytest.mark.parametrize("chain", [True, False])
 @pytest.mark.parametrize("each", [.1, .2], ids=["total", "each side"])
-def test_a_symmetric_chain_is_as_thick_as_the_new_body(adsk, each):
-    # It isn't known whether Fusion's one value is the total or the thickness of each side.
-    row = thickened(plate(each, each), isSymmetric=True, isChainSelection=True)
+def test_a_symmetric_thicken_is_as_thick_as_the_new_body(adsk, each, chain):
+    # Fusion's one value was that of each side where it was measured. The new body has the last word.
+    picks = {} if chain else {"picks": (0, 1)}
+    row = thickened(plate(each, each), isSymmetric=True, isChainSelection=chain, **picks)
     assert (row["thickness_mm"], row["symmetric"]) == (pytest.approx(20 * each), True)
+
+
+@pytest.mark.parametrize("each, thickness", [(.1, 2), (.2, 4), (.15, None)])
+def test_one_face_thickened_to_both_sides_is_as_thick_as_the_new_body(adsk, each, thickness):
+    if thickness is None:
+        with pytest.raises(Unsupported, match="Thicken to both sides: the new body doesn't show"):
+            thickened(plate(each, each, 4), isSymmetric=True)
+        return
+    row = thickened(plate(each, each, 4), isSymmetric=True)
+    assert (row["thickness_mm"], row["symmetric"]) == (pytest.approx(thickness), True)
+    assert "other_points" not in row["source_faces"][0]
 
 
 def test_several_picked_faces_of_one_body_become_one_sheet(adsk):
