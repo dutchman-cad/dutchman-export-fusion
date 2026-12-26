@@ -416,3 +416,21 @@ These come up when a `model.json` was changed by hand, is cut off, or was writte
 | `thin extrude: missing wall values need two flat parallel side faces per line`<br>`thin extrude: its side faces disagree about wall thickness`<br>`thin extrude: its end faces don't show the missing distance` | The finished open wall doesn't show a single centered thickness or a flat depth. | Draw both sides as a closed profile, or state the wall thickness and distance. |
 
 | `where the hole starts`<br>`a countersink starts in the air and its size at the mouth can't be proven`<br>`a hole starts in the air and has no remaining depth at its mouth`<br>`a counterbore starts in the air and has no remaining counterbore depth` | The hole starts before the material and its remaining cut cannot be represented safely. | Place the sketch on the mouth and set the remaining depth. |
+
+### Uncomputed extrude trials
+
+| What it says | Meaning | What to do |
+| --- | --- | --- |
+| `the bodies don't show one existing body changing` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `its volume doesn't show a cut or a join` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `only a solid, one-sided extrude can be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `only one profile can be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `only a profile of lines can be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `the bodies before it can't be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `the bodies after it can't be measured` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `its new faces don't show side walls` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `its new faces don't show the ends of a join` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `its side walls have no travel` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `the timeline couldn't return to before it` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `its side faces don't fit the profile` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |
+| `its end faces lie outside the profile` | The measured trial is refused; the original reading and its refusal are kept. | Repair the step and export again. |

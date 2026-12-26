@@ -470,6 +470,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         features.check_copied_sketches(entity, _named_sketches(entry), ctx, suppressed)
                     if not suppressed:  # again below, for names that only the result shows
                         features.check_mirror_links(entry, ctx)
+                except features.Unread as uncomputed_refusal:
+                    if (ftype != "ExtrudeFeature" or suppressed
+                            or not failed_step.failed(tobj, failed_step.NOT_COMPUTED)):
+                        raise
+                    from . import uncomputed_extrude
+                    entry = uncomputed_extrude.read(entity, tid, name, ctx, starts, tobj, share, uncomputed_refusal)
                 except features.NothingHere:
                     # Fusion lists the edges of one component only. Work out this part's.
                     if not ctx.cut_bodies:
