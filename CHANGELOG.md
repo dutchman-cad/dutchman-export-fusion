@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Keep the parameters of two designs apart, even when they are equal. Two linked designs that both had `L = 40 mm` shared one parameter, so changing it changed the parts of both. The second one gets the name of its design as well, such as `L_Bracket`. Parts of one design still share theirs.
 - Name the body in every step that picks a face: deleted, offset, and moved faces, shells, drafts, and split faces. A flange and a hem name their sheet, and other parts stand out of the way while an extrude ends at a face. Where two bodies or parts touched, SolidCraft changed the first one, and only a warning said so. The check against Fusion's shape found that, but the part then lost its steps, and an export without SolidCraft installed wasn't checked.
 - Keep a cut editable whose second side has a negative distance next to a through-all, when the cut runs from that distance across its sketch. The finished step's side faces and points inside its profile both have to show it.
 - Keep an extrude editable when a line of its sketch ends inside the region. Fusion lists such a line, and a hole that it leads to, with the outline, and the step was refused because "a curve is missing".
