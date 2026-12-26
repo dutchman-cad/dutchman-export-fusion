@@ -230,8 +230,10 @@ def test_uncertain_overlap_tries_all_edges_before_separate_steps(height, corner)
     made = _in_pick_order(NS(), [(edge_set, fields)],
                           {"id": "t3", "name": "Round", "kind": "fillet", "suppressed": False}, ctx)
     assert made["edge_sets"] == fields["edge_sets"]
-    way, = made["other_ways"]
-    assert way["if_shape_differs"] is True
-    assert [points(step) for step in way["steps"]] == [
-        [(10, [pick["point"]])] for pick in fields["edge_sets"][0]["edges"]]
+    ways = made["other_ways"]
+    assert all(way["if_shape_differs"] is True for way in ways)
+    said = [[points(step) for step in way["steps"]] for way in ways]
+    alone = [[(10, [pick["point"]])] for pick in fields["edge_sets"][0]["edges"]]
+    # In the order of the picks the corner's edge goes with the first round.
+    assert said == ([alone] if not corner else [[[(10, [alone[0][0][1][0], alone[2][0][1][0]])], alone[1]], alone])
     assert ctx.tried == ["Round"]

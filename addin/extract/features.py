@@ -3442,17 +3442,6 @@ def _in_pick_order(feature, separate, entry, ctx):
                 if not _tries(ctx, entry["name"], why):
                     raise Unsupported(why)
                 uncertain = True
-    if uncertain:
-        # Keep the shared corners together first. Alternatives are checked against the
-        # finished bodies too; selecting a later edge that disappeared must fail.
-        made = {**entry, "edge_sets": [fields["edge_sets"][0] for _, fields in separate]}
-        apart = [(f"s{n}", [{"radius_mm": radius, "edges": [
-            {"point": units.point3_mm(edge.pointOnEdge)} for edge in edges]}])
-                 for n, (_, radius, edges) in enumerate(picks, 1)]
-        _name_ways(made, [apart])
-        for way in made.get("other_ways", []):
-            way["if_shape_differs"] = True
-        return made
     steps = []
     for step in range(max(turn) + 1):
         sets = []
@@ -3462,6 +3451,20 @@ def _in_pick_order(feature, separate, entry, ctx):
             if edges:
                 sets.append({"radius_mm": fields["edge_sets"][0]["radius_mm"], "edges": edges})
         steps.append((f"s{step + 1}", {"tangent_chain": False, "edge_sets": sets}))
+    if uncertain:
+        # All edges at once keep a shared corner whole. After that the usual order, and then every pick
+        # alone. An edge that an earlier round used up makes that way fail.
+        made = {**entry, "edge_sets": [fields["edge_sets"][0] for _, fields in separate]}
+        ways = [[(suffix, fields["edge_sets"]) for suffix, fields in steps]]
+        alone = [(f"s{n}", [{"radius_mm": radius, "edges": [
+            {"point": units.point3_mm(edge.pointOnEdge)} for edge in edges]}])
+                 for n, (_, radius, edges) in enumerate(picks, 1)]
+        if len(alone) > len(steps):
+            ways.append(alone)
+        _name_ways(made, ways)
+        for way in made.get("other_ways", []):
+            way["if_shape_differs"] = True
+        return made
     return _split_steps(entry, steps, ctx)
 
 

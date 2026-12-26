@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try a fillet whose rounds overlap on a low wall and use it up, or meet in a corner, in more than one way: all edges at once, in the order in which they were picked, and one pick at a time. A way is only kept when the part it builds matches Fusion's finished shape. Until now such a fillet was refused.
 - Try overlapping rounds together before trying their picked chains one after another, including rounds that consume their wall or share a corner. Only a trial checked against the finished bodies can keep these readings.
 - Keep a chamfer with two distances editable when its longer side changes from one face to the other along the edges. It becomes two chamfers. Where the change is at a corner, the two steps are only kept when the part they build matches Fusion's finished shape.
 - Keep a thin wall or groove along open sketch lines editable, also when it runs along several lines that don't touch. A thickness or depth that Fusion doesn't give is measured on the finished step's faces. Such a step was refused because its profile "is a Path".
