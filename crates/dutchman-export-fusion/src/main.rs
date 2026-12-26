@@ -7,6 +7,7 @@ mod edge_bodies;
 mod imports;
 mod install;
 mod kept;
+mod overlay;
 mod runs;
 mod surfaces;
 mod trials;
