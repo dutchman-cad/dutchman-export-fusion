@@ -5695,8 +5695,6 @@ def test_a_point_is_enough_once_only_one_body_is_left():
 
 
 @pytest.mark.parametrize("source_attrs, copy_attrs, reason", [
-    ({}, {"faces": [NS()] * 5}, "faces and volume"),
-    ({}, {"physicalProperties": NS(volume=11.9, area=38.0, centerOfMass=pt(2, 1.5, 0.5))}, "faces and volume"),
     ({}, {"physicalProperties": NS(volume=12.0, area=38.0, centerOfMass=pt(3, 1.5, 0.5))}, "in the place"),
     ({}, {"isSolid": False}, "only solid bodies"),
     ({}, {"name": "Body1"}, "exactly one body"),
@@ -8223,3 +8221,45 @@ def test_mirror_offset_history_keeps_consecutive_and_split_steps():
     # Missing provenance stays refused by the normal face-maker reader.
     behind, rest = features.before_offsets([last], [face], {})
     assert not behind and rest == [face]
+
+
+@pytest.mark.parametrize("attrs", [
+    {"faces": [NS()] * 5},
+    {"physicalProperties": NS(volume=11.9, area=38.0, centerOfMass=pt(2, 1.5, 0.5))},
+])
+def test_different_pasted_body_stores_its_own_shape(monkeypatch, attrs):
+    design = copied_body_design(copy_attrs=attrs)
+    copied = design.allComponents[0].bRepBodies[1]
+    seen = []
+
+    def stored(feature, tid, name, suppressed, ctx):
+        seen.append((feature.bodies, design.timeline.markerPosition))
+        return dict(id=tid, name=name, suppressed=suppressed, kind="base_step",
+                    step_bodies=[dict(name="Body2", step_text="MANIFOLD_SOLID_BREP(")])
+
+    monkeypatch.setattr(features, "extract_base", stored)
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][-1]["kind"] == "base_step"
+    assert seen == [([copied], 3)]
+    assert any("no longer follows its source" in w for w in model["warnings"])
+
+
+def test_paste_reads_source_before_its_later_change():
+    design = copied_body_design([obj("RemoveFeature", bodies=[])])
+    source = design.allComponents[0].bRepBodies[0]
+    original = source.physicalProperties
+
+    class Changing:
+        def __getattr__(self, key):
+            return getattr(source, key)
+
+        @property
+        def physicalProperties(self):
+            if design.timeline.markerPosition > 3:
+                return NS(volume=8.0, area=30.0, centerOfMass=pt(2, 1.5, 0.5))
+            return original
+
+    design.timeline.item(2).entity.sourceBody = [Changing()]
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][2]["kind"] == "rectangular_pattern"
+    assert not any("faces and volume" in w for w in model["warnings"])

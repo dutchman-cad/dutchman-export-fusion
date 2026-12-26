@@ -7164,11 +7164,10 @@ def _copy_one(feature, source, copied, tid, name, suppressed, ctx):
     from .bodies import _properties
     faces = [len(items(getattr(b, "faces", None))) for b in (source, copied)]
     before, after = _properties(source), _properties(copied)
-    if (not faces[0] or faces[0] != faces[1] or not float(before.volume) > 0
-            or not math.isclose(float(before.volume), float(after.volume), rel_tol=1e-6)):
-        raise Unsupported("the new body doesn't have the faces and volume of its source")
-    if component_key(component) != component_key(origin):
-        # The source isn't in this part, so its copy starts here as a stored body.
+    differs = (not faces[0] or faces[0] != faces[1] or not float(before.volume) > 0
+               or not math.isclose(float(before.volume), float(after.volume), rel_tol=1e-6))
+    if differs or component_key(component) != component_key(origin):
+        # Keep the copy's exact shape when this part cannot express its link to the source.
         from types import SimpleNamespace
         try:
             entry = extract_base(SimpleNamespace(bodies=[copied], parentComponent=component),
@@ -7178,7 +7177,10 @@ def _copy_one(feature, source, copied, tid, name, suppressed, ctx):
         if (entry["kind"] != "base_step" or len(entry["step_bodies"]) != 1
                 or _solids(entry["step_bodies"][0]["step_text"]) != 1):
             raise Unsupported("the new body could not be stored as one solid")
-        ctx.body_copies = "other component"
+        if differs:
+            ctx.warn(f"Info: {name}: the new body doesn't have the faces and volume of its source; "
+                     "its shape just after this step is stored, and it no longer follows its source")
+        ctx.body_copies = ctx.body_copies or "other component"
         return entry
     if here.count(str(source.name)) != 1:
         raise Unsupported(f"the source body's name {source.name} doesn't name exactly one body of its component")
