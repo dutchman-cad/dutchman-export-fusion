@@ -67,6 +67,27 @@ def _strip(face, pair):
     return runs, [geometry.dot(normal, v) for v in (pair.x, pair.y)]
 
 
+def _reach(face, pair, corner, way):
+    """How far a flat face beside the wall reaches from its picked edge, and its outward normal.
+
+    The face may be larger than the wall and have other edges and holes: the ends of the new pieces come
+    from the wall and from the finished cylinders. `way` is 1 for the face in front of the wall and -1 for
+    the one behind it.
+    """
+    normal, _ = full_round._plane(face, "its side")
+    if abs(geometry.dot(normal, pair.along)) > _TURN:
+        return None
+    normal = [geometry.dot(normal, v) for v in (pair.x, pair.y)]
+    run = [-normal[1], normal[0]]
+    if run[1] * way < 0:
+        run = [-v for v in run]
+    if run[1] * way <= _TURN:
+        return None
+    far = max(geometry.dot(features._sub(_local(pair, p), corner), run)
+              for edge in items(face.edges) for p in full_round._ends(edge))
+    return ([c + far * v for c, v in zip(corner, run)], normal) if far > _NEAR else None
+
+
 def _pair(rows, i, j):
     radii = rows[i][0], rows[j][0]
     if any(not math.isfinite(r) or r <= 0 for r in radii):
@@ -98,20 +119,19 @@ def _pair(rows, i, j):
         return None
     pair = SimpleNamespace(i=i, j=j, radii=radii, origin=origin, along=along, length=length, x=x, y=y,
                            body=str(sides[1].body.name))
-    strips = [_strip(face, pair) for face in sides]
-    if any(strip is None for strip in strips):
+    wall = _strip(sides[1], pair)
+    if wall is None:
         return None
     pair.a, pair.b = [0.0, 0.0], _local(pair, ends[1][0])
-    # Both outer strips must start at the picked edge and extend away from the wall.
-    pair.sides = []
-    for strip, corner in zip((strips[0], strips[2]), (pair.a, pair.b)):
-        run, normal = strip
-        if not any(math.dist(p, corner) <= _NEAR for p in run):
-            return None
-        far = max(run, key=lambda p: math.dist(p, corner))
-        pair.sides.append((corner, far, normal))
-    if not all(any(math.dist(p, corner) <= _NEAR for p in strips[1][0]) for corner in (pair.a, pair.b)):
+    if not all(any(math.dist(p, corner) <= _NEAR for p in wall[0]) for corner in (pair.a, pair.b)):
         return None
+    # Both outer faces start at the picked edge: the convex one goes back from the wall, the other forward.
+    pair.sides = []
+    for face, corner, way in ((sides[0], pair.a, -1), (sides[2], pair.b, 1)):
+        reach = _reach(face, pair, corner, way)
+        if reach is None:
+            return None
+        pair.sides.append((corner, *reach))
     return pair
 
 
