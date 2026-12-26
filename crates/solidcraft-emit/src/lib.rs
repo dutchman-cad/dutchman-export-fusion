@@ -630,6 +630,23 @@ fn used_bodies(params: &Value, used: &mut Vec<String>) {
     }
 }
 
+/// The bodies that a command uses up. Their names are free for what it makes.
+fn consumed(command: &Value) -> &[Value] {
+    let params = &command["params"];
+    match command["command"].as_str().unwrap_or("") {
+        "solid.remove" => arr_of(params, "bodies"),
+        // The others are sewn into the first one.
+        "surface.stitch" => arr_of(params, "bodies").get(1..).unwrap_or(&[]),
+        "solid.combine" if params["keep_tools"] == false => arr_of(params, "tools"),
+        "solid.boundary_fill" if params["remove_tools"] == true => arr_of(params, "tools"),
+        // The others become part of the first one.
+        "solid.boundary_fill" if params["operation"] == "join" => {
+            arr_of(params, "participants").get(1..).unwrap_or(&[])
+        }
+        _ => &[],
+    }
+}
+
 /// What a command does to the set of bodies, beyond changing the ones it works on.
 #[derive(PartialEq)]
 enum Makes {
@@ -729,7 +746,12 @@ impl BodyNames {
     }
 
     /// Follow the commands of one step, from `start` on. An error leaves the names as they were.
-    fn follow(&mut self, commands: &mut Vec<Value>, start: usize, step: &str) -> Result<(), String> {
+    fn follow(
+        &mut self,
+        commands: &mut Vec<Value>,
+        start: usize,
+        step: &str,
+    ) -> Result<(), String> {
         let mut next = self.clone();
         let mut named_only = None;
         let end = commands.len();
@@ -751,6 +773,9 @@ impl BodyNames {
                 named_only = Some(found);
             }
             let mut reserved = next.known.clone();
+            for body in consumed(command).iter().filter_map(Value::as_str) {
+                reserved.remove(body);
+            }
             if renaming {
                 if let Some(body) = str_of(&command["params"], "body") {
                     reserved.remove(body);
@@ -789,7 +814,8 @@ impl BodyNames {
                 }
             }
             next.apply(command, at, step)?;
-            next.pending.retain(|(actual, _)| next.known.contains(actual));
+            next.pending
+                .retain(|(actual, _)| next.known.contains(actual));
         }
         // Settle only after the original commands of the step have all run.
         loop {
@@ -847,18 +873,7 @@ impl BodyNames {
     fn apply(&mut self, command: &Value, at: usize, step: &str) -> Result<(), String> {
         let params = &command["params"];
         let kind = command["command"].as_str().unwrap_or("");
-        let gone = match kind {
-            "solid.remove" => arr_of(params, "bodies"),
-            // The others are sewn into the first one.
-            "surface.stitch" => arr_of(params, "bodies").get(1..).unwrap_or(&[]),
-            "solid.combine" if params["keep_tools"] == false => arr_of(params, "tools"),
-            "solid.boundary_fill" if params["remove_tools"] == true => arr_of(params, "tools"),
-            // The others become part of the first one.
-            "solid.boundary_fill" if params["operation"] == "join" => {
-                arr_of(params, "participants").get(1..).unwrap_or(&[])
-            }
-            _ => &[],
-        };
+        let gone = consumed(command);
         for body in gone.iter().filter_map(Value::as_str) {
             self.known.remove(body);
         }
@@ -5493,7 +5508,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     }
 
     for (actual, wanted) in &names.pending {
-        warnings.push(format!("Info: body {wanted} keeps the name {actual}, because its final name is still in use"));
+        warnings.push(format!(
+            "Info: body {wanted} keeps the name {actual}, because its final name is still in use"
+        ));
     }
     infos.extend(formulas.note());
 
@@ -7413,11 +7430,36 @@ mod body_name_tests {
     }
 
     #[test]
+    fn a_name_that_the_step_itself_frees_is_taken_at_once() {
+        let mut names = BodyNames::default();
+        let mut commands = vec![
+            cmd(
+                "solid.extrude",
+                json!({"operation": "new", "body_name": "A"}),
+            ),
+            cmd(
+                "solid.boundary_fill",
+                json!({"operation": "new", "tools": ["A"], "remove_tools": true, "body_name": "A"}),
+            ),
+        ];
+        names.follow(&mut commands, 0, "Fill").unwrap();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[1]["params"]["body_name"], "A");
+        assert!(names.pending.is_empty());
+    }
+
+    #[test]
     fn colliding_renames_settle_when_the_name_is_freed() {
         let mut names = BodyNames::default();
         let mut commands = vec![
-            cmd("solid.extrude", json!({"operation": "new", "body_name": "A"})),
-            cmd("solid.extrude", json!({"operation": "new", "body_name": "B"})),
+            cmd(
+                "solid.extrude",
+                json!({"operation": "new", "body_name": "A"}),
+            ),
+            cmd(
+                "solid.extrude",
+                json!({"operation": "new", "body_name": "B"}),
+            ),
         ];
         names.follow(&mut commands, 0, "Make").unwrap();
         let start = commands.len();
