@@ -34,7 +34,7 @@ const COMPONENTS: &str = "part_of_component";
 const STORED: &str = "stored_parts";
 
 /// Names the folder where SolidCraft keeps the files it read.
-const IMPORT_CACHE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
+pub const IMPORT_CACHE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
 
 /// The field of a report that says SolidCraft was stopped while it built the script.
 pub const STOPPED: &str = "stopped";
@@ -1327,6 +1327,16 @@ fn without_steps(path: &Path, script: &Value, range: &Range<usize>) -> Result<Pa
     std::fs::write(&measured, json!({ "commands": commands }).to_string())
         .map_err(|e| format!("cannot write {}: {e}", measured.display()))?;
     Ok(measured)
+}
+
+/// The commands of a script without those that only hide bodies.
+pub fn building_commands(script: &Path) -> Vec<Value> {
+    let script = read_script(script);
+    let mut commands = list(&script, "commands");
+    if let Some(range) = hiding_steps(&script) {
+        commands.drain(range);
+    }
+    commands
 }
 
 fn read_script(script: &Path) -> Value {

@@ -2,7 +2,8 @@
 //!
 //! What Fusion says about a step isn't always enough to be certain what it did. The add-in then keeps the
 //! shape that the step leaves, and also reads the part with the most likely step, under `trial`. Here
-//! such a part is built alone from the trial. Only when all its bodies match Fusion's does the trial take
+//! such a part is built alone from the trial. Only when all its bodies match Fusion's, also laid over their
+//! finished shapes ([`crate::overlay`]), does the trial take
 //! the place of the part's own steps. Those become a version of the part, so they are still there when
 //! the whole design comes out differently.
 //!
@@ -10,7 +11,7 @@
 //! had. What it refused goes back to the add-in, which reads the trial again from behind that step.
 
 use crate::runs::Folder;
-use crate::{alone, run_rounds, validate, versions, Found, Job};
+use crate::{alone, overlay, run_rounds, validate, versions, Found, Job};
 use serde_json::{json, Value};
 use solidcraft_emit::ParameterNames;
 use std::cell::RefCell;
@@ -192,6 +193,7 @@ fn build_alone(
         alone::model_of(model, names, key)
     };
     let document = crate::document_mut(&mut model, key)?;
+    let whole = document.clone();
     *document = with_trial(document, false);
     let folder = Folder::new("trial").ok()?;
     let model_path = folder.path().join("model.json");
@@ -219,7 +221,10 @@ fn build_alone(
         && found.history.is_empty()
         && !done.emitted.stored.iter().any(|part| part.key == key);
     if done.report.ok && done.report.json["compared"] == json!(true) && from_steps {
-        return Some(Came::Right);
+        return Some(match overlay::differs(&output.join(name), &whole, cli) {
+            None => Came::Right,
+            Some(why) => Came::Lost(json!({"part": key, "refused": [], "why": why})),
+        });
     }
     if let Some(said) = found.versions.fell_back(key) {
         return Some(Came::Lost(said));
