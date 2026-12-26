@@ -5,6 +5,22 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Try a pattern whose picked faces are the walls of whole round holes. The holes are cut once more and repeated, and the pattern stays editable when the rebuilt part matches Fusion's. Before, it was refused because only some faces of the step that made the holes were picked.
+- Write a simple hole as a turned cut when its mouth crosses the edge of the part and SolidCraft finds no face to drill on there. Kept only when the rebuilt part matches.
+- Try a sweep whose profile stands a bit before the start of its path. Fusion goes straight back to the profile and measures the length from there, which the plane of the end face shows. Kept only when the rebuilt part matches.
+- Try a step that moved a flat face until it is flush with another face. The faces between them are gone after it, so it was refused before. Kept only when the rebuilt part matches.
+- Keep a fillet or chamfer whose edge SolidCraft has in several pieces. It is written once more with its tangent chain, and kept only when the rebuilt part matches.
+- When a second reading of a part's uncertain steps can't be used, the report names the step that stopped it, and why.
+- Give a body with a picture as its appearance, such as wood, the color of its material. It came out black, because Fusion has no color for a picture. A note says so when the material has none either.
+- Try rectangular and circular face patterns of whole round holes as finite-depth hole cuts, keeping the reading only when the rebuilt part matches.
+- Compare an imported solid that has an edge without a curve with a fine mesh as well. Fusion states a wrong volume for some of them, and the report then called a right shape wrong.
+- Try a rectangular pattern of one Move that translates bodies without copying them as repeated translations when it makes no new body, keeping it only when the rebuilt part matches the finished bodies.
+- Follow tangent neighbors through face offsets that split, merge, or use up faces, and try up to three distinct selections when the remaining matches are uncertain.
+- Try the measured S-curve of convex and concave rounds on a low wall as exact joins and cuts, after the existing fillet tries, only when every cylinder pair is proven and the rebuilt bodies match.
+- Try straight rounds that meet on a narrow wall as a full round or an exact arc-profile cut, after the existing fillet tries, only when the finished faces show that shape and the rebuilt part matches.
+- Export 3D sketches as editable 3D sketches when SolidCraft can hold their curves exactly, and with them the sweeps and lofts that follow them. A flat outline in such a sketch stays usable as a profile. Curves that can't be exact are named. Constraints and dimensions of a 3D sketch don't come over yet.
+- Recover a new body's missing name when a later step uses it, including an unambiguous rename, so consumed bodies keep their editable steps.
+- Account for every attempted reading in the saved model, check JSON, and part summary. That covers refused and unreached readings too.
+
 - Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.
 - Always save the design when SolidCraft refuses to hide something, to color a body, or to add a joint. That command is left out, with a note. One such command stopped the whole design from being saved.
 - Export a region where two sketch lines that continue each other make one straight side. Fusion gives that side as one piece, and the step was refused because no single line holds it.
