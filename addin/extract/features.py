@@ -8387,19 +8387,10 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     from . import loft_ends
     rows = [sketch or ctx.sketch_entries.get(section['sketch']) for sketch, section in zip(sketches, sections)]
     compared = sections
-    if all(rows) and (shaped or (len(sections) == 2 and not options and not suppressed
-                                and not getattr(ctx, 'read_only', False) and getattr(ctx, 'home', None) is None)):
-        compared = []
-        for sketch, section, end in zip(rows, sections, ends):
-            try:
-                outline = loft_ends.section_outline(sketch, section, _required(end, 'entity'), what, ctx, name)
-            except Unsupported as refused:
-                if shaped or str(refused) == what + loft_ends._PAST_REGION:
-                    raise
-                # Plain lofts previously skipped comparison for holes or unsupported curves.
-                compared.append(section)
-            else:
-                compared.append(dict(section, _outline=outline))
+    if shaped and all(rows):  # a plain loft needs no comparison, so it is never refused for its outline
+        compared = [dict(section, _outline=loft_ends.section_outline(
+            sketch, section, _required(end, 'entity'), what, ctx, name))
+            for sketch, section, end in zip(rows, sections, ends)]
     if shaped:
         if not all(rows):
             raise Unsupported(what + "the sketch of a section isn't a step of its own, so its outline can't be compared")
@@ -8410,7 +8401,7 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     elif (len(sections) == 2 and not options and all(rows) and not suppressed and not getattr(ctx, 'read_only', False)
           and getattr(ctx, 'home', None) is None):
         # Which corners the finished loft joins is read just after the step.
-        check = loft_ends.prepare_plain(rows, compared)
+        check = loft_ends.prepare_plain(rows, sections)
         if check:
             options['_loft'] = check
     if made:

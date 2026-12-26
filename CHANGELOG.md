@@ -4,7 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Try loft sections bounded by pieces of longer sketch curves, keeping them only when the rebuilt part matches.
+- Try tangent lofts whose sections are bounded by pieces of longer sketch curves, keeping them only when the rebuilt part matches.
 
 - Try full rounds on strips with split edges, notches, or nonsquare ends, keeping them only when the rebuilt part matches.
 - Keep a hole editable when Fusion doesn't give its position: it is read from the faces that the hole made. When they don't prove it fully, it is only kept when the rebuilt part matches.
