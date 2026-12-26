@@ -7676,15 +7676,24 @@ def test_the_interior_point_of_a_c_shape_lies_in_its_material():
 
 
 @pytest.mark.parametrize("shape", [
-    # A wall thinner than the sampling can be trusted on.
+    # A wall so thin (0.0015 mm) that no point in it is 0.001 mm away from its sides.
     _region([(0, 0), (1, 0), (1, 1), (0, 1)],
-            [(0.0005, 0.0005), (0.9995, 0.0005), (0.9995, 0.9995), (0.0005, 0.9995)]),
+            [(0.00015, 0.00015), (0.99985, 0.00015), (0.99985, 0.99985), (0.00015, 0.99985)]),
     # An outline that doesn't close.
     NS(profileLoops=[NS(isOuter=True, profileCurves=[_stroked(None, [(0, 0), (1, 0)]),
                                                      _stroked(None, [(1, 0), (1, 1)])])]),
 ])
 def test_no_interior_point_is_given_where_it_would_be_doubtful(shape):
     assert features._interior_point(shape) is None
+
+
+def test_a_point_in_a_thin_wall_is_in_its_material():
+    """SolidCraft 0.72.0 and 0.73.0 pick such a wall by a point 0.0012 mm away from its sides."""
+    x, y = features._interior_point(_region([(0, 0), (1, 0), (1, 1), (0, 1)],
+                                            [(0.0005, 0.0005), (0.9995, 0.0005), (0.9995, 0.9995), (0.0005, 0.9995)]))
+    outer = min(x, 1 - x, y, 1 - y)
+    assert outer > 0.0002
+    assert outer < 0.0005 - 0.0001  # outside the inner square
 
 
 def _stored_bodies(monkeypatch, tmp_path, count, scratch_opens=True, is_solid=True, shape=None, written=None):
