@@ -2091,17 +2091,31 @@ def test_an_uncomputed_step_costs_only_the_part_that_it_changes(health, said):
                for note in plate['warnings'])
 
 
-def test_a_trial_moves_the_bodies_that_a_move_in_another_component_changes(monkeypatch):
+TURNED = (0, -1, 0, 7, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)  # a quarter turn about Z, and moved
+
+
+@pytest.mark.parametrize('cells, went', [(CELLS, (2, 0)), (TURNED, (0, -2)), (TURNED, (2, 0))])
+def test_a_trial_moves_the_bodies_that_a_move_in_another_component_changes(monkeypatch, cells, went):
+    """The step's matrix is stated in its own component. Each part gets the move as its own space shows it."""
     move = lambda body: Late('MoveFeature', inputEntities=lambda: [body('Arm')], isCopy=False, definition=obj(
         'MoveFeatureFreeMoveDefinition', transform=fakes.matrix([[1, 0, 0, 2], [0, 1, 0, 0], [0, 0, 1, 0]])))
     design = two_parts(move)
+    design.root.occurrences[0].transform2 = NS(asArray=lambda: cells)
+    design.shapes['Plate', 'Body1'] = lambda marker: ([], [
+        fakes.face('Plane', area, (x + (went[0] if marker > 4 else 0), y + (went[1] if marker > 4 else 0), 0))
+        for area, x, y in ((3, 0, 1), (4, 2, 0))])
     plate = exported(design)
     assert any("Step1" in note and "doesn't list that body" in note for note in plate['warnings']), plate['warnings']
     monkeypatch.setattr('extract.common.Context.tries', lambda ctx, name, why: True)
     plate = exported(design)
+    if cells is TURNED and went == (2, 0):  # no space puts the faces there
+        assert 'move' not in kinds(plate)
+        assert any("the faces of Body1 aren't where its matrix puts them" in note for note in plate['warnings'])
+        return
     assert kinds(plate) == ['sketch', 'extrude', 'move'], plate['warnings']
-    assert plate['timeline'][-1]['bodies'] == ['Body1']
-    assert plate['timeline'][-1]['matrix'][0][3] == 20
+    step = plate['timeline'][-1]
+    assert step['bodies'] == ['Body1']
+    assert [row[3] for row in step['matrix'][:3]] == [10 * went[0], 10 * went[1], 0]
 
 
 def through(body):

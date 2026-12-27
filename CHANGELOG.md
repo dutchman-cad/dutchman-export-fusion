@@ -6,7 +6,7 @@ All notable changes to this project are listed here.
 
 - Try a thin extrude whose wall ends inside other material, when all its visible faces fit only one side. Kept only when the rebuilt part matches.
 - Try a mirror of faces whose copy meets other faces of the part and is cut short there. Kept only when the rebuilt part matches.
-- Try a Move that stands in another component and also moves bodies of this part, which Fusion doesn't list. Kept only when the rebuilt part matches.
+- Try a Move that stands in another component and also moves bodies of this part, which Fusion doesn't list. The faces show in which component's space its matrix is stated. Kept only when the rebuilt part matches.
 - Move a stored shape's single solid with its import to keep memory from growing with the square of the body count. Bodies with separate lumps keep their grouped moves.
 - Keep separate pieces of a Combine cut or intersect together, and try their names separately before an immediate plane split into three bodies.
 - Say which body a round or chamfer is on when another body has an edge at the same place, as where a tool is kept in the pocket that it cut. SolidCraft refused the step.
