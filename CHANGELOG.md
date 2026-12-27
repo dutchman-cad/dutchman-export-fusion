@@ -36,8 +36,6 @@ All notable changes to this project are listed here.
 - Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.
 - Always save the design when SolidCraft refuses to hide something, to color a body, or to add a joint. That command is left out, with a note. One such command stopped the whole design from being saved.
 - Export a region where two sketch lines that continue each other make one straight side. Fusion gives that side as one piece, and the step was refused because no single line holds it.
-- Write a drilled hole around a narrower one also as a turned cut, because its center isn't on a face any more.
-- Write a simple hole as a turned cut when its mouth crosses the edge of the part and SolidCraft finds no face to drill on there. Kept only when the rebuilt part matches.
 - Keep the right commands when the design has hidden parts and a color, a thread label, or a constraint was left out. Another command near the end, such as a joint, could get lost in the saved design.
 - Write splines with two control points in one place, by adding a knot between them. SolidCraft refused them, and the design with them.
 - Try a variable radius fillet whose edges Fusion lists as one tangent chain, even when a free curve among them ends a little beside the next edge. It was refused as a corner.
@@ -51,7 +49,6 @@ All notable changes to this project are listed here.
 - Try that S also where the face in front of the step or behind it is larger than the step, such as a mounting plate.
 - Refuse a contour flange whose sheet metal rule SolidCraft doesn't take, with the reason: a bend radius of zero, or a gap under 0.01 mm.
 - Say what stopped a variable radius fillet along free curves from being tried. The note only gave the general reason.
-- Try a variable radius fillet whose edges Fusion lists as one tangent chain, even when a free curve among them ends a little beside the next edge. It was refused as a corner.
 - Write sketch points without the last digits of calculation noise. Two lines on top of each other could differ by less than a millionth of a millimeter, and SolidCraft then found no profile between them.
 - Let hinge, slider, cylindrical, and pin-slot joints about X or Y move when they have an offset. The part swings around the origin of the other side, as in Fusion. They came over held in place.
 - Finish the full record of a part with many linked sketches. Sketches that aren't there yet at a step are read once and flat.
