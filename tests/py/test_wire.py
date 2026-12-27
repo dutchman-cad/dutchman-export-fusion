@@ -144,18 +144,22 @@ def test_spatial_edge_kind_is_named(kind, monkeypatch):
         extract_sweep(feature, 's', 'Sweep', False, NS(sketch_ids={}, entity_ids={}))
 
 
-def test_registered_3d_sketch_path_is_never_flattened(monkeypatch):
+def test_a_3d_path_curve_that_was_left_out_is_refused_with_its_reason(monkeypatch):
     from extract import features
+    from extract.common import Context
     monkeypatch.setattr(features, '_profile_refs', lambda *_: ('profile', []))
-    curve = obj('SketchLine', parentSketch=NS(is3D=True))
+    curve = obj('SketchCircle', token='round', parentSketch=NS(is3D=True, entityToken='space'))
     feature = NS(profile=None, path=[NS(entity=curve)], orientation=0)
-    with pytest.raises(Unsupported, match='3D sketch curve SketchLine'):
-        extract_sweep(feature, 's', 'Sweep', False, NS())
+    ctx = Context()
+    ctx.curve_refusals['round'] = "the 3D curve SketchCircle can't be written"
+    with pytest.raises(Unsupported, match="sweep path: the 3D curve SketchCircle can't be written"):
+        extract_sweep(feature, 's', 'Sweep', False, ctx)
 
 
-def test_3d_sketch_refused_before_registering_entities():
+def test_an_unreadable_3d_sketch_registers_nothing():
+    from extract.common import Context
     from extract.sketch import extract_sketch
-    ctx = NS(entity_ids={}, sketch_ids={})
-    with pytest.raises(Unsupported, match="a 3D sketch: SolidCraft's sketches are flat"):
+    ctx = Context()
+    with pytest.raises(Unsupported, match="a 3D sketch: its complete curve geometry"):
         extract_sketch(NS(is3D=True), 'p', 'Spatial path', False, ctx)
     assert ctx.entity_ids == ctx.sketch_ids == {}

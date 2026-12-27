@@ -211,8 +211,9 @@ def mark_hidden_sketches(timeline, owners, components):
     the sketch again. `owners` maps a timeline id to the sketch's component; `components` are the
     design's, for a sketch that doesn't name its own."""
     read = {}
+    names = {row["id"]: row["name"] for row in timeline if row.get("kind") == "sketch"}
     for entry in timeline:
-        if entry.get("kind") != "sketch":
+        if entry.get("kind") not in ("sketch", "sketch_3d"):
             continue
         owner = owners.get(entry.get("id")) or (components[0] if len(components) == 1 else None)
         if owner is None:
@@ -220,7 +221,8 @@ def mark_hidden_sketches(timeline, owners, components):
         key = component_key(owner)
         if key not in read:
             read[key] = hidden_sketches(owner)
-        if read[key] and entry["name"] in read[key]:
+        source_name = names.get(entry["id"].removesuffix("_3d"), entry["name"])
+        if read[key] and source_name in read[key]:
             entry["visible"] = False
 
 
@@ -346,11 +348,12 @@ def copied_row(ctx, sid, new_id, step):
 
 
 def extract_sketch(sketch, tid, name, suppressed, ctx):
-    """Return the neutral sketch item and register its entity ids in ctx."""
-    # Sketch coordinates in this exporter are two dimensional. Never discard Z.
-    if bool(getattr(sketch, "is3D", False)):
-        from .features import Unsupported
-        raise Unsupported("a 3D sketch: SolidCraft's sketches are flat")
+    from .sketch_3d import extract
+    return extract(sketch, tid, name, suppressed, ctx, _extract_flat)
+
+
+def _extract_flat(sketch, tid, name, suppressed, ctx):
+    """Read a sketch whose complete geometry has been proved planar."""
     ids = {}
     flat = 1e-7  # cm
 

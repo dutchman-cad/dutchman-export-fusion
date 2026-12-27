@@ -279,7 +279,8 @@ class Part(NS):
         if marker > self.split.at:
             return self.later
         # Each body appears after its own step: Extrude1 is at 1.
-        return [body for n, body in enumerate(self.earlier, 1) if marker > n]
+        shown = [body for n, body in enumerate(self.earlier, 1) if marker > n]
+        return shown + getattr(self, "with_last", []) if marker > len(self.earlier) else shown
 
 
 @pytest.fixture(autouse=True)
@@ -317,6 +318,10 @@ def tool_model(tool, extended=False, before=None, after=None, consumed=False, su
     others = [fakes.timeline_object(extrude(body), f"Extrude{n}") for n, body in enumerate([*before[1:], cutter], 2)]
     if unnamed_cutter:
         others[-1].entity.operation = 0
+        if unnamed_cutter == "with another":  # the step makes a second body, so its name can't be read either
+            second = tool_body(name="Second")
+            second.parentComponent = part
+            part.with_last = [second]
     step = ToolSplit(splittingTool=tool, before=before, after=after, parentComponent=part,
                      isSplittingToolExtended=extended, at=2 + len(others))
     design, _ = box_design([*others, fakes.timeline_object(step, "Split1", suppressed)])
@@ -507,10 +512,17 @@ def test_a_tool_body_name_that_two_bodies_have_is_refused():
     refused(tool_model(cutter), "doesn't name exactly one body")
 
 
-def test_a_tool_body_that_no_step_names_is_refused():
+def test_a_tool_body_that_its_step_does_not_name_gets_the_name_of_the_one_new_body():
     # Extrude2 gives its body no name in the export, as when Fusion doesn't say which one is new.
     model = tool_model(tool_body(), unnamed_cutter=True)
-    refused(model, "Cutter")
+    row = split_row(model)
+    assert (row["kind"], row["tool"]["body"]) == ("split", "Cutter"), row
+    maker = next(row for row in model["timeline"] if row["name"] == "Extrude2")
+    assert (maker["kind"], maker["body_name"]) == ("extrude", "Cutter"), maker
+
+
+def test_a_tool_body_of_a_step_that_makes_two_bodies_is_refused():
+    refused(tool_model(tool_body(), unnamed_cutter="with another"), "Cutter")
 
 
 def test_a_surface_body_to_be_split_is_refused():

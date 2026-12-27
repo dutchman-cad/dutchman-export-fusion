@@ -43,7 +43,7 @@ STEP = {
     "id", "name", "kind", "suppressed", "visible", "operation", "body_name", "targets", "bodies", "features", "faces", "edges",
     # sketches and planes
     "plane", "origin", "x_dir", "y_dir", "normal", "standard", "offset_mm", "lines", "arcs", "circles", "points",
-    "constraints", "dimensions", "start", "end", "construction", "center", "radius_mm", "sweep_deg", "position",
+    "constraints", "dimensions", "start", "end", "construction", "center", "radius_mm", "sweep_deg", "position", "through",
     "splines", "degree", "knots", "weights", "fit_points", "ellipse", "major", "minor_radius", "conic", "apex", "rho",
     "centerline", "relations", "refs", "part", "why", "value", "expression", "parameter", "driven",
     # extrude, revolve, and sweep

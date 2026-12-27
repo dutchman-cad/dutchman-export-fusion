@@ -295,3 +295,8 @@ def test_a_volume_that_only_fusion_states_wrongly_is_no_difference():
     assert len(list(check_rebuild.differences(report))) == 1
     volume["imprecise"] = True
     assert list(check_rebuild.differences(report)) == []
+
+
+def test_spatial_sketch_does_not_count_as_a_body_step():
+    assert not check_rebuild.shapes(dict(kind="sketch_3d"))
+    assert check_rebuild.shapes(dict(kind="sweep"))

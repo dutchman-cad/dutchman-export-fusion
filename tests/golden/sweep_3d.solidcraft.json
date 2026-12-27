@@ -1,0 +1,183 @@
+{
+  "commands": [
+    {
+      "command": "sketch.create",
+      "params": {
+        "plane": "XY",
+        "name": "Sketch1"
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            40,
+            0
+          ]
+        ],
+        "ids": [
+          "l1"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            0
+          ],
+          [
+            40,
+            30
+          ]
+        ],
+        "ids": [
+          "l2"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            40,
+            30
+          ],
+          [
+            0,
+            30
+          ]
+        ],
+        "ids": [
+          "l3"
+        ]
+      }
+    },
+    {
+      "command": "sketch.line",
+      "params": {
+        "points": [
+          [
+            0,
+            30
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ids": [
+          "l4"
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "sketch.create3d",
+      "params": {
+        "name": "Path"
+      }
+    },
+    {
+      "command": "sketch.line3d",
+      "params": {
+        "points": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "command": "sketch.line3d",
+      "params": {
+        "points": [
+          [
+            0,
+            0,
+            3
+          ],
+          [
+            0,
+            0,
+            6
+          ]
+        ]
+      }
+    },
+    {
+      "command": "sketch.line3d",
+      "params": {
+        "points": [
+          [
+            0,
+            0,
+            6
+          ],
+          [
+            0,
+            0,
+            10
+          ]
+        ]
+      }
+    },
+    {
+      "command": "sketch.finish",
+      "params": {}
+    },
+    {
+      "command": "solid.sweep",
+      "params": {
+        "name": "Sweep",
+        "sketch": "Sketch1",
+        "path_sketch": "Path",
+        "path": [
+          {
+            "sketch": "Path",
+            "curve": "w1"
+          },
+          {
+            "sketch": "Path",
+            "curve": "w2"
+          },
+          {
+            "sketch": "Path",
+            "curve": "w3"
+          }
+        ],
+        "orientation": "perpendicular",
+        "operation": "new",
+        "body_name": "Swept",
+        "profiles": [
+          {
+            "curves": [
+              "l1",
+              "l2",
+              "l3",
+              "l4"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

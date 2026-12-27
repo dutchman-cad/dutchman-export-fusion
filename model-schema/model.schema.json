@@ -756,6 +756,7 @@
         "kind": {
           "enum": [
             "sketch",
+            "sketch_3d",
             "extrude",
             "sweep",
             "revolve",
@@ -1083,6 +1084,9 @@
               "minLength": 1
             }
           }
+        },
+        {
+          "$ref": "#/$defs/sketch3d"
         }
       ]
     },
@@ -4096,6 +4100,122 @@
           }
         },
         "additionalProperties": false
+      }
+    },
+    "sketch3d": {
+      "description": "Editable spatial curves and points in the owning part coordinates, in millimeters. Splines are clamped uniform, nonrational control splines of degree min(3, control count - 1). Curve and point ids are w1, w2, and so on in command order. Constraints and dimensions are not carried over.",
+      "required": [
+        "curves",
+        "points"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sketch_3d"
+        },
+        "curves": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "id",
+                  "type",
+                  "points"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "line"
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "items": {
+                      "$ref": "#/$defs/point3"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "id",
+                  "type",
+                  "start",
+                  "through",
+                  "end"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "arc"
+                  },
+                  "start": {
+                    "$ref": "#/$defs/point3"
+                  },
+                  "through": {
+                    "$ref": "#/$defs/point3"
+                  },
+                  "end": {
+                    "$ref": "#/$defs/point3"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "id",
+                  "type",
+                  "points"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "spline"
+                  },
+                  "points": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 500,
+                    "items": {
+                      "$ref": "#/$defs/point3"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "position"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "position": {
+                "$ref": "#/$defs/point3"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
       }
     }
   }

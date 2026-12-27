@@ -9,9 +9,11 @@ A step that can't be exported cuts the part's timeline in the same way: all bodi
 they are just after it, and only the steps after it are exported, on top of those.
 """
 
+import math
 from types import SimpleNamespace
 
 from . import features, full_round, places, stray
+from .bodies import _properties
 from .common import component_key, items, native, token, type_name
 from .joints import occurrence_path
 from .surfaces import ON_BODIES
@@ -30,7 +32,7 @@ _SHARED_COMBINES = {"CombineFeature"}  # divided by combine_across
 _SHARED_BODIES = {"MoveFeature"}        # each part gets the move of its own bodies, checked where they stand after it
 
 # Rows that neither use nor make a solid.
-_NO_BODY = {"sketch", "construction_plane", "empty_base", "base_wire", "base_mesh", "unsupported"}
+_NO_BODY = {"sketch", "sketch_3d", "construction_plane", "empty_base", "base_wire", "base_mesh", "unsupported"}
 # Rows that use bodies and never make one. The emitter skips them by name when a body is unknown.
 _ONLY_USE = {"move", "remove"}
 
@@ -172,7 +174,7 @@ def _sketch_ids(entry):
         return set()
     if entry["kind"] == "base_wire":
         return {sketch["id"] for sketch in entry["sketches"]}
-    return {entry["id"]} if entry["kind"] == "sketch" else set()
+    return {entry["id"]} if entry["kind"] in ("sketch", "sketch_3d") else set()
 
 
 def _named_inputs(entry):
@@ -184,6 +186,8 @@ def _named_inputs(entry):
         names += owner.get("tools") or []
         if _operation(entry) != "new":
             names += owner.get("targets") or []
+    names += [entry.get("_copies")]
+    names += entry.get("_owners") or []
     faces = entry.get("source_faces") or []
     copies = {face["body_name"] for face in faces}  # thicken makes these itself
     names += [face["body"] for face in faces]
@@ -234,6 +238,67 @@ def _named_by(entry):
     return names - {None, ""}
 
 
+def _body_measure(body):
+    """Plain numbers only: Fusion objects become stale when the marker moves. An unreadable
+    measurement never proves a rename. Lengths stay in Fusion's cm for this comparison."""
+    try:
+        props, box = _properties(body), body.boundingBox
+        point = lambda p: (float(p.x), float(p.y), float(p.z))
+        values = (float(props.volume), float(props.area), *point(props.centerOfMass),
+                  *point(box.minPoint), *point(box.maxPoint))
+        counts = (len(items(body.faces)), len(items(body.edges)))
+        if values[0] > 0 and values[1] > 0 and all(map(math.isfinite, values)):
+            return values, counts
+    except Exception:
+        pass
+    return None
+
+
+def _same_measure(first, second):
+    return (first is not None and second is not None and first[1] == second[1]
+            and all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+                    for a, b in zip(first[0], second[0])))
+
+
+def _doubled(timeline):
+    """The (row, holder of its body name) of steps that make a new body each and state the same name. Fusion
+    gives the body of an earlier step the name of the one that it was joined to later. A name that a step
+    works on between the two makers is left alone, because that step meant the first body."""
+    made, used = {}, set()
+    for row in timeline:
+        if row.get("suppressed"):
+            continue
+        owner = row if "body_name" in row else row.get("parameters", {})
+        name = owner.get("body_name")
+        for one in _named_inputs(row):
+            if len(made.get(one, ())) == 1:
+                used.add(one)
+        if name and _makes_only(row):
+            made.setdefault(name, []).append((row, owner))
+    return [one for name, rows in made.items() if len(rows) == 2 and name not in used for one in rows]
+
+
+def _replace_inputs(entry, names):
+    """Change body references alone, never a step, sketch, or newly made body's name."""
+    if not names:
+        return
+    for key in ("body", "target", "bodies", "tools", "targets", "surface_bodies", "_copies", "_owners"):
+        value = entry.get(key)
+        if isinstance(value, str):
+            entry[key] = names.get(value, value)
+        elif isinstance(value, list):
+            entry[key] = [names.get(name, name) for name in value]
+    for key in ("parameters", "tool", "extent"):
+        if isinstance(entry.get(key), dict):
+            _replace_inputs(entry[key], names)
+    for face in entry.get("source_faces", []):
+        _replace_inputs(face, names)
+    if "_split" in entry:
+        split = entry["_split"]
+        split["bodies"] = [(names.get(body, body), *rest) for body, *rest in split["bodies"]]
+        split["tool"] = names.get(split["tool"], split["tool"])
+
+
 class StartShapes:
     """Follows the bodies of one part along its timeline."""
 
@@ -255,6 +320,119 @@ class StartShapes:
         self.lent = set()    # names given to stored tools of other components
         self.notes = []
         self.cut = None      # the last step that can't be exported, when the part is cut behind it
+        self.stopped = None  # (name, reason) of the last such step, also when nothing after it is left
+        self.body_reads = {}  # on-demand before/after readings, including failures, by maker id
+        self.body_aliases = {}  # a later Fusion name -> the name already given to the exported maker
+
+    def _in_time(self):
+        from . import versions
+        until = getattr(self.ctx, "until", None)
+        return until is None or versions.now() <= until
+
+    def _new_body(self, row, tobj):
+        """Read an earlier maker at most once, and only when a later input has no name in the export.
+        A step that makes several bodies cannot give its one body_name to any one of them."""
+        key = row["id"].split("_")[0]
+        if key not in self.body_reads:
+            self.body_reads[key] = None
+            if not self._in_time() or not self.roll(tobj, True):
+                return None
+            before = self._names()
+            if before is None or not self._in_time() or not self.roll(tobj, False):
+                return None
+            after = self._present()
+            if after is None or not self._in_time():
+                return None
+            names = [_name(body) for body in after]
+            if not all(names) or len(names) != len(set(names)):
+                return None
+            new = [body for body, name in zip(after, names) if name not in before]
+            if len(new) == 1:
+                self.body_reads[key] = (_name(new[0]), _body_measure(new[0]))
+        return self.body_reads[key]
+
+    def resolve_bodies(self, tobj, entry, timeline):
+        """Recover missing maker names on demand. On a rename, exactly one unchanged measured pair
+        must fit. All marker moves finish before any exported row is changed."""
+        self.body_name_moved = False
+        if self.read_only or self.component is None or entry.get("suppressed"):
+            return
+        known = self.named_bodies(timeline)
+        aliases = {name: export for name, export in self.body_aliases.items()
+                   if name not in known and export in known}
+        _replace_inputs(entry, aliases)
+        unknown = set(_named_inputs(entry)) - known
+        if not unknown or not self._in_time():
+            return
+        earlier = {row.entry["id"].split("_")[0]: row.tobj for row in self.rows}
+        candidates = []
+        for row in timeline[self.cut.row if self.active() else 0:]:
+            owner = row if "body_name" in row else row.get("parameters", {})
+            key = row["id"].split("_")[0]
+            standalone_join = (_operation(row) == "join" and row["kind"] in
+                               ("extrude", "revolve", "sweep", "loft") and not _named_inputs(row))
+            if (key in earlier and not row.get("suppressed") and "body_name" in owner
+                    and not owner["body_name"] and not features.named_bodies([row])
+                    and (_makes_only(row) or _operation(row) == "new" or standalone_join)):
+                candidates.append((row, owner, earlier[key]))
+        doubled = [] if candidates else _doubled(timeline[self.cut.row if self.active() else 0:])
+        candidates += [(row, owner, earlier[row["id"].split("_")[0]]) for row, owner in doubled
+                       if row["id"].split("_")[0] in earlier]
+        if not candidates:
+            return
+        try:
+            marker = self.timeline.markerPosition
+        except Exception:
+            return
+        readings, current = [], {}
+        try:
+            # The consumer is read just before it, even for a reader that needs its result.
+            self.body_name_moved = True
+            if not self._in_time() or not self.roll(tobj, True):
+                return
+            for body in self._present() or []:
+                if not self._in_time():
+                    return
+                name = _name(body)
+                if name in unknown:
+                    current.setdefault(name, []).append(_body_measure(body))
+            for row, owner, maker in candidates:
+                if not self._in_time():
+                    return
+                readings.append((row, owner, self._new_body(row, maker)))
+        except Exception:
+            return  # keep the existing refusal when Fusion can't prove the name
+        finally:
+            self.timeline.markerPosition = marker
+        if not self._in_time():
+            return
+        reserved = set().union(known, *(features.named_bodies([row]) for row in timeline))
+        pairs = []
+        for name in sorted(unknown):
+            if not self._in_time():
+                return
+            exact = [(row, owner, read) for row, owner, read in readings if read and read[0] == name]
+            if exact:
+                fitting = exact
+            elif len(current.get(name, [])) == 1 and all(read for _, _, read in readings):
+                fitting = [(row, owner, read) for row, owner, read in readings
+                           if _same_measure(read[1], current[name][0])]
+            else:
+                fitting = []
+            pairs.extend((name, row, owner, read[0]) for row, owner, read in fitting)
+        for name, row, owner, export in pairs:
+            if doubled:  # its own name is the other maker's as well, so it takes the one that the step uses
+                export = name
+            if (export in reserved or (owner["body_name"] and not doubled)
+                    or sum(other == name for other, _, _, _ in pairs) != 1
+                    or sum(other is row for _, other, _, _ in pairs) != 1):
+                continue
+            owner["body_name"] = export
+            reserved.add(export)
+            self.made.add(name)  # prepare must not store the renamed body as an outside shape
+            if name != export:
+                self.body_aliases[name] = export
+                _replace_inputs(entry, {name: export})
 
     def standing(self, share):
         """What a note about a step of another component adds."""
@@ -348,9 +526,11 @@ class StartShapes:
 
     def cut_after(self, tobj, tid, name, reason, row):
         """Begin again behind a step that can't be exported. Its rows end before index `row`."""
+        self.stopped = (name, reason)
         self.cut = SimpleNamespace(tobj=tobj, tid=tid, name=name, reason=reason, row=row,
                                    names=None, start=None, why=None, place=self.ctx.place)
         self.rows, self.made, self.stored, self.notes = [], set(), set(), []
+        self.body_aliases = {}
 
     def _bodies_at_cut(self):
         if self.component is None:

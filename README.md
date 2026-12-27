@@ -31,11 +31,12 @@ path sketches are captured before the sweep. Model edges with exact line, circul
 arc, or supported planar clamped spline geometry are captured as auxiliary sketch
 curves; these snapshots do not modify the source body. Spatial spline edges,
 periodic splines, helices, and other unsupported geometry retain named refusals.
-Curves on independent planes can form an exact nonplanar chain. 3D sketches are
-refused before their coordinates can be flattened. SolidCraft 0.61's `solid.sweep`
-schema accepts sketch-curve references or picks on existing body edges; it has no
-direct spatial spline or helix input. Base wire snapshots do not create a body
-whose edges could be picked.
+Curves on independent planes can form an exact nonplanar chain. Editable 3D sketches
+carry lines, circular arcs, points, and exact uniform control splines into sweep paths
+and loft rails or center lines. Flat outlines of mixed sketches stay usable as profiles.
+Spatial constraints and dimensions aren't carried over yet; unsupported curves are named.
+SolidCraft's `solid.sweep` takes sketch-curve references or picks on existing body edges.
+Base wire snapshots do not create a body whose edges could be picked.
 
 SolidCraft 0.61 supports perpendicular and parallel orientation and twist through
 ±1440 degrees. The exporter preserves these options. A sweep over a part of its

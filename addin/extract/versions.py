@@ -149,7 +149,7 @@ class Marks:
 
     def _row(self, row):
         """A sketch as it is now: later steps and the end of the reading can still change it."""
-        if row.get("kind") != "sketch":
+        if row.get("kind") not in ("sketch", "sketch_3d"):
             return row
         known = self._sketches.get(row["id"])
         if known is None or known != row:
@@ -186,8 +186,8 @@ def resume(ctx, mark):
     """Give `ctx` what the first reading knew at `mark`. Returns the rows up to there."""
     for key, value in mark.state.items():
         setattr(ctx, key, _copied(value))
-    timeline = [copy.deepcopy(row) if row.get("kind") == "sketch" else row for row in mark.timeline]
-    own = {row["id"]: row for row in timeline if row.get("kind") == "sketch"}
+    timeline = [copy.deepcopy(row) if row.get("kind") in ("sketch", "sketch_3d") else row for row in mark.timeline]
+    own = {row["id"]: row for row in timeline if row.get("kind") in ("sketch", "sketch_3d")}
     ctx.sketch_entries = {sid: own.get(sid, row) for sid, row in ctx.sketch_entries.items()}
     ctx.warnings.extend(mark.warnings)
     return timeline
@@ -310,6 +310,13 @@ def _trial_time(took):
     return max(min(TIMES * max(took, 1.0), LONGEST), min(TRY_TIMES * took, TRY_LONGEST))
 
 
+def _what_stopped(ctx):
+    """The step that a trial's stored shape stands behind, and why. The first reading can stop at the same
+    step for another reason, or not say anything about it."""
+    name, reason = getattr(getattr(ctx, "starts", None), "stopped", None) or (None, None)
+    return f": in that reading, {name} is refused: {reason}" if name and reason else ""
+
+
 def _read_trial(each, budget):
     """Read a part once more with the most likely reading of the steps that Fusion doesn't prove, and put
     that under "trial" when it has more steps. Whatever goes wrong here costs only the trial."""
@@ -331,7 +338,7 @@ def _read_trial(each, budget):
         elif reading.ctx.tried:
             part["warnings"].append(f"Info: {each.name}: trying the most likely reading of "
                                     f"{', '.join(reading.ctx.tried)} keeps no more steps editable, because a step "
-                                    "after it can't be exported")
+                                    f"after it can't be exported{_what_stopped(reading.ctx)}")
         else:
             part["warnings"].append(f"Info: {each.name}: its steps that Fusion doesn't prove couldn't be tried: "
                                     "an earlier step can't be exported")

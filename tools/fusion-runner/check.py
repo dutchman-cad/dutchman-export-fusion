@@ -88,7 +88,7 @@ def read_json(path):
 # What the exporter writes in place of a step, or beside one
 
 # Everything else shapes a body, so a kind added later is counted until someone lists it here.
-NO_SHAPE = {"sketch", "construction_plane", "empty_base", "base_wire"}
+NO_SHAPE = {"sketch", "sketch_3d", "construction_plane", "empty_base", "base_wire"}
 # Finished shape kept in place of steps. It is compared, but it is not a rebuilt step.
 STORED = {"base_step", "base_mesh"}
 # The source types of refused rows that shape nothing.
@@ -899,7 +899,7 @@ def sketch_items(document):
     for item in document.get("timeline") or []:
         if item.get("suppressed"):
             continue
-        if item.get("kind") == "sketch":
+        if item.get("kind") in ("sketch", "sketch_3d"):
             yield item["name"], item.get("visible")
         elif item.get("kind") == "base_wire":
             for sketch in item.get("sketches") or []:

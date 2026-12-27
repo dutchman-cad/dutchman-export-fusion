@@ -257,6 +257,15 @@ def _settle_primitive(timeline, obj, marker, component, entry, operand, read_onl
     return changed
 
 
+def _append_sketch(timeline, row, ctx):
+    more = row.pop("_more_sketches", [])
+    timeline.append(row)
+    ctx.sketch_entries[row["id"]] = row
+    for extra in more:
+        timeline.append(extra)
+        ctx.sketch_entries[extra["id"]] = extra
+
+
 def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
     # Linked designs are evaluated at their own end; never roll their timeline.
     # With a `mark` of versions.py, only what stands behind its step is read.
@@ -393,7 +402,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                              "it was read at the timeline marker, where it is the same")
             if ftype == "Sketch":
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
-                timeline.append(entry)
+                _append_sketch(timeline, entry, ctx)
                 ctx.sketch_entries[tid] = entry
             elif ftype in ("JointOrigin", "Joint", "AsBuiltJoint", "Snapshot", "ConstructionAxis", "ConstructionPoint"):
                 ctx.warn(f"Info: {name}: {ftype} carries no geometry; skipped")
@@ -422,12 +431,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         snapshot = features.input_sketch(entity, raw, parent, tid + "_profile", name,
                                                          "profile sketch", ctx, read_only, suppressed)
                         if snapshot:
-                            timeline.append(snapshot)
+                            _append_sketch(timeline, snapshot, ctx)
                             ctx.sketch_entries[snapshot["id"]] = snapshot
                 if ftype == "FlangeFeature" and not suppressed:
                     carried = features.carried_base_sketch(features.Reads(entity), tid + "_profile", ctx, read_only)
                     if carried:
-                        timeline.append(carried)
+                        _append_sketch(timeline, carried, ctx)
                         ctx.sketch_entries[carried["id"]] = carried
                 if ftype == "SweepFeature" and not suppressed:
                     # A path sketch may not have its own earlier timeline entry.
@@ -443,7 +452,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                             snapshot = features.input_sketch(entity, curve, parent, sid, name, what, ctx,
                                                              read_only, suppressed)
                             if snapshot:
-                                timeline.append(snapshot)
+                                _append_sketch(timeline, snapshot, ctx)
                                 ctx.sketch_entries[snapshot["id"]] = snapshot
                 ctx.named_bodies = starts.named_bodies(timeline)
                 if share is not None:
@@ -602,13 +611,21 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_pattern" in entry and not suppressed and not read_only:
                     features.note_pattern_bodies(entity, entry, entry["_pattern"])
                 for snapshot in entry.pop("_path_sketches", []):
-                    timeline.append(snapshot)
+                    _append_sketch(timeline, snapshot, ctx)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
                 starts.check_references(entity, entry, timeline)
                 if "_feature_mirror" in entry:
                     starts.check_references(entity, entry["_feature_mirror"], timeline)
                     if "_derived" not in entry:
                         features.settle_copied_bodies(entity, entry["_feature_mirror"], ctx)
+                starts.resolve_bodies(tobj, entry, timeline)
+                if starts.body_name_moved:
+                    entity = native(tobj.entity)
+                for step in entry.get("_more_steps", []):
+                    starts.resolve_bodies(tobj, step, timeline)
+                    if starts.body_name_moved:
+                        entity = native(tobj.entity)
+                ctx.named_bodies = starts.named_bodies(timeline)
                 start = None if refused else starts.prepare(
                     tobj, entity, tid, name, entry, ftype in _READ_AFTER, changed)
                 if start is SKIP:
@@ -654,7 +671,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                              "the whole profile, so it is exported as a distance")
                 if "_sweep" in entry:
                     for snapshot in sweep_kinds.settle(finished("where it ends"), entry, entry.pop("_sweep"), ctx):
-                        timeline.append(snapshot)
+                        _append_sketch(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                 frame, last = entry.pop("_ends_on_model", None), entry.pop("_last_faces", None)
                 if frame and not suppressed:
@@ -681,7 +698,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     snapshot = extrude_taper.settle(finished("which way its side faces lean"), entry,
                                                     leaning, ctx.sketch_entries[entry["sketch"]]["plane"])
                     if snapshot:
-                        timeline.append(snapshot)
+                        _append_sketch(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                         ctx.warn(f"Info: {name}: with its taper it starts away from its sketch, so it is exported "
                                  "from the outline it has there, which doesn't follow the sketch")
@@ -695,7 +712,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_contour" in entry:
                     snapshot = contour_flange.settle(finished("its sheet metal rule and faces"), entry, ctx)
                     if snapshot:
-                        timeline.append(snapshot)
+                        _append_sketch(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                 if "_width" in entry and not suppressed:
                     # The bend that shows its width and its place only exists after the feature.
@@ -723,7 +740,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_merge" in entry:
                     snapshot = features.settle_merge(finished("whether its face merged"), entry, entry.pop("_merge"))
                     if snapshot:
-                        timeline.append(snapshot)
+                        _append_sketch(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                         ctx.warn(f"Info: {name}: the face it moves merges with another one, so it is exported as "
                                  "an extrude of that face")
@@ -803,7 +820,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_arc_split" in entry:
                     snapshot = features.settle_split_arc(finished("the pieces it made"), entry)
                     if snapshot:
-                        timeline.append(snapshot)
+                        _append_sketch(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                 if "_scale" in entry:
                     features.settle_scale(finished("the bodies it scaled"), entry)
