@@ -16,7 +16,8 @@ SECRETS = ("Secret bracket", "Clip arm", "Rounding of the lid", "Lid", "depth_of
 def plane_face(at, area, normal=(0, 0, 1), edges=()):
     half = area ** .5 / 2
     return NS(objectType="adsk::fusion::BRepFace", tempId=round(1000 * area + at[2]), pointOnFace=pt(*at), area=area,
-              isParamReversed=False, edges=list(edges), geometry=curve3d("Plane", normal=pt(*normal), origin=pt(*at)),
+              centroid=pt(*at), isParamReversed=False, edges=list(edges),
+              geometry=curve3d("Plane", normal=pt(*normal), origin=pt(*at)),
               boundingBox=NS(minPoint=pt(at[0] - half, at[1] - half, at[2]), maxPoint=pt(at[0] + half, at[1] + half, at[2])))
 
 

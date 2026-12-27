@@ -298,7 +298,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         if entry["suppressed"]:
             return
         if not read_only and versions.WITHOUT not in entry["reason"]:
-            describe.note(design, getattr(tobj, "index", ctx.place), entry["name"], entry["fusion_type"], entry["reason"])
+            describe.note(design, getattr(tobj, "index", ctx.place), entry["name"], entry["fusion_type"], entry["reason"],
+                          starts.component)
         if kept:
             ctx.warn(f"Info: {entry['name']}: it failed in Fusion, but it can't be left out: {kept}"
                      if health == failed_step.FAILED else
@@ -417,7 +418,15 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 n -= 1
                 continue
             elif ftype in _FEATURES:
-                ctx.home = starts.borrowed(share, entity, ftype)
+                uncomputed_try = False
+                setup_refusal = None
+                try:
+                    ctx.home = starts.borrowed(share, entity, ftype)
+                except (features.Unsupported, AttributeError, RuntimeError, TypeError, ValueError) as why:
+                    if ftype != "ExtrudeFeature" or suppressed or health != failed_step.NOT_COMPUTED or read_only:
+                        raise
+                    # Local result faces need neither the unread operation nor a carried sketch.
+                    setup_refusal = features.LostInput(str(why))
                 lost = None  # why an extrude has no profile, when its faces may stand in for it
                 cached_profile = False
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
@@ -461,8 +470,13 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                 ctx.sketch_entries[snapshot["id"]] = snapshot
                 ctx.named_bodies = starts.named_bodies(timeline)
                 if share is not None:
-                    ctx.own_part = starts.check_shared(share, tobj, ftype, ctx.home is not None)
-                    ctx.cut_bodies = starts.changed_bodies() or None
+                    try:
+                        ctx.own_part = starts.check_shared(share, tobj, ftype, ctx.home is not None)
+                        ctx.cut_bodies = starts.changed_bodies() or None
+                    except features.Unsupported as why:
+                        if ftype != "ExtrudeFeature" or suppressed or health != failed_step.NOT_COMPUTED or read_only:
+                            raise
+                        setup_refusal = features.LostInput(str(why))
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component
                 ctx.placement_ways = None
@@ -479,6 +493,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         entity = native(tobj.entity)
                 timeline.extend(ctx.face_volume_rows)
                 try:
+                    if setup_refusal is not None:
+                        raise setup_refusal
                     entry = (unread.start_extrude(features.Reads(entity), tid, name, lost, ctx, share is not None)
                              if lost else
                              unpicked_mirror.read(entity, tid, name, ctx, done, _FEATURES[ftype])
@@ -501,12 +517,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         features.check_copied_sketches(entity, _named_sketches(entry), ctx, suppressed)
                     if not suppressed:  # again below, for names that only the result shows
                         features.check_mirror_links(entry, ctx)
-                except features.Unread as uncomputed_refusal:
+                except features.LostInput as uncomputed_refusal:
                     if (ftype != "ExtrudeFeature" or suppressed
                             or not failed_step.failed(tobj, failed_step.NOT_COMPUTED)):
                         raise
                     from . import uncomputed_extrude
-                    entry = uncomputed_extrude.read(entity, tid, name, ctx, starts, tobj, share, uncomputed_refusal)
+                    entry = uncomputed_extrude.read(entity, tid, name, ctx, starts, tobj, share, uncomputed_refusal,
+                                                   faces_only=setup_refusal is not None)
+                    uncomputed_try = True
                 except features.NothingHere:
                     # Fusion lists the edges of one component only. Work out this part's.
                     if not ctx.cut_bodies:
@@ -544,7 +562,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
                 ctx.step_files += sum(len(row.get("step_bodies", ())) for row in (entry, *entry.get("_more_steps", [])))
-                changed, operand = [entry["_on_body"]] if "_on_body" in entry else None, entry.pop("_operand", None)
+                changed = (entry.get("targets") if uncomputed_try else
+                           [entry["_on_body"]] if "_on_body" in entry else None)
+                operand = entry.pop("_operand", None)
                 if ftype == "CombineFeature" and not suppressed:
                     part = combine_across.divide(starts, entity, entry, share, ctx, ctx.named_bodies)
                     if part is None:
@@ -936,7 +956,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 # A step shared between parts may have its faces in another component than its sketch.
                 if (ftype == "ExtrudeFeature" and i in troubles and not suppressed and not read_only
-                        and not lost and share is None and ctx.home is None):
+                        and not lost and not uncomputed_try and share is None and ctx.home is None):
                     row = next(iter(entry.get("_path_sketches", [])), None) or ctx.sketch_entries.get(entry.get("sketch"))
                     if row and features.side_without_curve(finished("the faces it made"), entry, row):
                         raise _lost_profile(troubles[i])

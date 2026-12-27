@@ -867,7 +867,8 @@ class Counted:
         self.count = count
 
     def __iter__(self):
-        return iter([NS() for _ in range(self.count)])
+        return iter([obj('BRepFace', geometry=obj('Plane'), area=1, centroid=pt(0, 0, 0),
+                         boundingBox=NS(minPoint=pt(0, 0, 0), maxPoint=pt(1, 1, 0))) for _ in range(self.count)])
 
     def item(self, index):
         return list(self)[index]
@@ -2087,11 +2088,65 @@ def test_an_uncomputed_step_costs_only_the_part_that_it_changes(health, said):
     plate = exported(design)
     assert kinds(plate) == ['base_step']
     assert volumes(plate['timeline'][0]) == [('Body1', str(At(3.9, 5)))]
-    assert any(f"{said}, but it can't be left out: it changes bodies of several components" in note
+    assert any(f"{said}, but it can't be left out: it changes Body1" in note
                for note in plate['warnings'])
 
 
+@pytest.mark.parametrize('changes', [(True, False), (True, True), (False, False)])
+def test_uncomputed_step_is_left_out_separately_in_each_part(changes):
+    design = two_parts(lambda body: failing()(body)[1],
+                       plate_after=3.5 if changes[0] else None, arm_after=2.5 if changes[1] else None)
+    for name in ('Plate', 'Arm'):
+        design.body(name, 'Body1').boundingBox = NS(minPoint=pt(0, -1, -1), maxPoint=pt(10, 1, 1))
+        design.body(name, 'Body1').vertices = Counted(8)
+        design.shapes[name, 'Body1'] = lambda marker: (Counted(12), Counted(6))
+    for *_, changed_bodies in design.steps:
+        changed_bodies.update({key: At(volume, 5) for key, volume in changed_bodies.items()})
+    marked(design, 'Step1', 4)
+    for name, changed in zip(('Plate', 'Arm'), changes):
+        part = exported(design, name)
+        assert kinds(part) == (['base_step'] if changed else ['sketch', 'extrude'])
+        if changed or name == 'Arm' or any(changes):
+            assert any(('but it can\'t be left out' if changed else 'so it is left out') in note
+                       for note in part['warnings'])
+
+
 TURNED = (0, -1, 0, 7, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)  # a quarter turn about Z, and moved
+
+
+@pytest.mark.parametrize('cells', [CELLS, TURNED])
+def test_each_changed_part_gets_a_trial_from_its_own_faces(cells):
+    from test_unread import Refusing
+    feature = Refusing(obj('ExtrudeFeature', isSolid=True, hasTwoExtents=False, isThinExtrude=False),
+                       'operation', 'profile')
+    design = two_parts(lambda body: feature)
+    design.root.occurrences[0].transform2 = NS(asArray=lambda: cells)
+    def cap(x):
+        corners = [pt(x, y, z) for y, z in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))]
+        edges = [NS(geometry=obj('Line3D', startPoint=a, endPoint=b))
+                 for a, b in zip(corners, corners[1:] + corners[:1])]
+        return obj('BRepFace', geometry=obj('Plane', normal=pt(1, 0, 0), origin=pt(x, 0, 0)),
+                   area=1., centroid=pt(x, 0, 0), pointOnFace=pt(x, 0, 0),
+                   boundingBox=NS(minPoint=pt(x, -.5, -.5), maxPoint=pt(x, .5, .5)),
+                   loops=[NS(isOuter=True, edges=edges)])
+    for *_, changes in design.steps:
+        changes.update({key: At(volume, 5 if volume in (3, 4) else
+                                ((4 if key[0] == 'Plate' else 3) * 5 - .1 * 7.05) / volume)
+                        for key, volume in changes.items()})
+    for name in ('Plate', 'Arm'):
+        design.body(name, 'Body1').boundingBox = NS(minPoint=pt(0, -1, -1), maxPoint=pt(10, 1, 1))
+        design.body(name, 'Body1').vertices = Counted(8)
+        design.shapes[name, 'Body1'] = lambda marker: (Counted(12), [cap(8 if marker <= 4 else 7)])
+    marked(design, 'Step1', 4)
+    for name in ('Plate', 'Arm'):
+        part = exported(design, name)
+        assert kinds(part) == ['base_step']
+        assert 'trial' in part, part['warnings']
+        trial = part['trial']
+        assert trial['tries'] == ['Step1']
+        assert kinds(trial) == ['sketch', 'extrude', 'sketch', 'extrude']
+        assert trial['timeline'][-1]['operation'] == 'cut'
+        assert trial['timeline'][-1]['targets'] == ['Body1']
 
 
 @pytest.mark.parametrize('cells, went', [(CELLS, (2, 0)), (TURNED, (0, -2)), (TURNED, (2, 0))])
