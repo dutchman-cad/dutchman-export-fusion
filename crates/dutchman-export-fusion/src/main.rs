@@ -2196,6 +2196,7 @@ echo '{"bodies":['"$bodies"']}'
             {
                 part.as_object_mut().unwrap().remove("tries");
             }
+            made.model["check"].as_object_mut().unwrap().remove("tries");
             made
         };
         let made = same_after(
