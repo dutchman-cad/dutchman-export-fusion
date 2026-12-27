@@ -613,7 +613,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 for snapshot in entry.pop("_path_sketches", []):
                     _append_sketch(timeline, snapshot, ctx)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
-                starts.check_references(entity, entry, timeline)
+                # Independent face-hole seeds belong to this step and are only
+                # appended once its placement has passed. A stored start must
+                # nevertheless see them while checking the pattern's inputs.
+                starts.check_references(entity, entry, timeline + ctx.face_hole_rows)
                 if "_feature_mirror" in entry:
                     starts.check_references(entity, entry["_feature_mirror"], timeline)
                     if "_derived" not in entry:
