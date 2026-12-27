@@ -253,15 +253,6 @@ straight edges, flat parallel sides square to the wall, and flat ends square to 
 Other picked edges keep their radii in an ordinary fillet after the pair. Curved edges, tapered
 walls, different end planes, and corners shared with another picked edge get no such reading.
 A cut cannot reproduce a concave round that adds material; those steps keep their existing tries.
-For a convex and a concave edge on a low flat wall, a further trial reads the two axes from
-the finished cylinders, never from a predicted position. Each cylinder must have its picked radius,
-touch its own flat outer face, and touch the other cylinder, with exactly one matching pair for
-every wall. The outer faces may be nonparallel, and the wall may lean. All three faces must be
-single rectangular strips between the same flat end planes square to the edges. Tangent points
-must fit on the original outer faces. Exact line-circle intersections split the S-curve and the
-old outline into closed profiles: a join and a cut on the pair's body, omitting regions with
-next to no area. Several independent pairs and ordinary free edges can share one step; no new
-offer is made for a shared picked edge or corner, for different ends, or when a cylinder is missing or not clear.
 These new readings are never used on the first reading of the part.
 
 A way is only kept when the finished bodies match Fusion's volume, area, and box. The report then names
