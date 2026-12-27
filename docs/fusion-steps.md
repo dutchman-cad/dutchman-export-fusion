@@ -508,7 +508,7 @@ A construction plane, or a flat face that is extended, cuts along the whole plan
 
 When a plane cuts a body into three pieces, a point finds the piece that keeps the name. SolidCraft makes the other two in the order in which their material was built. Fusion doesn't state that order, so both are tried, and one is kept only when the rebuilt part matches.
 
-A cut or intersect can leave separate pieces inside one body. When its lump count can be read just after the step, the pieces get unused names and are joined with `touching: "one_body"`. If the very next step is a plane split that leaves three bodies from two such pieces, the pieces stay apart instead. Boxes relative to the plane and readable lump volumes identify the untouched piece. The two naming orders are tried; if the untouched piece is uncertain, up to four ways are tried. Each is kept only when the rebuilt part matches. Missing optional readings keep the earlier translation.
+A cut or intersect can leave separate pieces inside one body. When its lump count can be read just after the step, the pieces get unused names. A join with `touching: "one_body"` then puts them back into one body. If the very next step is a plane split that leaves three bodies from two such pieces, the pieces stay apart instead. Boxes relative to the plane and readable lump volumes identify the untouched piece. The two naming orders are tried; if the untouched piece is uncertain, up to four ways are tried. Each is kept only when the rebuilt part matches. Missing optional readings keep the earlier translation.
 
 Offset Faces trials can include up to four selections, with fewer explicitly moved faces first.
 Surviving offset surfaces and tangent edge neighbors suggest these selections; they do not
