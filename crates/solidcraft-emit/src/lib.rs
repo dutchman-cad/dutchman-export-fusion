@@ -511,6 +511,20 @@ fn other_piece<'a>(item: &'a Value, name: &str, body: &str) -> Result<&'a str, S
     Ok(other)
 }
 
+/// The names of the two pieces that a split in three doesn't leave under the body's own name, in the
+/// order in which SolidCraft makes them.
+fn two_other_pieces<'a>(item: &'a Value, name: &str, body: &str) -> Result<Vec<&'a str>, String> {
+    let others: Vec<&str> = arr_of(item, "result_bodies")
+        .iter()
+        .filter_map(|result| str_of(result, "name"))
+        .filter(|made| *made != body)
+        .collect();
+    match others.as_slice() {
+        [first, second] if first != second => Ok(others),
+        _ => Err(format!("{name}: a split in three needs three named pieces")),
+    }
+}
+
 /// A split that states which piece keeps the body's name: by a face of a body, by a whole surface
 /// body, or by a plane.
 fn emit_named_split(
@@ -520,9 +534,16 @@ fn emit_named_split(
 ) -> Result<(), String> {
     let name = need_str(item, "name", "split")?;
     let body = need_str(item, "body", name)?;
-    let other = other_piece(item, name, body)?;
-    let mut params = json!({"body": body, "keep_name_at": need_val(item, "keep_name_at", name)?,
-        "body_name": other});
+    let mut params = json!({"body": body, "keep_name_at": need_val(item, "keep_name_at", name)?});
+    let others = if item.get("plane").is_some() && arr_of(item, "result_bodies").len() == 3 {
+        let others = two_other_pieces(item, name, body)?;
+        params["body_names"] = json!(others);
+        others
+    } else {
+        let other = other_piece(item, name, body)?;
+        params["body_name"] = json!(other);
+        vec![other]
+    };
     match (item.get("tool"), item.get("plane")) {
         (Some(tool), None) => {
             let sheet = need_str(item, "tool_sheet", name)?;
@@ -540,12 +561,12 @@ fn emit_named_split(
             ))
         }
     }
-    if named_bodies.contains(other) {
+    if others.iter().any(|other| named_bodies.contains(*other)) {
         return Err(format!("{name}: input or result body identity collision"));
     }
     out.push(cmd("solid.split_body", params));
     named_bodies.insert(body.to_string());
-    named_bodies.insert(other.to_string());
+    named_bodies.extend(others.iter().map(|other| other.to_string()));
     Ok(())
 }
 
@@ -698,7 +719,8 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
             .map(|n| n as usize),
     };
     match command["command"].as_str().unwrap_or("") {
-        "solid.split_body" => Makes::Copies(Some(1)),
+        // A split in three states both new names; every other split makes one new piece.
+        "solid.split_body" => Makes::Copies(Some(arr_of(params, "body_names").len().max(1))),
         "solid.move" if sources > 0 && is_true("copy") => Makes::Copies(Some(sources)),
         "solid.mirror" if sources > 0 && !is_true("combine") => Makes::Copies(Some(sources)),
         "solid.pattern.rectangular" | "solid.pattern.circular" | "solid.pattern.path"
@@ -7162,6 +7184,23 @@ mod body_name_tests {
     }
 
     #[test]
+    fn a_plane_split_in_three_names_both_other_pieces_in_their_order() {
+        let split = |names: [&str; 3]| {
+            let item = json!({"name": "Split1", "body": "Body1", "keep_name_at": [1.0, 2.0, 3.0],
+                "plane": {"origin": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
+                "result_bodies": names.map(|name| json!({"name": name}))});
+            let (mut named, mut out) = (HashSet::new(), Vec::new());
+            emit_named_split(&item, &mut named, &mut out).map(|()| (named, out))
+        };
+        let (named, out) = split(["Body1", "Body3", "Body2"]).expect("split");
+        assert_eq!(out[0]["params"]["body_names"], json!(["Body3", "Body2"]));
+        assert!(out[0]["params"].get("body_name").is_none());
+        assert_eq!(named.len(), 3);
+        assert!(split(["Body1", "Body2", "Body2"]).is_err());
+        assert!(split(["Body4", "Body3", "Body2"]).is_err());
+    }
+
+    #[test]
     fn a_named_split_needs_one_tool_and_two_pieces() {
         let plane = json!({"origin": [0.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]});
         let tool = json!({"body": "Cutter", "point": [4.0, 5.0, 6.0]});
@@ -7432,6 +7471,31 @@ mod body_name_tests {
         assert_eq!(
             renames[2],
             json!({"body": "__split_2_1 (Part)", "name": "Block (Part)"})
+        );
+    }
+
+    #[test]
+    fn each_piece_of_a_split_in_three_can_be_named_by_a_later_step() {
+        let split = json!({"name": "Split", "kind": "split", "body": "Block",
+            "plane": {"origin": [20.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
+            "keep_name_at": [30.0, 5.0, 5.0],
+            "result_bodies": [{"name": "Block"}, {"name": "Tip"}, {"name": "Foot"}]});
+        let steps = [
+            block("e", Some("Block")),
+            split,
+            move_of("Tip"),
+            move_of("Foot"),
+            move_of("Block"),
+        ];
+        let [alone, inside] = both_ways(&steps, "solid.split_body");
+        assert_eq!(alone[0]["body_names"], json!(["Tip", "Foot"]));
+        assert_eq!(
+            inside[0]["body_names"],
+            json!(["Tip (Part)", "Foot (Part)"])
+        );
+        assert_eq!(
+            both_ways(&steps, "solid.move").map(|moves| moves.len()),
+            [3, 3]
         );
     }
 

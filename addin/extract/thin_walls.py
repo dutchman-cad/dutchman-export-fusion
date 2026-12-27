@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from . import formulas, geometry, units
 from .common import items, native, param_value, type_name
-from .features import Unsupported
+from .features import Unsupported, _tries
 
 SAME = 1e-3       # mm between a face and the place where the wall has it
 _MEET = 1e-6      # mm between two ends that SolidCraft takes for one
@@ -424,8 +424,11 @@ def _check_corners(chains, inside, outside):
                 raise Unsupported("thin extrude: a corner is so sharp that SolidCraft cuts off the tip of its wall")
 
 
-def settle(feature, entry, proof):
-    """Take the side that all side faces of the finished step lie on."""
+def settle(feature, entry, proof, ctx=None):
+    """Take the side that all side faces of the finished step lie on.
+
+    A wall that ends inside other material has no face left along some of its curves. When all faces
+    that are left fit only one side, a trial takes that one, and the rebuilt shape decides."""
     if any(getattr(body, "isSolid", True) is False for body in items(getattr(feature, "bodies", None))):
         raise Unsupported("thin extrude: Fusion left a surface instead of a wall")
     if proof.get("infer"):
@@ -433,10 +436,12 @@ def settle(feature, entry, proof):
     if proof.get("trial"):
         return
     chains, faces = proof["chains"], _side_faces(feature, proof["frame"])
-    whole, right, told = entry["operation"] == "new", [], []
+    whole, right, told, fits = entry["operation"] == "new", [], [], []
     for side, (inside, outside) in proof["walls"].items():
         fit, there = _found(faces, chains, inside, outside, proof["size"])
         words = f"{fit} of {len(faces)} fit a wall {_NAMES[side]}"
+        if faces and fit == len(faces):
+            fits.append(side)
         if fit == len(faces):
             if not _shown(there, chains, inside, outside, whole):
                 words += ", but not every curve has its faces"
@@ -447,9 +452,12 @@ def settle(feature, entry, proof):
                 right.append(side)
         told.append(words)
     if len(right) != 1:
-        raise Unsupported("thin extrude: its finished side faces "
-                          + ("fit a wall on either side of its curves" if right
-                             else "don't show where its wall is: " + "; ".join(told)))
+        reason = ("thin extrude: its finished side faces "
+                  + ("fit a wall on either side of its curves" if right
+                     else "don't show where its wall is: " + "; ".join(told)))
+        if len(fits) != 1 or not _tries(ctx, entry.get("name"), reason):
+            raise Unsupported(reason)
+        right = fits
     _check_corners(chains, *proof["walls"][right[0]])
     entry["thin"] = {**entry["thin"], "side": right[0]}
 

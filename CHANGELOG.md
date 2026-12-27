@@ -4,6 +4,15 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try a thin extrude whose wall ends inside other material, when all its visible faces fit only one side. Kept only when the rebuilt part matches.
+- Try a mirror of faces whose copy meets other faces of the part and is cut short there. Kept only when the rebuilt part matches.
+- Try a Move that stands in another component and also moves bodies of this part, which Fusion doesn't list. Kept only when the rebuilt part matches.
+- Say which body a round or chamfer is on when another body has an edge at the same place, as where a tool is kept in the pocket that it cut. SolidCraft refused the step.
+- Try a split by a plane that leaves three pieces. A point finds the piece that keeps the name, and the other two are named in both orders. Kept only when the rebuilt part matches.
+- Write a drilled hole around a narrower one also as a turned cut, because its center isn't on a face any more.
+- Try meeting face moves as grouped offsets in two opposite orders, with face points updated between rows. Kept only when the rebuilt part matches.
+- Try an offset's named faces alone when a neighboring round or chamfer disappears, with matched neighbors as another reading. Kept only when every rebuilt body matches.
+- Try the likely edges of a round or chamfer whose step stands in another component and doesn't name them, when no stricter reading fits. The new faces and the changed ones beside them show the edges. Kept only when the rebuilt part matches.
 - Try a step that moved a flat face until it is flush with another face. The faces between them are gone after it, so it was refused before. Kept only when the rebuilt part matches.
 - Try a sweep whose profile stands a bit before the start of its path. Fusion goes straight back to the profile and measures the length from there, which the plane of the end face shows. Kept only when the rebuilt part matches.
 - Measure shared bodies afresh around the steps of a part, each in the space of its own component. A name or a revision mark that Fusion uses twice can no longer hide a change.
@@ -18,26 +27,11 @@ All notable changes to this project are listed here.
 - Try a rectangular pattern of one Move that translates bodies without copying them as repeated translations when it makes no new body, keeping it only when the rebuilt part matches the finished bodies.
 - Compare an imported solid that has an edge without a curve with a fine mesh as well. Fusion states a wrong volume for some of them, and the report then called a right shape wrong.
 - Try a pattern whose picked faces are the walls of whole round holes. The holes are cut once more and repeated, and the pattern stays editable when the rebuilt part matches Fusion's. Before, it was refused because only some faces of the step that made the holes were picked.
-- Write a drilled hole around a narrower one also as a turned cut, because its center isn't on a face any more.
-- Try a Move that stands in another component and also moves bodies of this part, which Fusion doesn't list. Kept only when the rebuilt part matches.
-- Try a thin extrude whose wall ends inside other material, when all its visible faces fit only one side. Kept only when the rebuilt part matches.
-- Try a mirror of faces whose copy meets other faces of the part and is cut short there. Kept only when the rebuilt part matches.
 - Write a simple hole as a turned cut when its mouth crosses the edge of the part and SolidCraft finds no face to drill on there. Kept only when the rebuilt part matches.
-- Try a sweep whose profile stands a bit before the start of its path. Fusion goes straight back to the profile and measures the length from there, which the plane of the end face shows. Kept only when the rebuilt part matches.
-- Try a step that moved a flat face until it is flush with another face. The faces between them are gone after it, so it was refused before. Kept only when the rebuilt part matches.
 - Keep a fillet or chamfer whose edge SolidCraft has in several pieces. It is written once more with its tangent chain, and kept only when the rebuilt part matches.
-- When a second reading of a part's uncertain steps can't be used, the report names the step that stopped it, and why.
 - Give a body with a picture as its appearance, such as wood, the color of its material. It came out black, because Fusion has no color for a picture. A note says so when the material has none either.
-- Try rectangular and circular face patterns of whole round holes as finite-depth hole cuts, keeping the reading only when the rebuilt part matches.
-- Compare an imported solid that has an edge without a curve with a fine mesh as well. Fusion states a wrong volume for some of them, and the report then called a right shape wrong.
-- Try a rectangular pattern of one Move that translates bodies without copying them as repeated translations when it makes no new body, keeping it only when the rebuilt part matches the finished bodies.
-- Follow tangent neighbors through face offsets that split, merge, or use up faces, and try up to three distinct selections when the remaining matches are uncertain.
 - Try the measured S-curve of convex and concave rounds on a low wall as exact joins and cuts, after the existing fillet tries, only when every cylinder pair is proven and the rebuilt bodies match.
-- Try straight rounds that meet on a narrow wall as a full round or an exact arc-profile cut, after the existing fillet tries, only when the finished faces show that shape and the rebuilt part matches.
-- Export 3D sketches as editable 3D sketches when SolidCraft can hold their curves exactly, and with them the sweeps and lofts that follow them. A flat outline in such a sketch stays usable as a profile. Curves that can't be exact are named. Constraints and dimensions of a 3D sketch don't come over yet.
-- Recover a new body's missing name when a later step uses it, including an unambiguous rename, so consumed bodies keep their editable steps.
 - Tell two new bodies apart when Fusion gives both the same name, because one was joined to the other later. The step that joins them was refused before.
-- Account for every attempted reading in the saved model, check JSON, and part summary. That covers refused and unreached readings too.
 
 - Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.
 - Always save the design when SolidCraft refuses to hide something, to color a body, or to add a joint. That command is left out, with a note. One such command stopped the whole design from being saved.
@@ -45,7 +39,6 @@ All notable changes to this project are listed here.
 - Write a drilled hole around a narrower one also as a turned cut, because its center isn't on a face any more.
 - Write a simple hole as a turned cut when its mouth crosses the edge of the part and SolidCraft finds no face to drill on there. Kept only when the rebuilt part matches.
 - Keep the right commands when the design has hidden parts and a color, a thread label, or a constraint was left out. Another command near the end, such as a joint, could get lost in the saved design.
-- Give a body with a picture as its appearance, such as wood, the color of its material. It came out black, because Fusion has no color for a picture. A note says so when the material has none either.
 - Write splines with two control points in one place, by adding a knot between them. SolidCraft refused them, and the design with them.
 - Try a variable radius fillet whose edges Fusion lists as one tangent chain, even when a free curve among them ends a little beside the next edge. It was refused as a corner.
 - Leave out the first direction of a rectangular pattern when it has one instance and no length. SolidCraft refused it.
@@ -61,7 +54,6 @@ All notable changes to this project are listed here.
 - Try a variable radius fillet whose edges Fusion lists as one tangent chain, even when a free curve among them ends a little beside the next edge. It was refused as a corner.
 - Write sketch points without the last digits of calculation noise. Two lines on top of each other could differ by less than a millionth of a millimeter, and SolidCraft then found no profile between them.
 - Let hinge, slider, cylindrical, and pin-slot joints about X or Y move when they have an offset. The part swings around the origin of the other side, as in Fusion. They came over held in place.
-- Keep a fillet or chamfer whose edge SolidCraft has in several pieces. It is written once more with its tangent chain, and kept only when the rebuilt part matches.
 - Finish the full record of a part with many linked sketches. Sketches that aren't there yet at a step are read once and flat.
 - Write a thicken to both sides as thick as the body that Fusion made. It came out half as thick, so the part was kept as a finished shape.
 - Try readable chamfer edge sets in definition order when their separation is unproven, keeping them only when the rebuilt part matches.

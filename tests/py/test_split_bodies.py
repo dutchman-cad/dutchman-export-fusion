@@ -6,7 +6,7 @@ import sys
 import pytest
 
 import fakes
-from extract import extract_design
+from extract import extract_design, features
 from fakes import NS, obj, pt
 from test_extract import box_design, validate
 
@@ -611,6 +611,45 @@ def test_the_same_face_extended_stays_a_plane():
     row = split_row(tool_model(flat_face(cutter), True, cutter=cutter, before=[u_body()], after=after))
     assert row["plane"] == {"origin": [7, 30, 5], "normal": [0, -1, 0]}, row
     assert "tool" not in row and "keep_name_at" not in row
+
+
+def three_pieces():
+    return [placed("Body1", 7.5, (0, 0, 0), (5, 3, 1)), placed("Body2", 1.5, (0, 3, 0), (1.5, 4, 1)),
+            placed("Body3", 1.5, (3.5, 3, 0), (5, 4, 1))]
+
+
+class Ctx:
+    def __init__(self, trial):
+        self.trial, self.noted = trial, []
+
+    def tries(self, name, why):
+        self.noted.append(name)
+        return self.trial
+
+
+@pytest.mark.parametrize("trial", [False, True])
+def test_a_plane_that_leaves_three_pieces_is_tried_with_both_orders_of_the_others(trial):
+    row = {"id": "t1", "name": "Split1", "kind": "split", "suppressed": False, "body": "Body1",
+           "plane": {"origin": [0, 30, 0], "normal": [0, 1, 0]}, "_plane": {"flat": None}}
+    ctx = Ctx(trial)
+    features.settle_plane_split(obj("SplitBodyFeature", bodies=three_pieces()), row, ctx)
+    assert ctx.noted == ["Split1"]
+    assert ("keep_name_at" in row, "other_ways" in row) == (trial, trial)
+    if trial:
+        [way] = row["other_ways"]
+        names = [[body["name"] for body in step["result_bodies"]] for step in (row, *way["steps"])]
+        assert names == [["Body1", "Body2", "Body3"], ["Body1", "Body3", "Body2"]]
+        assert way["if_shape_differs"] and way["steps"][0]["keep_name_at"] == row["keep_name_at"]
+
+
+def test_three_pieces_of_which_two_share_a_name_are_not_tried():
+    after = three_pieces()
+    after[2].name = "Body2"
+    row = {"id": "t1", "name": "Split1", "kind": "split", "suppressed": False, "body": "Body1",
+           "plane": {"origin": [0, 30, 0], "normal": [0, 1, 0]}, "_plane": {"flat": None}}
+    ctx = Ctx(True)
+    features.settle_plane_split(obj("SplitBodyFeature", bodies=after), row, ctx)
+    assert "keep_name_at" not in row and not ctx.noted
 
 
 @pytest.mark.parametrize("extended", [False, True])

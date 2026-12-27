@@ -10,6 +10,8 @@ A cone that moves along its axis, as a chamfer does, is offset by less than a fl
 the same way, and faces that need different distances take one offset each. The solid between two
 offsets has to exist, so faces that need different distances must be apart: lowering the top of a
 post by 4 mm before its 0.3 mm chamfer would remove the chamfer.
+Meeting flat offsets can instead be tried in two group orders, with selectors on each intermediate
+solid (meeting_offset_orders). Only a rebuild that matches the finished bodies can keep that reading.
 
 A flat face can still go with the chamfers beside it (with_chamfers), when it is wide enough.
 
@@ -639,9 +641,8 @@ def _apart(one, other):
     return any(a - d > _LENGTH or c - b > _LENGTH for a, b, c, d in zip(low, high, least, most))
 
 
-def _spaced_offsets(before, changed, move, refusal):
-    """The move as one offset for each body and distance, where the faces of different distances
-    are apart. Raises `refusal` when the move isn't made of offsets alone."""
+def _offset_groups(changed, refusal):
+    """One group for each body and offset distance, keeping equally far faces together."""
     if any(c.a.kind not in ("Plane", "Cone") or c.motion[0] != "offset" for c in changed):
         raise Unsupported(refusal)
     groups = []  # (body, distance, faces)
@@ -652,8 +653,20 @@ def _spaced_offsets(before, changed, move, refusal):
                 break
         else:
             groups.append((c.body, c.motion[1], [c]))
-    if any(one[0] == other[0] and not _apart(a, b)
-           for i, one in enumerate(groups) for other in groups[i + 1:] for a in one[2] for b in other[2]):
+    return groups
+
+
+def _groups_meet(groups):
+    return any(one[0] == other[0] and not _apart(a, b)
+               for i, one in enumerate(groups) for other in groups[i + 1:] for a in one[2] for b in other[2])
+
+
+def _spaced_offsets(before, changed, move, refusal):
+    """The move as one offset for each body and distance, where the faces of different distances
+    are apart. Raises `refusal` when the move isn't made of offsets alone. Meeting groups remain
+    refused here; meeting_offset_orders offers two readings only for a checked trial."""
+    groups = _offset_groups(changed, refusal)
+    if _groups_meet(groups):
         raise Unsupported("its faces move by different distances and meet or pass each other, and SolidCraft "
                           "moves one face at a time or offsets faces by one distance, so no order of steps "
                           "is proven to give the same solid")
@@ -1052,6 +1065,114 @@ def flush_moves(before, after):
     return [[(row, name)] for _, name, row in sorted(found, key=lambda way: way[0])[:3]]
 
 
+def _plane_patch(face, neighbors, levels):
+    """Interior point and area of a convex flat patch at the given plane levels.
+
+    Each neighbor's inside is taken from the original point on the face, including a concave
+    step whose wall looks away from that face. Callers check the original patch's area first:
+    a hole or a nonconvex outline cannot be replaced with its convex enclosure.
+    """
+    if any(f.kind != "Plane" for f in neighbors):
+        raise Unsupported(NO_STEP)
+    cuts = []
+    for other in neighbors:
+        side = geometry.dot(other.normal, face.point) - other.level
+        if abs(side) <= _LENGTH:
+            continue  # a coplanar neighbor doesn't bound this patch
+        sign = 1 if side > 0 else -1
+        cuts.append(([sign * v for v in other.normal], sign * levels.get(id(other), other.level)))
+    normal, level = face.normal, levels.get(id(face), face.level)
+    points = []
+    for i, (one, first) in enumerate(cuts):
+        for two, second in cuts[i + 1:]:
+            cross = _cross(one, two)
+            det = geometry.dot(normal, cross)
+            if abs(det) <= _TURN:
+                continue
+            numerator = _add(_add([level * v for v in cross], _cross(two, normal), first),
+                             _cross(normal, one), second)
+            point = [v / det for v in numerator]
+            if (all(geometry.dot(n, point) >= d - _LENGTH for n, d in cuts)
+                    and not any(_near(point, old) for old in points)):
+                points.append(point)
+    if len(points) < 3:
+        raise Unsupported(NO_STEP)
+    center = [sum(p[k] for p in points) / len(points) for k in range(3)]
+    x, y = _basis(normal)
+    points.sort(key=lambda p: math.atan2(geometry.dot(_sub(p, center), y), geometry.dot(_sub(p, center), x)))
+    area = abs(sum(geometry.dot(normal, _cross(_sub(p, center), _sub(q, center)))
+                   for p, q in zip(points, points[1:] + points[:1]))) / 2
+    if area <= _LENGTH * _LENGTH:
+        raise Unsupported(NO_STEP)
+    return center, area
+
+
+def _current_offset_rows(before, groups):
+    """Offset rows with selectors inside each intermediate flat patch, never on an old surface."""
+    rows, levels = [], {}
+    for body, distance, faces in groups:
+        points = []
+        for c in faces:
+            neighbors = [before[body].faces[n] for n in sorted(c.a.beside)]
+            _, original_area = _plane_patch(c.a, neighbors, {})
+            if abs(original_area - c.a.area) > _SHARE * c.a.area:
+                raise Unsupported(NO_STEP)
+            point, _ = _plane_patch(c.a, neighbors, levels)
+            points.append(_mm(point))
+        row = _offset_row(distance, faces)
+        row["faces"] = points
+        rows.append((row, body))
+        for c in faces:
+            levels[id(c.a)] = c.a.level + distance
+    return rows
+
+
+def meeting_offset_orders(before, after):
+    """Two trial orders, one offset per body and distance, when swept face boxes meet.
+
+    For parallel planes project their old and new positions on one common normal. If A's
+    interval of travel contains B's old position, B should move first; otherwise A would meet
+    B before B moved. This puts an outward face ahead of the inward face that would catch it,
+    and also orders two inward or two outward moves of a stepped block. Dependencies between
+    distance groups are followed first, with larger outward offsets breaking ties. A cycle
+    falls back to that outward-first order; no intermediate solid is claimed proven. The only
+    other reading reverses the whole group order, and the rebuilt bodies must match either way.
+
+    Selectors are recomputed separately for each order. Intersect the selected plane with its
+    neighbors at their current levels, check that those planes enclose the original face's area,
+    then use the interior mean of the new polygon's vertices. After each row, update the moved
+    planes' levels, so a face already moved is used at its new place when locating later faces.
+    A hole, a nonconvex patch, a curved neighbor, or a turned surface stays outside this reading.
+    The timeline's later inner_points pass must preserve these intermediate selectors.
+    """
+    changed, _ = _changes(before, after)
+    if any(c.a.kind != "Plane" or c.motion[0] != "offset" for c in changed):
+        raise Unsupported(NO_STEP)
+    groups = _offset_groups(changed, NO_STEP)
+    if not _groups_meet(groups):
+        raise Unsupported(NO_STEP)
+    dependencies = [set() for _ in groups]
+    for i, (body, _, faces) in enumerate(groups):
+        for j, (other_body, _, others) in enumerate(groups):
+            if i == j or body != other_body:
+                continue
+            for a in faces:
+                for b in others:
+                    if _apart(a, b) or not _parallel(a.a.normal, b.a.normal):
+                        continue
+                    start, end, obstacle = [geometry.dot(a.a.normal, p)
+                                            for p in (a.a.point, a.b.point, b.a.point)]
+                    if min(start, end) - _LENGTH <= obstacle <= max(start, end) + _LENGTH:
+                        dependencies[i].add(j)
+    pending = sorted(range(len(groups)), key=lambda i: -groups[i][1])
+    order = []
+    while pending:
+        ready = next((i for i in pending if not dependencies[i].intersection(pending)), pending[0])
+        pending.remove(ready)
+        order.append(groups[ready])
+    return [_current_offset_rows(before, order), _current_offset_rows(before, list(reversed(order)))]
+
+
 def flat_move_orders(before, after):
     """Trial orders of matched flat offsets; trimmed neighbors are not moved surfaces.
 
@@ -1211,6 +1332,8 @@ def offset_blend_ways(before, after, distance, picked, point):
 
 def inner_points(entry, bodies):
     """Move the picked points of a face move well inside their faces, with the marker just before it."""
+    if entry.pop("_current_face_points", False):
+        return  # already inside the intermediate faces, which the rolled-back body doesn't have
     faces = [face for body in bodies for face in items(body.faces)]
     for step in [entry, *entry.get("_more_steps", [])]:
         def inside(point):
@@ -1265,11 +1388,16 @@ def settle_face_move(entry, state, feature=None):
                      "at a time, so it is exported as steps that cut the end off, move it, and join it again")
             return fill_steps(entry, rows, False)
         ways = []
+        current_points = False
         try:
             try:
-                ways = flush_moves(before, after)
+                ways = meeting_offset_orders(before, after)
+                current_points = True
             except Unsupported:
-                ways = flat_move_orders(before, after)
+                try:
+                    ways = flush_moves(before, after)
+                except Unsupported:
+                    ways = flat_move_orders(before, after)
             rows = ways[0]
         except Unsupported:
             try:
@@ -1290,10 +1418,15 @@ def settle_face_move(entry, state, feature=None):
         for alternate in ways[1:]:
             made = {"id": entry["id"], "name": entry["name"]}
             fill_steps(made, alternate, len(before) > 1)
-            alternatives.append({"steps": [made, *made.pop("_more_steps", [])], "if_shape_differs": True})
+            alternative = {"steps": [made, *made.pop("_more_steps", [])], "if_shape_differs": True}
+            if current_points:
+                alternative["note"] = "the offset groups in the opposite order"
+            alternatives.append(alternative)
         bodies = fill_steps(entry, rows, len(before) > 1)
         if alternatives:
             entry["other_ways"] = alternatives
+        if current_points:
+            entry["_current_face_points"] = True
         return bodies
     return fill_steps(entry, rows, len(before) > 1)
 

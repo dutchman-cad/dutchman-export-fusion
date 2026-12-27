@@ -39,8 +39,10 @@ def note_faces(feature, ctx):
     return seed, before
 
 
-def settle_faces(feature, entry, state):
-    """Refuse a mirror of faces unless the part has gained exactly the image of each picked face."""
+def settle_faces(feature, entry, state, ctx=None):
+    """Refuse a mirror of faces unless the part has gained exactly the image of each picked face.
+
+    An image that meets other faces of the part is cut short. A trial leaves that to the rebuilt shape."""
     seed, before = state
     after = features._part_faces(feature)
     if after is None:
@@ -48,8 +50,10 @@ def settle_faces(feature, entry, state):
     places = [features._pattern_shift([0, 0, 0]), image(entry["plane"])]
     new = features._new_faces(after, before)
     if features._copies_missing(seed, new, places, True) != []:
-        raise Unsupported("mirror of faces: the part didn't gain the image of every picked face, so a mirror of "
-                          "the features that made them could give another shape" + features._face_numbers(seed, places, new))
+        reason = ("mirror of faces: the part didn't gain the image of every picked face, so a mirror of "
+                  "the features that made them could give another shape" + features._face_numbers(seed, places, new))
+        if not new or not features._tries(ctx, entry["name"], reason):
+            raise Unsupported(reason)
 
 
 # ---- bodies and features

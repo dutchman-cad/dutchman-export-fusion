@@ -5931,6 +5931,27 @@ def test_mirror_of_a_holes_faces_mirrors_the_hole(gained, reason):
         assert '_mirrored_faces' not in entry
 
 
+@pytest.mark.parametrize('gained, trying, taken', [
+    ([_hole_wall(2.5)], True, True), ([_hole_wall(2.5)], False, False), ([], True, False)])
+def test_a_trial_leaves_a_mirrored_face_that_is_cut_short_to_the_rebuilt_shape(gained, trying, taken):
+    from extract import mirror_proof
+    from extract.common import Context
+    from extract.features import Unsupported
+    wall, ctx = _hole_wall(1), Context()
+    ctx.trying = trying
+    part = NS(entityToken='here', bRepBodies=[NS(name='Body1', faces=[wall])])
+    mirror = obj('MirrorFeature', inputEntities=[wall], parentComponent=part)
+    entry = {'name': 'Mirror1', 'plane': {'origin': [20, 0, 0], 'normal': [1, 0, 0]}}
+    state = mirror_proof.note_faces(mirror, ctx)
+    part.bRepBodies[0].faces += gained
+    if taken:
+        mirror_proof.settle_faces(mirror, entry, state, ctx)
+        assert ctx.tried == ['Mirror1']
+    else:
+        with pytest.raises(Unsupported, match="didn't gain the image"):
+            mirror_proof.settle_faces(mirror, entry, state, ctx)
+
+
 def _plate_body(name, xs, volume=1.0, center=(1, 0, 0)):
     """A body with a round wall at each of `xs`."""
     return NS(name=name, faces=[_hole_wall(x) for x in xs],

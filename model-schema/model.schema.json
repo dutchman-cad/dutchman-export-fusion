@@ -725,7 +725,7 @@
         },
         "keep_name_at": {
           "type": "array",
-          "description": "A point of the piece that keeps the body's name, and of no other piece.",
+          "description": "A point of the piece that keeps the body's name, and of no other piece. When a plane leaves three pieces, result_bodies lists the other two in the order SolidCraft makes them.",
           "items": {
             "type": "number"
           },

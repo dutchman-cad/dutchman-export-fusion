@@ -2831,13 +2831,12 @@ def find_rounding(feature, tid, name, kind, bodies):
         entry.update(edge_sets=[{"radius_mm": units.cm_to_mm(size), "edges": []}], tangent_chain=False)
     else:
         entry.update(distance_mm=units.cm_to_mm(size), edges=[])
-    if kind == "fillet":
-        from . import unpicked_blend
-        from types import SimpleNamespace
-        try:
-            entry["_round_before"] = unpicked_blend._bodies(SimpleNamespace(bRepBodies=bodies), True, True)
-        except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
-            pass  # The existing proof can still work when the fuller snapshot cannot be read.
+    from . import unpicked_blend
+    from types import SimpleNamespace
+    try:
+        entry["_round_before"] = unpicked_blend._bodies(SimpleNamespace(bRepBodies=bodies), True, True)
+    except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        pass  # The existing proof can still work when the fuller snapshot cannot be read.
     return entry
 
 
@@ -2851,13 +2850,28 @@ def settle_rounding(entry, bodies, ctx=None):
         _settle_rounding(entry, bodies, ctx, trying=False)
     except Unsupported as refused:
         from . import unpicked_blend
+        failed = (Unsupported, ImportError, AttributeError, KeyError, RuntimeError, TypeError, ValueError, ArithmeticError)
         try:
+            if entry["kind"] != "fillet":
+                raise Unsupported(str(refused))  # only rounds have the stricter reading
             row, ways = unpicked_blend.other_part_rounds(before, bodies, derived[0])
-        except NothingHere:
-            raise
-        except (Unsupported, ImportError, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
-            entry["_derived"] = derived
-            return _settle_rounding(entry, bodies, ctx)  # the edges that are gone can still be tried
+        except failed as why:
+            try:
+                row, certain = unpicked_blend.other_part_blends(before, bodies, derived[0], entry["kind"])
+            except failed:
+                if isinstance(why, NothingHere):
+                    raise why from None
+                entry["_derived"] = derived
+                return _settle_rounding(entry, bodies, ctx)  # the edges that are gone can still be tried
+            if not _tries(ctx, entry["name"], str(refused)):
+                raise refused
+            entry.update(row)
+            if certain is not None:
+                entry["other_ways"] = [{
+                    "if_shape_differs": True,
+                    "note": "only the edges whose new faces and borders prove them are tried",
+                    "steps": [{**entry, **certain}]}]
+            return None
         if not _tries(ctx, entry["name"], str(refused)):
             raise refused
         entry.update(row)
@@ -5217,7 +5231,28 @@ def _removal(entry, name, tool):
              "bodies": [tool]}]
 
 
-def settle_plane_split(feature, entry):
+def _name_three_pieces(entry, keep, others, ctx):
+    """A plane that leaves three pieces: a point finds the one that keeps the name. SolidCraft makes
+    the other two in the order in which their material was built, which Fusion doesn't state, so both
+    orders are tried."""
+    if (len(others) != 2 or len({str(piece.name) for piece in (keep, *others)}) != 3
+            or any(getattr(getattr(piece, "lumps", None), "count", 1) != 1 for piece in (keep, *others))
+            or not _tries(ctx, entry["name"], "the plane leaves three pieces, and Fusion doesn't say which "
+                                              "one SolidCraft makes first")):
+        return
+    point = _point_only_on(keep, *others)
+    if not point:
+        return
+    entry["keep_name_at"] = point
+    rows = {row["name"]: row for row in entry["result_bodies"]}
+    first, second = (rows[str(piece.name)] for piece in others)
+    entry["result_bodies"] = [rows[entry["body"]], first, second]
+    entry.setdefault("other_ways", []).append({"if_shape_differs": True, "steps": [
+        {**{key: value for key, value in entry.items() if key != "other_ways" and not key.startswith("_")},
+         "result_bodies": [rows[entry["body"]], second, first]}]})
+
+
+def settle_plane_split(feature, entry, ctx=None):
     """Name the pieces of one body's plane split, from the bodies just after the step."""
     flat = entry.pop("_plane")["flat"]
     name, body = entry["name"], entry["body"]
@@ -5232,6 +5267,8 @@ def settle_plane_split(feature, entry):
         if flat is not None:
             refuse("its tool is a flat face that isn't extended, and it doesn't leave two pieces, one with "
                    "the body's name")
+        if len(keep) == 1 and not _uses_up(feature, (entry.get("tool") or {}).get("body")):
+            _name_three_pieces(entry, keep[0], [piece for piece in pieces if piece is not keep[0]], ctx)
         return
     other = next(piece for piece in pieces if piece is not keep[0])
     _name_plane_split(entry, keep[0], other, flat, refuse)
@@ -5510,13 +5547,14 @@ def _fill_box(pieces, low, high):
             and all(abs(max(box[1][i] for box in boxes) - high[i]) <= 1e-4 for i in range(3)))
 
 
-def _point_only_on(keep, other):
-    """A point of `keep`, in mm, that Fusion finds outside `other`, or None."""
+def _point_only_on(keep, *others):
+    """A point of `keep`, in mm, that Fusion finds outside all `others`, or None."""
     import adsk.core
     outside = 2
     for face in items(getattr(keep, "faces", None)):
         point = face.pointOnFace
-        if int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside:
+        if all(int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside
+               for other in others):
             return units.point3_mm(point)
     return None
 
@@ -7785,6 +7823,31 @@ def check_face_bodies(entry, known, ctx, bodies):
             del step["body"]
 
 
+def name_edge_body(entry, feature, known, ctx):
+    """Say which body a round or chamfer is on, when one of its edge points lies on another body too, as
+    where a tool is kept in the pocket that it cut. SolidCraft refuses such a point without the name."""
+    bodies = part_bodies(feature, ctx)
+    if len(bodies) < 2:
+        return
+    try:
+        owner = getattr(feature, "resolvedFeature", None) or feature
+        names = {str(edge.body.name) for es in items(getattr(owner, "edgeSets", None))
+                 for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None))}
+    except (AttributeError, RuntimeError, TypeError):
+        return
+    if len(names) != 1 or not names <= known:
+        return
+    [name] = names
+    others = [body for body in bodies if str(body.name) != name]
+    ways = [step for way in entry.get("other_ways", []) for step in way["steps"]]
+    for step in (entry, *entry.get("_more_steps", []), *ways):
+        if step["kind"] not in ("fillet", "chamfer") or step.get("body"):
+            continue
+        points = [edge["point"] for row in step.get("edge_sets", []) for edge in row["edges"]] + step.get("edges", [])
+        if any(on_body(body, [v / units.CM_TO_MM for v in point]) for point in points for body in others):
+            step["body"] = name
+
+
 def _state_owners(entry, owners):
     """Note the bodies of the picked faces: on the step when it is one body, else for one step each."""
     if owners and len(set(owners)) == 1:
@@ -8033,9 +8096,7 @@ def settle_offset_faces(feature, entry, state, read_only):
             if topology:
                 refusal = str(why) + (f"; {unmatched} faces couldn't be matched" if unmatched is not None else "")
                 reason = f"{_NO_TANGENT}: {refusal}"
-                if ways:
-                    reason += f"; {ways[0][0]}: {ways[0][1]}"
-                if not ways or not _tries(state["ctx"], entry["name"], reason):
+                if not _tries(state["ctx"], entry["name"], reason):
                     raise Unsupported(refusal) from None
                 _use_tangent_trials(entry, ways)
                 return
@@ -8068,28 +8129,34 @@ def _offset_topology(state, after):
 
 
 def _use_tangent_trials(entry, ways):
-    """The first trial and at most two named alternatives, all checked as a part."""
+    """Keep the named picks first, then at most two alternatives checked as a part."""
     own = {key: value for key, value in entry.items() if not key.startswith("_") and key != "other_ways"}
-    entry["faces"] = [point for _, point in ways[0][2]]
-    if "_owners" in entry:
-        entry["_owners"] = [name for name, _ in ways[0][2]]
-    entry["other_ways"] = [
-        {"if_shape_differs": True, "note": f"{label}: {why}",
-         "steps": [{**own, "faces": [point for _, point in reading]}]}
-        for label, why, reading in ways[1:]]
+    ways = sorted(ways, key=lambda way: way[0] != "matched tangent neighbors")
+    selections, alternatives = [entry["faces"]], []
+    # A partial surface match is a better second try than the whole tangent chain.
+    for label, why, reading in ways:
+        # The picked points were measured inside the faces before the step. Keep them.
+        faces = entry["faces"] + [point for _, point in reading[len(entry["faces"]):]]
+        if faces not in selections:
+            selections.append(faces)
+            alternatives.append({"if_shape_differs": True, "note": f"{label}: {why}",
+                                 "steps": [{**own, "faces": faces}]})
+    if alternatives:
+        entry["other_ways"] = alternatives[:2]
 
 
 def _settle_chamfers(entry, state, bodies):
     """A face beside the picked ones that may be a chamfer isn't where it was, or was cut away there.
     The faces before and after the step tell which."""
     from . import face_moves
+    topology, tangent_ways = False, []
     try:
         if state["before"] is None:
             raise Unsupported(state["blind"])
         after = face_moves.shapes_of(bodies[name] for name in state["before"])
         topology = any(len(state["before"][name].faces) != len(after[name].faces) for name in after)
         if topology:
-            found, _, unmatched = _offset_topology(state, after)
+            found, tangent_ways, unmatched = _offset_topology(state, after)
             if found is not None:
                 entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
                 if "_owners" in entry:
@@ -8134,7 +8201,11 @@ def _settle_chamfers(entry, state, bodies):
             face_moves.fill_steps(entry, rows, named)
             return
     except (Unsupported, AttributeError, KeyError, RuntimeError, ValueError) as why:
-        raise Unsupported(f"it can't be told whether it moved the chamfers beside the selected faces: {why}") from None
+        refusal = f"it can't be told whether it moved the chamfers beside the selected faces: {why}"
+        if topology and _tries(state["ctx"], entry["name"], refusal):
+            _use_tangent_trials(entry, tangent_ways)
+            return
+        raise Unsupported(refusal) from None
     entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
     if "_owners" in entry:
         entry["_owners"] = [name for name, _ in found]

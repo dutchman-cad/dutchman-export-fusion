@@ -42,6 +42,7 @@ this reading; their labels aren't copied. The cuts go only as deep as the select
 for through holes, so copies don't cut other material farther down. The pattern keeps its directions,
 counts, spacing, and suppressed copies. Its axes and numbers must be readable. This reading is used
 only when the whole part matches the finished bodies, including where a copy has a different depth.
+
 An offset that splits, merges, or uses up a neighboring face can still come over when the
 surviving surfaces prove which tangent faces moved. A small ambiguity can be tried with all
 tangent neighbors, none, then only the offset-matched ones. [Matching and limits](fusion-offset-tangent-faces.md).
@@ -75,7 +76,7 @@ tangent neighbors, none, then only the offset-matched ones. [Matching and limits
 | Delete (of faces) (`DeleteFaceFeature`) | The deleted faces can be read, and the gap heals. | Fusion doesn't give the deleted faces. | Open linked designs (for a linked part whose deleted faces are gone at its end). |
 | Thicken (`ThickenFeature`) | Faces of one body, or whole surface bodies, get one thickness (one side or symmetric) with sharp corners. Two thicknesses, several picked faces, and Chain Selection need a new body that shows which faces and sides the step took. | Two different thicknesses go on a surface body. Such a step joins, cuts, or intersects. The picked faces are on several bodies. A solid body is thickened. The corners are rounded. | Open linked designs (for two thicknesses, several faces, and Chain Selection). |
 | Split Face (`SplitFaceFeature`) | One plane, flat face, or straight sketch line cuts right across flat or cylindrical faces. All the curves of one sketch cut flat, cylindrical, or spherical faces along the sketch's normal. Faces of several bodies take one step for each body. | Any other tool, or other faces. A cut doesn't cross a face. Only some curves of the sketch are the tool. The curves, or their straight continuation, would cut where Fusion didn't. | Open linked designs (for a linked part). |
-| Split Body (`SplitBodyFeature`) | A body is cut by a plane or flat face. A solid body is cut into two pieces by a round face, a surface body, an extended straight sketch line, or a sketch arc. Two or more solid bodies cut at once become one split each. [More](#split-body). | A solid body is the tool. A surface body of several faces, or a sphere, torus, or spline face, is extended. It then cuts past its edge. A sketch line isn't extended. A cut leaves more than two pieces of a body. Another sketch curve is the tool. | Open linked designs (for a tool other than a plane, and for several bodies). |
+| Split Body (`SplitBodyFeature`) | A body is cut by a plane or flat face. A solid body is cut into two pieces by a round face, a surface body, an extended straight sketch line, or a sketch arc. Two or more solid bodies cut at once become one split each. [More](#split-body). | A solid body is the tool. A surface body of several faces, or a sphere, torus, or spline face, is extended. It then cuts past its edge. A sketch line isn't extended. A cut leaves more than three pieces of a body, or three pieces that aren't proven to match. Another sketch curve is the tool. | Open linked designs (for a tool other than a plane, and for several bodies). |
 | Boundary Fill (`BoundaryFillFeature`) | It fills cells between solid bodies and planes at any angle. The cells become a new body, join a body, or are cut out of the tools they are in. | No body is among the tools, or one is a surface body. A join changes two bodies that stay apart. A cut changes a body that isn't a tool, or leaves it in separate pieces. No point inside a cell can be proven. | Open linked designs (for a join or a cut). |
 | Move/Copy (`MoveFeature`) | Bodies move or turn. If Fusion has lost what the move refers to, the faces of the bodies have to show it. Flat faces move straight out, between faces that only change length. With Create Copy, the new bodies have to stand where the move puts them. [More](fusion-copied-bodies.md). | Create Copy is on for anything but bodies. Components are moved. The faces turn or are curved. | Open linked designs (for faces and copies). |
 | Remove (`RemoveFeature`) | It removes bodies that an exported step names. | A body has no name that an earlier step gave it. | |
@@ -176,6 +177,7 @@ A base flange becomes `sheet.flange` with `type` `base`, and its rule becomes `s
 
 An edge flange becomes `sheet.flange` with `type` `edge`:
 
+| Fusion's option | As the add-in reads it | SolidCraft | Exported? |
 | --- | --- | --- | --- |
 | Edges | `edgeDefinitions`, `edge` | `edges` | Yes. |
 | Height | `extentType` 0, `distance` | `height` | Yes. A height up to an object is refused. |
@@ -231,6 +233,14 @@ When SolidCraft refuses a fillet with constant radii, the export first tries the
 1. As two steps. The edges that go in come first, then those that stick out.
 2. As one step for each edge set.
 
+In a trial, two rounds that meet on a narrow wall can have another reading after the existing
+tries, including the groups in pick order. When their radii together use up the wall, a full round
+can stand for them if the finished cylinder proves it. Overlapping rounds can become a cut whose
+profile follows their two exact circular arcs to the ridge. The cut goes exactly between the
+original edge ends. The finished cylinders must share that straight ridge. The wall needs four
+straight edges, flat parallel sides square to the wall, and flat ends square to the edges.
+Other picked edges keep their radii in an ordinary fillet after the pair. Curved edges, tapered
+walls, different end planes, and corners shared with another picked edge get no such reading.
 For a convex and a concave edge on a low flat wall, a further trial reads the two axes from
 the finished cylinders, never from a predicted position. Each cylinder must have its picked radius,
 touch its own flat outer face, and touch the other cylinder, with exactly one matching pair for
@@ -241,18 +251,6 @@ must fit on the original outer faces. Exact line-circle intersections split the 
 old outline into closed profiles: a join and a cut on the pair's body, omitting regions with
 next to no area. Several independent pairs and ordinary free edges can share one step; no new
 offer is made for a shared picked edge or corner, for different ends, or when a cylinder is missing or not clear.
-This is only tried, never used on the first reading of the part. Measured in Fusion, on a step 3 mm high
-with a radius of 8 mm: the concave round is tangent to the lower face and passes through the step's upper edge, and the
-convex round is tangent to the upper face and to the concave one.
-In a trial, two rounds that meet on a narrow wall can have another reading after the existing
-tries, including the groups in pick order. When their radii together use up the wall, a full round
-can stand for them if the finished cylinder proves it. Overlapping rounds can become a cut whose
-profile follows their two exact circular arcs to the ridge. The cut goes exactly between the
-original edge ends. The finished cylinders must share that straight ridge. The wall needs four
-straight edges, flat parallel sides square to the wall, and flat ends square to the edges.
-Other picked edges keep their radii in an ordinary fillet after the pair. Curved edges, tapered
-walls, different end planes, and corners shared with another picked edge get no such reading.
-A cut cannot reproduce a concave round that adds material; those steps keep their existing tries.
 These new readings are never used on the first reading of the part.
 
 A way is only kept when the finished bodies match Fusion's volume, area, and box. The report then names
@@ -483,6 +481,7 @@ way along a path. This is how the two compare:
 | Profile part way along | The whole path is followed, and the twist, end size, and rails still start at the path's start. | Side one and side two start at the profile. | As above. With a twist, taper, or guide rail it's refused. |
 | One guide rail | The profile's point where the rail starts stays on it. The profile is scaled both ways, or only stretched toward the rail. | Scale, stretch, or no scaling. | The rail with the fit that the end face shows, for a straight rail in one plane with a straight path. A profile that keeps its size while the rail moves away is refused. |
 | Guide surface | None. | The profile keeps its angle to the surface. | Refused. |
+| Orientation | Perpendicular turns the profile with the path by the least turn. Parallel only moves it. | The same two. | As it is. |
 
 Fusion doesn't state in which direction an angle goes, or what a share is measured from. So the
 export works out where each possible meaning would end, and takes the one that Fusion's own end faces
@@ -507,6 +506,8 @@ Fusion's switch for an extended tool decides what cuts:
 
 A construction plane, or a flat face that is extended, cuts along the whole plane. A flat face that isn't extended is written as its plane where the boxes of the pieces show that this cuts the same, and as the face itself where they don't. A tool that the split uses up is removed after it. A flat face of an exported Offset surface is always written as that face, so the split follows the offset.
 
+When a plane cuts a body into three pieces, a point finds the piece that keeps the name. SolidCraft makes the other two in the order in which their material was built. Fusion doesn't state that order, so both are tried, and one is kept only when the rebuilt part matches.
+
 Offset Faces trials can include up to four selections, with fewer explicitly moved faces first.
 Surviving offset surfaces and tangent edge neighbors suggest these selections; they do not
 prove a split, a merge, or a consumed face. The first reading keeps its refusal, and a trial
@@ -527,3 +528,6 @@ When several chamfer edge sets can't be proven to leave each other's edges uncha
 be tried as separate steps in definition order, including sets that share a vertex. This reading
 is only kept when the rebuilt part matches the finished bodies. Unreadable sizes, sides, or edges
 remain refused.
+
+Matched flat faces moved by different distances or directions can be tried in up to three orders: outward offsets first, shortest moves first, and the original face order. Trimmed faces on unchanged surfaces are left alone. These readings are kept only when the rebuilt part matches every finished body.
+

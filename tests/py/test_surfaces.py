@@ -340,12 +340,12 @@ def drawn_row(lines=(), circles=()):
                 circles=[dict(id=f"c{n}", center=list(c), radius_mm=r) for n, (c, r) in enumerate(circles, 1)])
 
 
-def settled(row, refs, operation, faces, part):
+def settled(row, refs, operation, faces, part, ctx=None):
     from extract import thin_walls
     wall = {"thickness_mm": 2.0, "side": "side_one"}
     proof = thin_walls.before(wall, row, refs, [], [None] * len(refs), False)
-    entry = {"operation": operation, "thin": wall}
-    thin_walls.settle(NS(sideFaces=faces, bodies=[], parentComponent=part), entry, proof)
+    entry = {"name": "Wall1", "operation": operation, "thin": wall}
+    thin_walls.settle(NS(sideFaces=faces, bodies=[], parentComponent=part), entry, proof, ctx)
     return entry["thin"]["side"]
 
 
@@ -356,6 +356,22 @@ def test_a_cut_needs_one_face_that_is_off_its_curves():
     assert settled(row, ["l1", "l2"], "cut", [on_the_line, off_the_line], part) == "inside"
     with pytest.raises(Unsupported, match="not every curve has its faces"):
         settled(row, ["l1", "l2"], "cut", [on_the_line], part)
+
+
+def test_a_trial_takes_the_only_side_that_all_faces_left_fit():
+    from extract.common import Context
+    from extract.features import Unsupported
+    part, ctx = Part([]), Context()
+    row = drawn_row([((0, 0), (40, 0)), ((60, 0), (60, 30))])
+    faces = [face for face in side_faces(part, CORNER_WALLS["inside"]) if abs(face.pointOnFace.y - 0.2) < 1e-6]
+    assert faces
+    with pytest.raises(Unsupported, match="not every curve has its faces"):
+        settled(row, ["l1", "l2"], "join", faces, part, ctx)
+    assert ctx.tried == ["Wall1"]
+    ctx.trying = True
+    assert settled(row, ["l1", "l2"], "join", faces, part, ctx) == "inside"
+    with pytest.raises(Unsupported, match="can't be read"):
+        settled(row, ["l1", "l2"], "join", [], part, ctx)
 
 
 @pytest.mark.parametrize("radii, wall", [((2.0, 1.8), "inside"), ((2.0, 2.2), "outside")])

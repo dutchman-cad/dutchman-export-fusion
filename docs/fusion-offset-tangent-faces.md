@@ -29,16 +29,24 @@ must be covered. A round traveling with a picked plane still has to pass the
 existing tangent-travel check. A circular wall used up exactly at its axis has
 zero final area; a trim entirely inside a neighboring picked plane's swept slab
 can disappear. The volume check still has to pass. A disappearance elsewhere,
-an unsupported surface change, or competing disconnected matches stays refused.
+an unsupported surface change, or competing disconnected matches stays unproven.
 The original refusal is kept, with the unmatched count when available.
 
-One uncertain connected tangent patch can offer distinct readings: all tangent
-neighbors first, none second, and only offset-matched neighbors third. Duplicates
-are removed. Each has its own label and reason. They enter through `ctx.tries`;
-the first reading keeps its refusal. Alternatives use `if_shape_differs` and are
-accepted only after the rebuilt part matches all finished bodies. Independent
-uncertainties in several bodies are refused rather than multiplied into guesses.
-The existing chamfer fallback is retained if this comparison cannot prove it.
+When the step names its picked faces and signed distance but the changed topology
+isn't proven, a trial takes those faces alone. This also covers a boss's foot round
+or a small chamfer being used up where the remaining faces can't all be explained.
+If the matcher has offset-matched neighbors, those go with the picks in the second
+reading. One uncertain connected tangent patch can also offer the whole tangent
+chain as a further reading. Duplicates are removed, and at most two alternatives
+are saved. Each has a label and a reason. They enter through `ctx.tries`; the first
+reading keeps exactly its previous refusal. Alternatives use `if_shape_differs`
+and are accepted only after the rebuilt part matches all finished bodies. No
+combinations of independent uncertainties in several bodies are generated. The
+existing chamfer fallback is retained if this comparison cannot prove it.
+
+A complete match still takes the proven selection without a trial. A step whose
+picked faces or finite signed distance can't be read keeps its previous refusal;
+this fallback doesn't infer missing picks or distances.
 
 ## Property reads and limits
 
@@ -65,7 +73,9 @@ parts: a boss whose round stays, pocket bottom rounds traveling with the bottom,
 a used-up neighbor, a split trim, merged trims, and equal-distance mirrored twins.
 Check the saved cone axis/slope and torus parameters before and after trimming,
 and verify a disappearing chamfer against the volume check. Confirm that the
-first export refuses an ambiguous chain, its trial lists all/none/matched in
-that order, and only a matching rebuilt part keeps it. Verify the added key-read
+first export keeps its refusal when a boss's foot round is used up. Check that its
+trial takes only the named picks first, then any offset-matched neighbors, then
+the whole ambiguous chain when offered, and only a matching rebuilt part keeps
+it. Verify the added key-read
 count and that the timeline marker takes the same path. No new API names are
 used; all surface and key properties already occur in the reader.

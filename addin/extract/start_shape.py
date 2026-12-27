@@ -810,8 +810,14 @@ class StartShapes:
             if not used and share is not None and self.key in share.changed:
                 # Its own list names only bodies of other parts, but this part's changed at the step too.
                 mine = ", ".join(sorted(share.changed[self.key]))
-                raise features.Unsupported(f"it stands in component {share.where} and also changes {mine} of this "
-                                           "part, but Fusion doesn't list that body among the ones it works on")
+                reason = (f"it stands in component {share.where} and also changes {mine} of this "
+                          "part, but Fusion doesn't list that body among the ones it works on")
+                # Bodies that move together get one placement. Whether that holds here, the rebuilt part shows.
+                if (kind != "move" or entry.get("copy") or not theirs
+                        or not self.ctx.tries(name, reason)):
+                    raise features.Unsupported(reason)
+                used = [body for body in present or [] if _name(body) in share.changed[self.key]]
+                entry["bodies"] = [_name(body) for body in used]
             if not used and _only_uses(entry):
                 return SKIP
             home = self.given.get(id(tobj))
