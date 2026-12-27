@@ -419,6 +419,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
             elif ftype in _FEATURES:
                 ctx.home = starts.borrowed(share, entity, ftype)
                 lost = None  # why an extrude has no profile, when its faces may stand in for it
+                cached_profile = False
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
                     try:
                         picked = getattr(features.Reads(entity), "profile", None)
@@ -427,6 +428,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                             raise
                         # Only its text: an exception holds on to the Fusion objects it passed.
                         lost, picked = str(why), None
+                    if (ftype == "ExtrudeFeature" and not suppressed and not lost
+                            and _says_profile_lost(troubles.get(i, ""))):
+                        lost, picked = str(_lost_profile(troubles[i])), None
+                        cached_profile = True
                     for raw, parent in surfaces.profile_sketches(picked):
                         snapshot = features.input_sketch(entity, raw, parent, tid + "_profile", name,
                                                          "profile sketch", ctx, read_only, suppressed)
@@ -479,6 +484,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                              unpicked_mirror.read(entity, tid, name, ctx, done, _FEATURES[ftype])
                              if ftype == "MirrorFeature" and not suppressed and unpicked_mirror.missing(entity) else
                              _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
+                    if lost:
+                        entry["_lost_profile"]["plate_only"] = cached_profile
                     features.placement_ways(entry, ctx)
                     if ctx.trying and entry.get("kind") == "offset_faces":
                         ctx.offset_makers[tid] = features.makers_of(
@@ -578,6 +585,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         face_moves.inner_points(entry, features.items(state.component.bRepBodies))
                 if "_lost_profile" in entry:
                     changed = unread.settle_extrude(finished("the faces it left"), entry, lost)
+                    problem = troubles.get(i)
+                    if problem:
+                        ctx.warn(f"Info: {name}: {problem}. Repair it in Fusion and export again to keep this step")
                     if changed is unread.NOTHING:
                         ctx.warn(f"Info: {name}: {lost}, and Fusion couldn't make it without that, so it changes "
                                  "no body; skipped")
@@ -926,7 +936,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 # A step shared between parts may have its faces in another component than its sketch.
                 if (ftype == "ExtrudeFeature" and i in troubles and not suppressed and not read_only
-                        and share is None and ctx.home is None):
+                        and not lost and share is None and ctx.home is None):
                     row = next(iter(entry.get("_path_sketches", [])), None) or ctx.sketch_entries.get(entry.get("sketch"))
                     if row and features.side_without_curve(finished("the faces it made"), entry, row):
                         raise _lost_profile(troubles[i])
@@ -978,7 +988,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     and _roll(tl, tobj, False, marker)):
                 # Fusion states a feature's health where it is computed, not before it.
                 problem = _fusion_problem(tobj)
-                if problem:
+                if problem and problem not in reason:
                     reason += f"; {problem}. Repair it in Fusion and export again to keep this step"
             entry["reason"] = (reason if reason.startswith(lead) else lead + reason) + starts.standing(share)
             refuse(tobj, entry)
