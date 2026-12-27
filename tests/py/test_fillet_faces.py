@@ -251,7 +251,7 @@ def test_a_suppressed_step_is_refused():
 
 def test_a_chord_length_is_refused():
     block = Block()
-    assert "face or feature selections are not edge selections" in refused(
+    assert 'fillet of picked faces or steps: only a plain constant radius can be exported' in refused(
         [block.faces[TOP]], rounded_top(block), isChordLength=True)
 
 

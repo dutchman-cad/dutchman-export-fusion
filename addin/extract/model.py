@@ -320,7 +320,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
             continue
         if i >= marker:
             rolled_back += 1
-            ctx.warn(f"{tobj.name}: rolled back past the timeline marker; not part of the current body")
+            ctx.warn(f"{tobj.name}: rolled back past the timeline position slider; not part of the current body")
             continue
         if ctx.marks is not None:
             ctx.marks.keep(ctx, i, n, timeline, done)
@@ -338,9 +338,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
             ftype = type_name(entity) or "Unknown"
         except Exception as exc:
             entry = _unsupported(tid, name, suppressed, "Unknown")
-            entry["reason"] = "Fusion timeline entity could not be read"
+            entry["reason"] = "Fusion could not give the feature at this timeline step"
             refuse(tobj, entry)
-            ctx.warn(f"{name}: its timeline entry could not be read: {exc}")
+            ctx.warn(f"{name}: its feature in the timeline could not be read: {exc}")
             continue
         rolled_after = False
 
@@ -399,7 +399,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                             f"Fusion couldn't roll its timeline to just {'before' if before else 'after'} "
                             "this feature, so its geometry can't be read as it was there")
                     ctx.warn(f"Info: {name}: Fusion couldn't roll its timeline to this item; "
-                             "it was read at the timeline marker, where it is the same")
+                             "it was read at the timeline position slider, where it is the same")
             if ftype == "Sketch":
                 entry = extract_sketch(entity, tid, name, suppressed, ctx)
                 _append_sketch(timeline, entry, ctx)
@@ -951,7 +951,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     ctx.split_patterns.add(name)
             else:
                 entry = _unsupported(tid, name, suppressed, ftype)
-                entry["reason"] = (f"{ftype}: no geometry-preserving timeline translation is available"
+                entry["reason"] = (f"{ftype}: this kind of step cannot be rebuilt from its settings yet"
                                    + starts.standing(share))
                 refuse(tobj, entry)
                 ctx.warn(f"{name}: {ftype} is not supported yet")
@@ -981,14 +981,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
             entry = _unsupported(tid, name, suppressed, ftype)
             problem = _fusion_problem(tobj)
             entry["reason"] = (f"{ftype}: {problem}. Repair it in Fusion and export again to keep this step" if problem
-                               else f"{ftype}: Fusion could not provide the evaluated feature geometry")
+                               else f"{ftype}: Fusion could not give the shape made by this step")
             entry["reason"] += starts.standing(share)
             refuse(tobj, entry)
             ctx.warn(f"{name}: {ftype} could not be read: {exc}{_place(exc)}")
         if not suppressed:
             done.append((tobj, entity, entry))
     if rolled_back:
-        ctx.warn(f"{rolled_back} timeline features after the marker are not part of the current body")
+        ctx.warn(f"{rolled_back} timeline features after the current timeline position are not part of the current body")
     region.drop_tiny_lines(timeline, ctx)
     starts.store_cut(timeline)
     return timeline
@@ -998,7 +998,7 @@ def extract_timeline(design, ctx, mark=None):
     timeline = timeline_of(design)
     marker = timeline.markerPosition
     if marker == 0 and timeline.count:
-        raise ValueError("timeline marker is at the very start: nothing to export; move the marker forward and export again")
+        raise ValueError("timeline position slider is at the very start: nothing to export; move the timeline position slider forward and export again")
     try:
         entries = _extract_timeline(design, ctx, marker, mark=mark)
     except BaseException:
@@ -1010,7 +1010,7 @@ def extract_timeline(design, ctx, mark=None):
     # The bodies are measured next, so an export can't go on from another position.
     timeline.markerPosition = marker
     if timeline.markerPosition != marker:
-        raise RuntimeError("Fusion didn't put the timeline marker back after the features were read")
+        raise RuntimeError("Fusion didn't put the timeline position slider back after the features were read")
     return entries
 
 
@@ -1049,7 +1049,7 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
         parameters = [] if is_direct(design) else extract_parameters(design, ctx.warn)
     except Exception as exc:
         parameters = []
-        ctx.warn(f"parameters: {exc}; left native")
+        ctx.warn(f"parameters: their names, formulas, or values could not be read: {exc}; they are left out")
     said, began = len(ctx.warnings), versions.now()
     if reading is not None and not read_only and not reading.trying:
         ctx.marks = reading.marks
@@ -1085,7 +1085,7 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
                     f"stored{len(stored) + 1}", str(component.name), False, ctx))
                 outcome = "kept as stored geometry"
             except Exception as exc:
-                outcome = f"left native; stored geometry unavailable: {exc}"
+                outcome = f"its steps are left out, and its finished shape could not be stored: {exc}"
             for item in refused:
                 ctx.warn(f"{getattr(component, 'name', 'Component')}/{item['name']}: {item.get('reason', 'unreadable feature')}; {outcome}")
         # Never replay a partial feature history alongside the evaluated final shape.

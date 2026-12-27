@@ -75,7 +75,7 @@ def _exact_spline(curve, eid):
     def no(why):
         return None, why
 
-    takes = "sketch.spline.control_knots takes"
+    takes = "SolidCraft can draw"
     g = curve.geometry
     if type_name(g) != "NurbsCurve3D":
         g = getattr(g, "asNurbsCurve", None)
@@ -96,7 +96,7 @@ def _exact_spline(curve, eid):
             or len(set(knots[-degree-1:])) != 1):
         return no(f"its knot vector is not clamped, and {takes} only a clamped one")
     if any(knots.count(k) > degree for k in set(knots[degree+1:-degree-1])):
-        return no(f"an inner knot repeats more often than the degree, which sketch.spline.control_knots doesn't take")
+        return no(f"an inner spline knot repeats more often than the degree, which SolidCraft cannot draw")
     if any(not all(math.isfinite(v) for v in (p.x, p.y, p.z)) or abs(p.z) > 1e-8 for p in points):
         return no("a control point is off the sketch plane, and a sketch spline is flat")
     if type_name(curve) == "SketchFixedSpline" and not _ends_match(curve, points):
@@ -114,7 +114,7 @@ def _exact_spline(curve, eid):
             # Equal weights say the same curve as none.
             return no(f"its weights differ at degree {degree}, and {takes} unequal weights only at degree 2")
     if not _keep_apart(result):
-        return no("two control points in a row are in one place, which sketch.spline.control_knots doesn't take")
+        return no("two consecutive spline control points are in one place, which SolidCraft cannot draw")
     if bool(curve.isConstruction):
         result["construction"] = True
     return result, None

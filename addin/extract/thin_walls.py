@@ -31,7 +31,7 @@ def _locations():
     try:
         import adsk.fusion
     except ImportError:
-        raise Unsupported("thin extrude: Fusion wall-location enum is unavailable") from None
+        raise Unsupported("thin extrude: Fusion does not list the choices for which side of the profile has the wall") from None
     values = {}
     for enum_name in ("ThinExtrudeWallLocation", "ThinExtrudeWallLocations"):
         enum = getattr(adsk.fusion, enum_name, None)
@@ -45,7 +45,7 @@ def _locations():
                 if value is not None:
                     values.setdefault(side, []).append(value)
     if not values:
-        raise Unsupported("thin extrude: Fusion wall-location enum is unavailable")
+        raise Unsupported("thin extrude: Fusion does not list the choices for which side of the profile has the wall")
     return values
 
 
@@ -55,22 +55,22 @@ def read(feature):
     thickness = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessOne", None), 0.0))
     location = getattr(feature, "thinExtrudeWallLocationOne", None)
     if location is None:
-        raise Unsupported("thin extrude: evaluated wall location one is unavailable")
+        raise Unsupported("thin extrude: Fusion does not give which side of the profile has the wall")
     values = _locations()
 
     def named(value):
         return next((side for side, known in values.items() if value in known), None)
     side = named(location)
     if side is None:
-        raise Unsupported("thin extrude: evaluated wall location one is not a recognized Fusion enum value")
+        raise Unsupported("thin extrude: Fusion gives an unknown choice for which side of the profile has the wall")
     if thickness <= 0:
-        raise Unsupported("thin extrude: evaluated wall thickness is missing or nonpositive")
+        raise Unsupported("thin extrude: Fusion gives no wall thickness greater than zero")
     if bool(getattr(feature, "hasTwoExtents", False)):
         second = units.cm_to_mm(param_value(getattr(feature, "thinExtrudeWallThicknessTwo", None), 0.0))
         other = named(getattr(feature, "thinExtrudeWallLocationTwo", None))
         # Two one-sided walls may still be one: only the faces show whether both are on the same side.
         if second != thickness or other is None or (side == "center") != (other == "center"):
-            raise Unsupported("thin extrude: different walls on the two axial extents are not representable")
+            raise Unsupported("thin extrude: different walls on the two sides of the sketch cannot be exported")
         thickness = formulas.only((thickness, second))
     return {"thickness_mm": thickness, "side": side}
 

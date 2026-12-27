@@ -318,7 +318,7 @@ def extract_draft(feature, tid, name, suppressed, ctx):
         _refuse(name, "Fusion doesn't give the plane that sets the pull direction of this parting-line draft")
     g = getattr(features.native(picked), "geometry", None)
     if type_name(g) != "Plane":
-        _refuse(name, "neutral plane geometry unavailable" if kind == 0 else
+        _refuse(name, "draft: Fusion does not give the neutral plane position and direction" if kind == 0 else
                 "what sets the pull direction of this parting-line draft isn't a plane")
     g = features._plane_there(features._reference(picked, feature, ctx, "draft neutral plane"), g)
     angles = _angles(feature, name)

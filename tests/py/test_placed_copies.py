@@ -157,7 +157,7 @@ def cut(before, after, ctx=None, source=None):
     ([solid("A")], [solid("A", fakes.shift(1))], "component Block has a changed body after it: A"),
     ([solid("A"), solid("B")], [solid("C"), solid("D")], "their faces don't show which is which"),
     ([solid("A"), solid("B", fakes.shift(9))], [solid("C")], "their faces don't show which is which"),
-    ([], [solid("C", solid=False)], "came from another component to component Block and is a surface"),
+    ([], [solid("C", solid=False)], "came from another component to component Block with surface geometry"),
 ])
 def test_a_cut_and_paste_that_the_bodies_do_not_show_is_refused(before, after, reason):
     with pytest.raises(Unsupported, match=reason):
@@ -182,10 +182,18 @@ def test_a_body_from_another_component_is_stored_and_both_components_are_named(m
     source = NS(parentComponent=NS(name="Lid"))
     row = cut([solid("A")], [solid("A"), solid("B", fakes.shift(1))], ctx, source)
     assert row["kind"] == "base_step" and [body["name"] for body in row["step_bodies"]] == ["B"]
-    assert ctx.warnings == ["Info: CutPasteBody1: component Block gets B from Lid, as a stored shape"]
+    assert ctx.warnings == ["Info: CutPasteBody1: component Block gets B from Lid, as stored geometry"]
     assert ctx.body_copies == "other component"
 
 
 def test_a_suppressed_cut_and_paste_does_nothing():
     row = placed_copies.read_cut(NS(), "t1", "CutPasteBody1", True, Context())
     assert row == dict(id="t1", name="CutPasteBody1", kind="empty_base", suppressed=True)
+
+
+def test_pasted_surfaces_name_every_body_and_both_components():
+    source = NS(parentComponent=NS(name="Source"))
+    with pytest.raises(Unsupported) as caught:
+        cut([], [solid("A", solid=False), solid("B", solid=False)], source=source)
+    assert str(caught.value) == ("a cut and pasted body: A, B came from Source to component Block "
+                                 "with surface geometry; only solids can be stored")

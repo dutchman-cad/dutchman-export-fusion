@@ -110,7 +110,7 @@ def settle_bodies(feature, entry, state):
     the features first, or "joined" when a mirror of the bodies, joined to their originals, is all
     there is. For the first two, the copies are named in the row when they are told apart."""
     after, sources, rows = _read(feature), entry["bodies"], image(entry["plane"])
-    lead = _BOTH + (" with isCombine" if state.combine else "")
+    lead = _BOTH + (" with copies joined to their originals" if state.combine else "")
     if state.combine:
         gained = 0 if after is None or state.before is None else len(after) - len(state.before)
         if gained != len(sources):

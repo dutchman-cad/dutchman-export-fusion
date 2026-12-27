@@ -635,7 +635,7 @@ def test_a_skipped_step_stores_no_starting_shape():
     assert notes(part) == []
 
 
-REASON = 'SomethingFeature: no geometry-preserving timeline translation is available'
+REASON = 'SomethingFeature: this kind of step cannot be rebuilt from its settings yet'
 
 
 def odd(name='Odd1', **changes):

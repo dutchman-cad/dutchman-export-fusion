@@ -33,7 +33,7 @@ def _surface(face, name):
     if kind == "Plane":
         ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
         if not ok:
-            _refuse(name, "face normal unavailable")
+            _refuse(name, "Fusion does not give the direction perpendicular to the face being split")
         normal = geometry.normalize(units.vector3(normal))
         return dict(kind=kind, way=normal, at=geometry.dot(normal, units.vector3(face.pointOnFace)))
     if kind == "Cylinder":
@@ -132,20 +132,25 @@ def extract_split_face(feature, tid, name, suppressed, ctx):
     selected = getattr(feature, "splittingTool", None)
     tools, raws = items(selected), _raw(selected)
     if not tools:
-        raise Unsupported("split face: splittingTool is unavailable; tool type cannot be determined")
+        raise Unsupported(f"split face {name}: " + (
+            "the step is suppressed, so its splitting tool cannot be read" if suppressed else
+            "Fusion does not give its splitting tool; check the tool selection in Fusion and export again"))
     drawn = all(type_name(tool) in _CURVES and getattr(tool, "parentSketch", None) is not None for tool in tools)
     if len(tools) > 1 and not drawn:
-        raise Unsupported(f"split face with {len(tools)} tools: only one plane, or the curves of one sketch, are "
-                          "supported")
+        raise Unsupported(f"split face {name} with {len(tools)} tools: " + (
+            "the step is suppressed, so its selected faces cannot be checked" if suppressed else
+            "only one plane, or the curves of one sketch, are supported"))
     tool_type = type_name(tools[0])
     if not tool_type:
-        raise Unsupported("split face: splittingTool.objectType is unavailable; tool type cannot be determined")
+        raise Unsupported(f"split face {name}: " + (
+            "the step is suppressed, so its splitting tool cannot be identified" if suppressed else
+            "Fusion does not identify its splitting tool; check the tool selection in Fusion and export again"))
     flat = len(tools) == 1 and _split_tool_plane(tools[0]) is not None
     if suppressed:
-        raise Unsupported("split face: the step is suppressed, so the faces it splits can't be read")
+        raise Unsupported(f"split face {name}: the step is suppressed, so the faces it splits cannot be read")
     if not flat and not drawn:
         raise Unsupported(
-            f"split face with {tool_type} tool: only one plane, flat face, or straight "
+            f"split face {name} with {tool_type} tool: only one plane, flat face, or straight "
             "sketch line can be the splitting tool, or the curves of a sketch")
     faces = items(_required(feature, "facesToSplit"))
     if not faces:

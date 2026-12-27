@@ -268,8 +268,8 @@ def fit(chain, faces, thickness, radius):
     if found:
         raise Unsupported("its finished faces fit more than one side of its profile")
     raise Unsupported(f"its finished faces fit neither side of its profile, nor its middle, at a thickness of "
-                      f"{thickness:g} mm and a bend radius of {radius:g} mm: at most {best[0]} of "
-                      f"{best[1]} faces are where they have to be, and the body has {len(faces)}")
+                      f"{thickness:g} mm and a bend radius of {radius:g} mm. At most {best[0]} of "
+                      f"{best[1]} faces are where they have to be. The body has {len(faces)} faces")
 
 
 def flat_length(both, thickness, bend_k, arc_k):

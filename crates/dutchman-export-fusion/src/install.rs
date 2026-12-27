@@ -94,7 +94,7 @@ pub fn install_addin(app_dir: Option<&Path>) -> Result<Installation, String> {
             let api = dir.parent().map(Path::to_path_buf).unwrap_or_default();
             if !api.is_dir() {
                 return Err(
-                    "Fusion's API folder was not found; start Fusion once, or pass --app-dir."
+                    "Fusion's add-in folder was not found; start Fusion once, or pass --app-dir."
                         .to_string(),
                 );
             }

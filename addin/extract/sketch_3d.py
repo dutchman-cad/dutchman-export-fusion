@@ -281,4 +281,4 @@ def extract(sketch, tid, name, suppressed, ctx, flat_reader):
     except Exception:
         if not _leaves_its_plane(sketch):
             return flat_reader(sketch, tid, name, suppressed, ctx)  # it refuses by name what it can't read
-        raise Unsupported("a 3D sketch: its complete curve geometry or transform is unavailable") from None
+        raise Unsupported(f"3D sketch {name}: Fusion does not give all its curve shapes or its position and orientation") from None

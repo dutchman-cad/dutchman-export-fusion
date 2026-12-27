@@ -251,15 +251,14 @@ def _groups(rows, label, ctx=None, name=None, split=False):
     flips = [None if row.alike else flip for row, flip in zip(rows, flips)]
     for row, flip in zip(rows, flips):
         if flip is None and not row.alike:
-            raise Unsupported(f"{label}: tied upward reference faces: neither face of the edge at {_place(row.at)} mm "
+            raise Unsupported(f"{label}: the side that gets the first chamfer size is uncertain: neither face of the edge at {_place(row.at)} mm "
                               "faces up more than the other. SolidCraft then goes by the order of the faces in its own "
                               "body, which Fusion doesn't show")
     first = next((flip for flip in flips if flip is not None), False)
     if (not first) not in flips:
         return [(first, rows)]
     if any(row.ends is None for row in rows):
-        raise Unsupported(f"{label}: mixed reference face ordering, and the ends of its edges can't be read, "
-                          "so it isn't known whether they meet")
+        raise Unsupported(f"{label}: different edges need the first chamfer size on opposite sides. Their ends cannot be read to check whether they meet")
     left = list(range(len(rows)))
     while left:
         unit = [left.pop(0)]
@@ -272,9 +271,8 @@ def _groups(rows, label, ctx=None, name=None, split=False):
                        for at in _meeting(rows[i], rows[j])]
             # Between the two there can be an edge that fits both.
             corners += [at for i in unit if flips[i] is not None for at in rows[i].ends]
-            why = (f"{label}: mixed reference face ordering: the edges that meet at {_place(corners[0])} mm "
-                   "need the first size on faces that SolidCraft takes in opposite order. One step can't "
-                   "state that, and their corner depends on all of them being cut together")
+            why = (f"{label}: the edges that meet at {_place(corners[0])} mm "
+                   "need the first size on faces that SolidCraft takes in opposite order. One step cannot give those sizes to the right sides. Their corner depends on all of them being cut together")
             smooth = all(smooth_joint(rows[i], rows[j], at)
                          for i in unit for j in unit if flips[i] is not flips[j]
                          for at in _meeting(rows[i], rows[j]))

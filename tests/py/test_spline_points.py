@@ -66,12 +66,12 @@ def test_a_straight_one_becomes_a_line_of_two_points():
 ])
 def test_one_that_cannot_be_written_is_refused_by_name(points):
     row, why = exact(points)
-    assert row is None and "two control points in a row are in one place" in why
+    assert row is None and 'two consecutive spline control points are in one place' in why
 
 
 def test_a_curve_of_degree_2_with_two_in_one_place_is_refused():
     row, why = exact([(0, 0), (1, 2), (1, 2), (3, 0)], 2, (0, 0, 0, .5, 1, 1, 1))
-    assert row is None and "two control points in a row are in one place" in why
+    assert row is None and 'two consecutive spline control points are in one place' in why
 
 
 def test_any_other_spline_stays_as_it_is():

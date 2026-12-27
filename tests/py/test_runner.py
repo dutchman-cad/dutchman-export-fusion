@@ -904,7 +904,7 @@ def test_marker_recovery_always_restores_joint_and_placement(mode, cancel):
             runner.extract_preserving_design(NS(), design, extract)
         assert "now at position 1" in str(stopped.value)
         assert "was at position 3 of 3" in str(stopped.value)
-        assert "Drag the marker back" in str(stopped.value)
+        assert "Drag the timeline position slider back" in str(stopped.value)
         if cancel:
             assert isinstance(stopped.value.__cause__, KeyboardInterrupt)
     else:

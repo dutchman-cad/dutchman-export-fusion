@@ -356,8 +356,8 @@ def test_chord_fillet_matches_shared_model():
     validate(model)
 
 
-@pytest.mark.parametrize("kind, reason", [("BaseFeature", "body collection is unavailable"),
-    ("Occurrence", "assembly occurrence"), ("MirrorFeature", "evaluated planar geometry"),
+@pytest.mark.parametrize("kind, reason", [("BaseFeature", 'base feature: Fusion does not give its bodies'),
+    ("Occurrence", "assembly occurrence"), ("MirrorFeature", 'Fusion does not give the position and direction of its plane'),
     ("MoveFeature", "only bodies with a name, or faces")])
 def test_explicit_refusals(kind, reason):
     design, _ = box_design([fakes.timeline_object(obj(kind), kind)])
@@ -808,7 +808,7 @@ def test_empty_base_is_geometry_free():
     from extract.features import extract_base, Unsupported
     from extract.common import Context
     assert extract_base(NS(bodies=[]), "t1", "Empty", False, Context())["kind"] == "empty_base"
-    with pytest.raises(Unsupported, match="collection is unavailable"):
+    with pytest.raises(Unsupported, match="base feature: Fusion does not give its bodies"):
         extract_base(NS(), "t1", "Unreadable", False, Context())
 
 
@@ -981,15 +981,15 @@ def test_centered_thin_extrude_preserves_wall(monkeypatch, enum_name, short_memb
         refused = extract_design(fakes.fake_app(), design)
         assert "side faces that it left can't be read" in refused["timeline"][1]["reason"]
 
-    for location, reason in ((None, "location one is unavailable"),
-                             (999, "not a recognized Fusion enum")):
+    for location, reason in ((None, "Fusion does not give which side of the profile has the wall"),
+                             (999, "Fusion gives an unknown choice for which side of the profile has the wall")):
         feature.thinExtrudeWallLocationOne = location
         refused = extract_design(fakes.fake_app(), design)
         assert reason in refused["timeline"][1]["reason"]
     feature.thinExtrudeWallLocationOne = 17
     feature.thinExtrudeWallThicknessOne = fakes.param(0)
     refused = extract_design(fakes.fake_app(), design)
-    assert "nonpositive" in refused["timeline"][1]["reason"]
+    assert 'Fusion gives no wall thickness greater than zero' in refused["timeline"][1]["reason"]
     feature.thinExtrudeWallThicknessOne = fakes.param(0.2)
     feature.thinExtrudeWallLocationOne = 17
     feature.hasTwoExtents = True
@@ -1694,9 +1694,9 @@ def test_fusion_circular_pattern_matches_shared_golden_input():
 
 
 @pytest.mark.parametrize('kind, option', [
-    ('CoilFeature', 'taperAngle'),
+    ('CoilFeature', 'no taper angle, diameter, pitch, section, or position'),
     ('LoftFeature', 'sections'),
-    ('PressPullFeature', 'resolved'),
+    ('PressPullFeature', 'Fusion does not give the resulting offset, extrude, or fillet settings'),
     ('DraftFeature', 'draftType'), ('ThickenFeature', 'thickness'),
     ('RibFeature', 'profile extension'), ('WebFeature', 'profile extension'),
     ('EmbossFeature', 'profiles'), ('RuleFilletFeature', "doesn't list the edges"), ('FlangeFeature', 'flange definition'),
@@ -1775,7 +1775,7 @@ def test_straight_path_pattern_matches_golden_model():
     ({'path': [NS(entity=obj('SketchArc', geometry=obj('Arc3D')))]}, 'curved'),
     ({'distance': fakes.param(float('nan'))}, 'distance'),
     ({'distance': fakes.param(20)}, 'finite path'),
-    ({'patternDistanceType': 99}, 'patternDistanceType'),
+    ({'patternDistanceType': 99}, 'Fusion gives an unknown choice between spacing and total length'),
     ({'quantity': fakes.param(1.5)}, 'quantity'),
 ])
 def test_path_pattern_refuses_options(changes, option):
@@ -2253,7 +2253,7 @@ def test_loft_sections_and_named_guide_refusal():
     entry = extract_loft(feature, 'loft', 'Loft', False, ctx)
     assert len(entry['sections']) == 2
     feature.centerLineOrRails.count = 1
-    with pytest.raises(Unsupported, match='rails/centerline'):
+    with pytest.raises(Unsupported, match='loft: Fusion does not give its guide rails or center line'):
         extract_loft(feature, 'loft', 'Loft', False, ctx)
 
 
@@ -2324,8 +2324,9 @@ def test_loft_nonfree_or_unavailable_conditions_are_named(position, condition):
     from unittest.mock import patch
     with patch('extract.features._profile_refs', return_value=('section', [])):
         location = ['start', 'end'][position]
-        reason = 'condition unavailable' if condition is None else f'condition {condition}'
-        with pytest.raises(Unsupported, match=f'LoftFeature {location} {reason}'):
+        reason = (f'loft {location}: Fusion does not give its end condition, so a free end cannot be assumed'
+                  if condition is None else f'LoftFeature {location} condition {condition}')
+        with pytest.raises(Unsupported, match=reason):
             extract_loft(feature, 'loft', 'Loft', False, Context())
 
 
@@ -2873,7 +2874,7 @@ def _refused_fillets():
          'radii: 1, positions: 0'),
         ('chord', [_constant_set([_straight_edge(*upright)], .3, isChordLength=True),
                    _constant_set([_straight_edge(*far)], .3)], {},
-         'chord-length fillet multiple edge sets'),
+         'chord-length fillet: only one set of edges can be exported'),
     ]
 
 
@@ -3357,13 +3358,13 @@ def test_asymmetric_chamfer_refuses_ties_and_mixed_sides():
     es = _chamfer_edge_set('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}, 'top_first')
     other = _chamfer_edge_set('TwoDistancesChamferEdgeSet', {'distanceTwo': 0.2}, 'side_first').edges[0]
     es.edges.append(other)
-    with pytest.raises(Unsupported, match='mixed'):
+    with pytest.raises(Unsupported, match='different edges need the first chamfer size on opposite sides'):
         extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
     vertical = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(1, 0, 0))))
     vertical2 = obj('BRepFace', evaluator=NS(getNormalAtPoint=lambda p: (True, pt(0, 1, 0))))
     es.edges = [obj('BRepEdge', pointOnEdge=pt(0, 0, 0), coEdges=[
         NS(isOpposedToEdge=False, loop=NS(face=vertical)), NS(isOpposedToEdge=True, loop=NS(face=vertical2))])]
-    with pytest.raises(Unsupported, match='tied'):
+    with pytest.raises(Unsupported, match='the side that gets the first chamfer size is uncertain'):
         extract_chamfer(NS(edgeSets=[es]), 'c', 'Chamfer', False, None)
 
 
@@ -3419,7 +3420,7 @@ def test_loft_chain_preserves_order_and_refuses_unmapped():
                                    lines=[dict(id=str(i), start=[i * 10, 0], end=[(i + 1) * 10, 0]) for i in range(2)])
     assert _loft_chain(curves, ctx) == dict(sketch='s', curves=['0', '1'])
     ctx.entity_ids.clear()
-    with pytest.raises(Unsupported, match='unmapped'):
+    with pytest.raises(Unsupported, match='loft guide rail or center line: its sketch curves were not exported'):
         _loft_chain(curves, ctx)
 
 
@@ -3703,7 +3704,7 @@ def test_sheet_flange_corner_requires_miter(miter):
     feature = _corner_flange()
     feature.definition.isMiteredCorners = miter
     entry = _flange_entry(feature)
-    assert entry['kind'] == 'unsupported' and 'isMiteredCorners' in entry['reason']
+    assert entry['kind'] == 'unsupported' and f'mitered corner setting {miter} is not supported' in entry['reason']
 
 
 @pytest.mark.parametrize('member, value, reason', [
@@ -3711,7 +3712,7 @@ def test_sheet_flange_corner_requires_miter(miter):
     ('twoBendReliefPlacement', None, 'placement None'),
     ('twoBendReliefShape', None, 'shape None'),
     ('thickness', fakes.param(0), 'thickness 0'),
-    ('kFactor', 2, 'kFactor 2'),
+    ('kFactor', 2, 'K-factor 2 is missing or outside the accepted range'),
 ])
 def test_sheet_flange_corner_missing_or_invalid_rule(member, value, reason):
     feature = _corner_flange()
@@ -3740,7 +3741,7 @@ def test_sheet_flange_corner_override_state(attribute, label, on_definition, sta
             assert 'state is unavailable' in entry['reason']
         else:
             assert 'corner relief shape and size' in entry['reason']
-            assert 'corner_relief_shape and corner_relief' in entry['reason']
+            assert 'its corner relief shape and size cannot be reproduced exactly' in entry['reason']
 
 
 def test_contour_flange_is_refused_by_name():
@@ -4003,18 +4004,18 @@ def _hem_edge(**changes):
 
 
 @pytest.mark.parametrize('changes, reason', [
-    (dict(isFullLength=False), 'partial or unavailable hem width is not mapped'),
-    (dict(isFullLength=None), 'partial or unavailable hem width is not mapped'),
+    (dict(isFullLength=False), 'the hem uses part of an edge, or Fusion does not give its width; only full-edge hems can be exported'),
+    (dict(isFullLength=None), 'the hem uses part of an edge, or Fusion does not give its width; only full-edge hems can be exported'),
     (dict(definition=None), 'definition is unavailable'),
-    (dict(edges=[]), 'resolved hem edges are unavailable'),
-    (dict(edges=None), 'resolved hem edges are unavailable'),
+    (dict(edges=[]), 'Fusion does not give the selected hem edges'),
+    (dict(edges=None), 'Fusion does not give the selected hem edges'),
     (dict(edges=[obj('BRepFace', pointOnEdge=pt(2, 0, .2), geometry=obj('Line3D'))]),
-     'hem edge is not a resolved BRepEdge'),
-    (dict(edges=[_hem_edge(pointOnEdge=None)]), 'hem edge is not a resolved BRepEdge'),
+     'the hem selection is not a model edge'),
+    (dict(edges=[_hem_edge(pointOnEdge=None)]), 'the hem selection is not a model edge'),
     (dict(edges=[_hem_edge(geometry=obj('Arc3D'))]),
-     'curved or unavailable hem edge geometry is not mapped'),
+     'the hem edge is curved, or Fusion does not give its shape; only straight edges can be exported'),
     (dict(edges=[_hem_edge(), _hem_edge(geometry=None)]),
-     'curved or unavailable hem edge geometry is not mapped'),
+     'the hem edge is curved, or Fusion does not give its shape; only straight edges can be exported'),
 ])
 def test_hem_refuses_width_definition_and_edges(changes, reason):
     design, _ = box_design([fakes.timeline_object(_hem(**changes), 'Hem1')])
@@ -4043,7 +4044,7 @@ def test_hem_unreadable_type_refuses_without_inventing_a_kind(read):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert entry['reason'] == (
-        'HemFeature Hem unreadable: hem type could not be read; not supported yet')
+        'HemFeature Hem unreadable: Fusion does not give the hem type, so it cannot be exported')
     assert 'hem type None' not in entry['reason']
 
 
@@ -4062,14 +4063,14 @@ def test_split_face_refusal_names_tool(tool_type):
     model = extract_design(fakes.fake_app(), design)
     entry = model["timeline"][-1]
     assert entry["kind"] == "unsupported"
-    assert f"split face with {tool_type} tool" in entry["reason"]
+    assert f"split face Face division with {tool_type} tool" in entry["reason"]
     assert "only one plane, flat face, or straight sketch line can be the splitting tool" in entry["reason"]
     assert design.timeline.markerPosition == marker
 
 
 @pytest.mark.parametrize("attrs, reason", [
-    ({}, "splittingTool is unavailable"),
-    ({"splittingTool": NS()}, "splittingTool.objectType is unavailable"),
+    ({}, "split face Face division: Fusion does not give its splitting tool; check the tool selection in Fusion and export again"),
+    ({"splittingTool": NS()}, "split face Face division: Fusion does not identify its splitting tool; check the tool selection in Fusion and export again"),
 ])
 def test_split_face_refusal_for_unreadable_tool(attrs, reason):
     feature = obj("SplitFaceFeature", **attrs)
@@ -4078,7 +4079,7 @@ def test_split_face_refusal_for_unreadable_tool(attrs, reason):
     entry = model["timeline"][-1]
     assert entry["kind"] == "unsupported"
     assert reason in entry["reason"]
-    assert "geometry-preserving timeline translation" not in entry["reason"]
+    assert "this kind of step cannot be rebuilt from its settings yet" not in entry["reason"]
 @pytest.mark.parametrize('target', [None, NS(geometry=NS(origin=pt(0, 0, 0), normal=pt(1, 0, 0)))])
 def test_revolve_one_side_to_object_has_precise_refusal(target):
     design, sketch = box_design()
@@ -4091,7 +4092,7 @@ def test_revolve_one_side_to_object_has_precise_refusal(target):
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
     assert 'OneSideToExtentDefinition: target' in entry['reason']
-    assert 'SolidCraft point-target mapping' in entry['reason']
+    assert 'Fusion gives no point on the face or plane it ends at' in entry['reason']
     assert 'angle_deg' not in entry
 @pytest.mark.parametrize('first, second', [(5, -3), (5, 0), (0, 7)])
 def test_two_through_all_side_tapers_of_an_unreadable_profile_are_refused(first, second):
@@ -4164,8 +4165,8 @@ def test_unified_thread_refuses_unverified_geometry(modeled, cls, member):
 
 
 @pytest.mark.parametrize('selection, reason', [
-    ({}, 'missing inputCylindricalFaces and threadedFaces'),
-    ({'inputCylindricalFaces': []}, 'empty cylindrical face selection'),
+    ({}, 'Fusion does not give the selected cylinders or the threaded faces'),
+    ({'inputCylindricalFaces': []}, 'Fusion lists no cylinders to thread'),
 ])
 def test_thread_missing_selection_is_named(selection, reason):
     feature = obj('ThreadFeature', isModeled=False, isFullLength=True,
@@ -4352,7 +4353,7 @@ def test_revolve_unavailable_target_geometry_names_kind():
         def pointOnFace(self):
             raise RuntimeError('not evaluated')
 
-    with pytest.raises(Unsupported, match='target BRepFace: evaluated geometry is unavailable'):
+    with pytest.raises(Unsupported, match='target BRepFace: Fusion does not give its shape just before the step'):
         _revolve_target_point(obj('ToEntityExtentDefinition', entity=Target()))
 
 @pytest.mark.parametrize('height,reason', [(-1.5, None), (-2, 'never reached'),
@@ -4572,15 +4573,15 @@ def test_marker_excludes_later_entities_without_reading_them(later_sketch):
     assert result['timeline'] == baseline['timeline']
     assert result['bodies'] == baseline['bodies']
     assert design.timeline.markerPosition == 2
-    assert f'{len(entries) - 2} timeline features after the marker' in result['warnings'][-1]
-    assert all('rolled back past the timeline marker; not part of the current body' in note
+    assert f'{len(entries) - 2} timeline features after the current timeline position' in result['warnings'][-1]
+    assert all('rolled back past the timeline position slider; not part of the current body' in note
                for note in result['warnings'][:-1])
 
 
 def test_marker_at_start_refuses_empty_export():
     design, _ = box_design()
     design.timeline.markerPosition = 0
-    with pytest.raises(ValueError, match='timeline marker is at the very start: nothing to export'):
+    with pytest.raises(ValueError, match='timeline position slider is at the very start: nothing to export'):
         extract_design(fakes.fake_app(), design)
     assert design.timeline.markerPosition == 0
 
@@ -4596,9 +4597,9 @@ def test_marker_before_sketch_excludes_its_later_consumer():
     result = extract_design(fakes.fake_app(), design)
     assert [entry['name'] for entry in result['timeline']] == ['Sketch1', 'Extrude1']
     assert result['warnings'] == [
-        'LaterSketch: rolled back past the timeline marker; not part of the current body',
-        'LaterExtrude: rolled back past the timeline marker; not part of the current body',
-        '2 timeline features after the marker are not part of the current body',
+        'LaterSketch: rolled back past the timeline position slider; not part of the current body',
+        'LaterExtrude: rolled back past the timeline position slider; not part of the current body',
+        '2 timeline features after the current timeline position are not part of the current body',
     ]
     assert design.timeline.markerPosition == 2
 
@@ -4611,7 +4612,7 @@ def test_base_flange_refuses_unverified_body_identity(bodies):
     entry = extract_design(fakes.fake_app(), design)['timeline'][-1]
     assert entry['kind'] == 'unsupported'
     assert 'NamedBase' in entry['reason']
-    assert 'body identity not supported yet' in entry['reason']
+    assert 'base flange: Fusion must give exactly one named finished body' in entry['reason']
 
 
 @pytest.mark.parametrize('mode, field', [(0, 'extent'), (1, 'spacing')])
@@ -5373,7 +5374,7 @@ def test_extrude_target_validation_failure(fallback):
         assert entry['extent'] == {'type': 'distance', 'distance_mm': 21, 'direction': 'positive'}
     else:
         assert entry['kind'] == 'unsupported'
-        assert entry['reason'].startswith('ExtrudeFeature Extrude1: to-entity extrude: target entity is unavailable, and ')
+        assert entry['reason'].startswith('ExtrudeFeature Extrude1: extrude up to an object: Fusion does not give the object it ends at, and ')
 
 
 @pytest.mark.parametrize('target_side', [0, 1])
@@ -5386,8 +5387,8 @@ def test_extrude_mixed_point_target_names_missing_second_kind(target_side):
     feature.extentOne, feature.extentTwo = sides
     entry = extract_design(fakes.fake_app(), design)['timeline'][1]
     assert entry['kind'] == 'unsupported'
-    assert entry['reason'] == ('ExtrudeFeature Extrude1: two-sided extrude: mixed point-target and distance extents '
-                               'are unsupported; SolidCraft requires two distance sides')
+    assert entry['reason'] == ('ExtrudeFeature Extrude1: two-sided extrude: one side ends at a point and the other at a distance. '
+                               'SolidCraft requires a distance on both sides')
 
 
 def test_extrude_body_target_names_missing_limit_support():
@@ -7243,8 +7244,8 @@ def test_suppressed_mirror_of_bodies_and_features():
 
 
 @pytest.mark.parametrize('attrs, made, reason', [
-    ({'isCombine': True}, (), 'mirror of bodies and features with isCombine'),
-    ({}, ('Body1 (1)',), 'isCombine is unavailable'),
+    ({'isCombine': True}, (), 'mirror of bodies and features with copies joined to their originals'),
+    ({}, ('Body1 (1)',), 'Fusion does not say whether the mirrored bodies are joined to their originals'),
     ({'isCombine': False}, (), 'went from 1 to 1 bodies'),
     ({'isCombine': False}, ('Body1 (1)', 'Body1 (2)'), 'went from 1 to 3 bodies'),
     ({'isCombine': False}, ('Body1',), 'two bodies have the same name'),
@@ -8475,3 +8476,16 @@ def test_paste_reads_source_before_its_later_change():
     model = extract_design(fakes.fake_app(), design)
     assert model["timeline"][2]["kind"] == "rectangular_pattern"
     assert not any("faces and volume" in w for w in model["warnings"])
+
+
+@pytest.mark.parametrize("tool, reason", [
+    (None, "split face Divide: the step is suppressed, so its splitting tool cannot be read"),
+    (NS(), "split face Divide: the step is suppressed, so its splitting tool cannot be identified"),
+    ([obj("BRepBody"), obj("BRepBody")],
+     "split face Divide with 2 tools: the step is suppressed, so its selected faces cannot be checked"),
+])
+def test_suppressed_face_split_reports_suppression_when_its_tool_is_missing(tool, reason):
+    from extract.face_split import extract_split_face
+    with pytest.raises(features.Unsupported) as caught:
+        extract_split_face(NS(splittingTool=tool), "t1", "Divide", True, NS())
+    assert str(caught.value) == reason

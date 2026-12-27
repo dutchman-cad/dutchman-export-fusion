@@ -160,6 +160,6 @@ def test_an_unreadable_3d_sketch_registers_nothing():
     from extract.common import Context
     from extract.sketch import extract_sketch
     ctx = Context()
-    with pytest.raises(Unsupported, match="a 3D sketch: its complete curve geometry"):
+    with pytest.raises(Unsupported, match="3D sketch Spatial path: Fusion does not give all its curve shapes"):
         extract_sketch(NS(is3D=True), 'p', 'Spatial path', False, ctx)
     assert ctx.entity_ids == ctx.sketch_ids == {}

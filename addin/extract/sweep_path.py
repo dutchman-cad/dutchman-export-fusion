@@ -283,7 +283,7 @@ class Path:
             if not near(last, start):
                 if not near(last, end):
                     raise Unsupported("the curves of its path don't meet end to end in the order Fusion lists them"
-                                      f": {last} mm to {start} mm is {math.dist(last, start):g} mm; "
+                                      f". The gap from {last} mm to {start} mm is {math.dist(last, start):g} mm; "
                                       f"to {end} mm is {math.dist(last, end):g} mm")
                 piece.flipped = True
         self.length = sum(piece.length for piece in pieces)

@@ -13,7 +13,7 @@ from . import geometry, units
 from .common import component_key, items, native, type_name
 from .features import Unsupported, _MovedProfile, _profile_frame
 
-GONE = "to-entity extrude: target entity is unavailable"
+GONE = "extrude up to an object: Fusion does not give the object it ends at"
 _AREA = 1e-4  # the part of the profile's area by which the end faces may differ from it
 _AWAY = 1e-3  # cm between the middle of the profile and that of the end faces, seen along the extrude
 _LEVEL = 1e-4  # mm between two heights that are one

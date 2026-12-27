@@ -243,7 +243,7 @@ def test_edges_that_meet_with_opposite_first_faces_are_refused_with_their_corner
     block = prism(BOX)
     edges = picked(block, (NEAR_EDGE, TOP), (CAP_TOP, 1))
     reason = refused(block, two_sizes(edges, by_angle=by_angle))
-    assert "mixed reference face ordering: the edges that meet at (40, 0, 10) mm" in reason
+    assert "the edges that meet at (40, 0, 10) mm need the first size on faces that SolidCraft takes in opposite order" in reason
 
 
 def test_edges_with_opposite_first_faces_are_refused_when_they_are_close():
@@ -256,7 +256,7 @@ def test_edges_with_opposite_first_faces_are_refused_when_they_are_close():
 def test_an_upright_edge_is_refused_unless_both_sizes_are_the_same(by_angle):
     block = prism(BOX)
     edges = picked(block, (CAP_FAR, FAR))
-    assert "tied upward reference faces: neither face of the edge at (40, 30, 4) mm" in refused(
+    assert "the side that gets the first chamfer size is uncertain: neither face of the edge at (40, 30, 4) mm" in refused(
         block, two_sizes(edges, by_angle=by_angle))
     row, = chamfer_rows(block, two_sizes(edges, .2, .2, by_angle))
     assert row["kind"] == "chamfer" and row["reference_flip"] is False
@@ -269,7 +269,7 @@ def test_an_upright_edge_goes_with_the_smooth_chain_it_is_in():
     edges = picked(block, (wall, 1), (arc, 1), (top, 1))
     row, = chamfer_rows(block, two_sizes(edges, .2, .1))
     assert row["kind"] == "chamfer" and row["reference_flip"] is True and len(row["edges"]) == 3
-    assert "tied upward reference faces" in refused(block, two_sizes(edges[:1], .2, .1))
+    assert "the side that gets the first chamfer size is uncertain" in refused(block, two_sizes(edges[:1], .2, .1))
 
 
 def test_an_edge_whose_faces_change_places_along_it_is_refused():
@@ -316,7 +316,7 @@ def test_a_real_mixed_corner_is_only_read_in_a_trial():
     feature = obj('ChamferFeature', edgeSets=[two_sizes(edges)])
     calls = []
     ctx = NS(split_steps={}, warn=lambda text: None, tries=lambda name, why: calls.append((name, why)) or False)
-    with pytest.raises(Unsupported, match='mixed reference face ordering'):
+    with pytest.raises(Unsupported, match=r'the edges that meet at \(40, 0, 10\) mm need the first size on faces that SolidCraft takes in opposite order'):
         extract_chamfer(feature, 'c', 'Step1', False, ctx)
     assert calls[0][0] == 'Step1'
     ctx.tries = lambda name, why: True

@@ -567,8 +567,8 @@ def degrees(a, b):
 def left_out(place, notes):
     """The note that says why a placement isn't there."""
     starts = (json.dumps(place["where"], ensure_ascii=False) + ": ", place["where"] + ": missing document")
-    said = f"Occurrence {place['name']}: "
-    return next((note for note in notes if note.startswith(starts) or said in note), None)
+    said = (f"Occurrence {place['name']}: ", f"placed part {place['name']}: ")
+    return next((note for note in notes if note.startswith(starts) or any(prefix in note for prefix in said)), None)
 
 
 def compare_places(sides, kind):
@@ -594,8 +594,8 @@ def compare_places(sides, kind):
     kind.wrong += [f"extra, not in Fusion: {place['where']}" for place in sides.extra]
     # A placement that Fusion didn't give isn't in the model at all, only in a note.
     kind.unknown += [f"not in the export: {note}" for note in dict.fromkeys(sides.notes)
-                     if note not in used and "Occurrence " in note and "timeline item skipped" not in note
-                     and re.match(r"(?:[^:]*/)?Occurrence ", note)]
+                     if note not in used and any(prefix in note for prefix in ("Occurrence ", "placed part ")) and "timeline item skipped" not in note
+                     and re.match(r"(?:[^:]*/)?(?:Occurrence |placed part )", note)]
     if sides.groups and not sides.built_groups:
         kind.notes.append(f"{sides.groups} subassemblies of Fusion are no components in SolidCraft; their parts stand directly in the design")
     if sides.helpers:
@@ -782,7 +782,8 @@ ALONG_AXIS = {"revolute", "cylindrical", "pin_slot"}
 # Fusion's timeline, whether it comes over or not.
 JOINT_ITEM = re.compile(r"Info: (?:.*/)?(?P<name>.*): (?:Joint|AsBuiltJoint) timeline item skipped; .*", re.S)
 # Other notes about the whole design that end like the one about a joint that was left out.
-NO_JOINT = ("JointOrigin frame: ", "carries no geometry", "/Occurrence ", "suppressed joint skipped", "timeline item skipped")
+NO_JOINT = ("JointOrigin frame: ", "joint origin position and axes: ", "carries no geometry",
+            "/Occurrence ", "/placed part ", "suppressed joint skipped", "timeline item skipped")
 JOINTS_UNREAD = re.compile(r"Info: .*: its (?:joints|asBuiltJoints) could not be read: ", re.S)
 NOTHING_HOLDS = ("the rigid group isn't carried over", "the motion link isn't carried over")
 

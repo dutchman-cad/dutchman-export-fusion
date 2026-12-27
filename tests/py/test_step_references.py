@@ -445,7 +445,7 @@ def test_a_loft_rail_of_another_component_is_refused():
     rail = obj("SketchLine", parentSketch=beside.sketch())
     rails = NS(count=2, isCenterLine=False, item=lambda i: NS(entity=[beside.proxy(rail)]))
     model, _ = beside.run(obj("LoftFeature", isClosed=False, centerLineOrRails=rails, loftSections=[]))
-    refused(model, "rails/centerline: unmapped sketch chain")
+    refused(model, "loft guide rail or center line: its sketch curves were not exported")
 
 
 def test_a_sketch_that_was_copied_earlier_is_refused_once_its_component_has_moved():

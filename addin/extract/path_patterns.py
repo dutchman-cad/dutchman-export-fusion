@@ -105,9 +105,9 @@ def _stated_start(feature):
     except RuntimeError:
         part = None
     if part is None:
-        _refuse("startPoint: Fusion doesn't give where on the path the pattern starts")
+        _refuse("pattern start: Fusion doesn't give where on the path the pattern starts")
     if not 0 <= part <= 1:
-        _refuse(f"startPoint: {part:g} isn't a part of the path's length from 0 to 1")
+        _refuse(f"pattern start: {part:g} isn't a share of the path's length from 0 to 1")
     return part
 
 
@@ -459,5 +459,4 @@ def _single(place):
                              for a, b in zip(turn, place)):
             return "circular_pattern", {"axis": {"origin": [units.cm_to_mm(v) for v in origin], "dir": axis},
                                         "count": 2, "angle": units.rad_to_deg(angle), "reversed": False}
-    raise Unsupported("PathPatternFeature placement: a copy is turned so little, or is moved along the line it "
-                      "turns about, so SolidCraft has no single step that puts it there exactly")
+    raise Unsupported("pattern along a path: a copy is turned so little, or is moved along the line it turns about. SolidCraft has no single step that puts it there exactly")
