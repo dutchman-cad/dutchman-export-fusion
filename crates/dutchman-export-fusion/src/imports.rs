@@ -93,10 +93,9 @@ pub fn read_ahead(script: &Value, folder: &Path, cli: &str) {
     if runs < 2 {
         return;
     }
-    let scratch = std::env::temp_dir().join(format!("dutchman-imports-{}", std::process::id()));
-    if std::fs::create_dir_all(&scratch).is_err() {
+    let Ok(scratch) = crate::runs::Folder::new("imports") else {
         return;
-    }
+    };
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..runs {
@@ -105,7 +104,7 @@ pub fn read_ahead(script: &Value, folder: &Path, cli: &str) {
                 let Some(part) = scripts.get(index) else {
                     break;
                 };
-                let file = scratch.join(format!("{index}.json"));
+                let file = scratch.path().join(format!("{index}.json"));
                 if std::fs::write(&file, part.to_string()).is_err() {
                     break;
                 }
@@ -118,7 +117,6 @@ pub fn read_ahead(script: &Value, folder: &Path, cli: &str) {
             });
         }
     });
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Give each check of stored shapes a temporary folder of its own. An export could stop with "File exists" when a folder was left behind by an earlier one, or when two checks ran at once.
 - Show a small difference from Fusion with enough decimals. The report said "0.57 mm3, not 0.57".
 - Try face patterns of stepped holes with mouth chamfers and holes trimmed by curved tube walls, and keep their independent cuts available to patterns after a stored start. Kept only when every rebuilt body matches.
 - Try whole-end face moves across split surfaces and walls of different heights as cut, move, fill, and join steps, and flat-face groups whose trimmed neighbors change. Kept only when the rebuilt body matches.
