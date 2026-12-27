@@ -305,8 +305,8 @@ def test_a_contour_flange_whose_faces_differ_is_refused():
     path, one, other, _, _ = SHEETS["L", "left"]
     # 2 sides with 3 faces each, 2 ends, and 2 edges along the profile
     reason = refusal(path, one, other, lambda body: body.faces.append(body.faces[0]))
-    assert "at most 10 of 10 faces" in reason and "the body has 11" in reason
-    assert "the body has 9" in refusal(path, one, other, lambda body: body.faces.pop())
+    assert "At most 10 of 10 faces" in reason and "The body has 11" in reason
+    assert "The body has 9" in refusal(path, one, other, lambda body: body.faces.pop())
     assert "at a thickness of 2 mm" in refusal(path, one, other, rule=sheet_rule(thickness=fakes.param(0.2)))
     assert "K-factor of its sheet metal rule" in refusal(path, one, other, rule=sheet_rule(kFactor=None))
 

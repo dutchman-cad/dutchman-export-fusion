@@ -80,3 +80,11 @@ def test_summary_counts_a_part_that_goes_on_after_a_refused_step():
     text = export_summary({'source': {'document': 'Block'}, 'warnings': [note]})
     assert '0 items skipped, 1 kept as stored geometry, 0 Info notices' in text
     assert note in text
+
+
+def test_summary_counts_reworded_refusals_like_saved_reports():
+    endings = ("; its placement is left out", "; the mesh body is left out",
+               "; the body is left out", "; its measurements are left out")
+    for ending in ("; left native", *endings):
+        text = export_summary({"warnings": ["Info: Item: could not be exported" + ending]})
+        assert "1 items skipped, 0 kept as stored geometry, 0 Info notices" in text

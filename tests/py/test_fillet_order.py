@@ -268,7 +268,7 @@ def test_ridge_cuts_follow_the_existing_grouped_and_individual_tries():
 @pytest.mark.parametrize("height, corner, reason", [
     (1, False, "the rounds of two edges overlap on the wall between them, and the first one uses up the whole wall"),
     (1.8, True, "the rounds of two edges overlap on the wall between them, and one of these edges meets another "
-     "edge of the step in a corner; the corner needs both in one step, and the overlap needs them one after the other"),
+     "edge of the step in a corner. The corner needs both in one step; the overlap needs them one after the other"),
 ])
 def test_overlap_refusals_keep_their_exact_words(height, corner, reason):
     from extract.common import Context

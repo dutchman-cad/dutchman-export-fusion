@@ -135,7 +135,7 @@ def test_box_boolean_does_not_guess_operand(before):
     design = step_design(box(), [solid('Block', (1, before, (3, 5, 5)))], [solid('Block', (1, (1, 2, 0), (3, 5, 4)))])
     entry = extract_timeline(design, Context())[-1]
     assert entry['kind'] == 'unsupported'
-    assert 'original box operand' in entry['reason']
+    assert 'Fusion does not give the original box position and dimensions' in entry['reason']
 
 
 @pytest.mark.parametrize('kind', ['CylinderFeature', 'SphereFeature', 'TorusFeature'])
@@ -143,7 +143,7 @@ def test_unavailable_primitive_definition_names_missing_data(kind):
     design = fakes.fake_design([fakes.timeline_object(obj(kind), 'Primitive')])
     entry, = extract_timeline(design, Context())
     assert kind in entry['reason']
-    assert 'operand dimensions and placement' in entry['reason']
+    assert 'the original primitive size and position cannot be read' in entry['reason']
 
 
 def test_split_refused_when_both_rolls_fail():
@@ -164,13 +164,13 @@ def test_split_refused_when_both_rolls_fail():
 def test_coil_missing_definition_remains_precise():
     design = fakes.fake_design([fakes.timeline_object(obj('CoilFeature'), 'Spring')])
     entry, = extract_timeline(design, Context())
-    assert 'taperAngle' in entry['reason']
+    assert 'Fusion gives none of its settings: no taper angle, diameter, pitch, section, or position' in entry['reason']
 
 
 def test_box_rotated_corners_are_refused():
     feature = box()
     feature.bodies[0].vertices[0].geometry = pt(1.1, 2, 0)
-    with pytest.raises(features.Unsupported, match='rotated operand placement'):
+    with pytest.raises(features.Unsupported, match='a rotated original box is not supported yet'):
         features.extract_box(feature, 't1', 'Block', False, Context())
 
 

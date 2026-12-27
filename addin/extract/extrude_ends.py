@@ -23,8 +23,7 @@ _MARGIN = 1.0  # mm that a cut runs past the box of its bodies
 _INSIDE, _OUTSIDE = 0, 2  # adsk.fusion.PointContainment
 _POINTS = ("BRepVertex", "ConstructionPoint", "SketchPoint")
 SAME_WAY = "two-sided extrude: a through-all side together with a side that goes the same way"
-MIXED = ("two-sided extrude: mixed point-target and distance extents are unsupported; "
-         "SolidCraft requires two distance sides")
+MIXED = ("two-sided extrude: one side ends at a point and the other at a distance. SolidCraft requires a distance on both sides")
 
 
 def _frame(profile):
@@ -83,11 +82,11 @@ def _reach_of(bodies, profile, start_offset):
     for body in bodies:
         box = getattr(body, "boundingBox", None)
         if box is None:
-            raise Unsupported("through-all participant has no evaluated bounds")
+            raise Unsupported("through-all extrude: Fusion does not give the bounds of a body it changes")
         for corner in itertools.product(*zip(units.point3_mm(box.minPoint), units.point3_mm(box.maxPoint))):
             projections.append(geometry.dot([a-b for a, b in zip(corner, origin)], normal) - start_offset)
     if not projections:
-        raise Unsupported("through-all extrude has no evaluated participant bounds")
+        raise Unsupported("through-all extrude: Fusion does not give the bounds of any body it changes")
     return max(projections), -min(projections)
 
 

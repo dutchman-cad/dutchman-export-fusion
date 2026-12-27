@@ -924,5 +924,5 @@ class StartShapes:
                 self.notes.append(f"Info: {_name(body)}: no step of this part makes or uses it; "
                                   "its finished shape is stored")
             except Exception as exc:
-                self.notes.append(f"{_name(body)}: no step of this part makes or uses it: {exc}; left native")
+                self.notes.append(f"{_name(body)}: no step of this part makes or uses it: {exc}; the body is left out")
         return found

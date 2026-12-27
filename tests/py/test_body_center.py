@@ -131,7 +131,7 @@ def test_a_body_that_cannot_be_measured_is_named_and_the_others_stay():
     rows, notes = rows_of(solid((2.0, 3.5, 5.0), AWAY), lost)
     assert [row["name"] for row in rows] == ["Body1"]
     note, = notes
-    assert note.startswith("Part/Body2: ") and note.endswith("; left native")
+    assert note.startswith("Part/Body2: ") and note.endswith("; its measurements are left out")
 
 
 def test_a_hidden_body_without_a_box_is_still_listed():

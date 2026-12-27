@@ -293,7 +293,7 @@ def _surface(face):
     at = face.pointOnFace
     ok, out = face.evaluator.getNormalAtPoint(at)
     if not ok:
-        raise Unsupported("face normal unavailable")
+        raise Unsupported("Fusion does not give the direction perpendicular to the face being embossed")
     return (_Flat if kind == "Plane" else _Round)(face, geometry.normalize(units.vector3(out)), units.point3_mm(at))
 
 

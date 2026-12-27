@@ -25,7 +25,7 @@ def test_bad_mesh_does_not_drop_sibling():
     good = NS(name='Mesh', mesh=polygon_mesh([(0, 0, 0)], [0, 0, 0]))
     result = extract_meshes(NS(meshBodies=[NS(name='Broken'),good]), ctx)
     assert len(result) == 1
-    assert 'mesh unavailable' in ctx.warnings[0]
+    assert 'its mesh could not be read' in ctx.warnings[0]
 
 
 def test_a_mesh_with_quads_comes_as_the_triangles_fusion_draws():

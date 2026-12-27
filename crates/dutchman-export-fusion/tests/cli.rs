@@ -915,7 +915,9 @@ fn numbers_past_every_limit_end_with_a_message() {
     let (code, text) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
     assert_eq!(code, 0, "{text}");
     assert!(
-        text.contains("expected finite row-major 3x4 matrix"),
+        text.contains(
+            "the placed part needs a position and rotation matrix with 3 rows of 4 finite numbers"
+        ),
         "{text}"
     );
 }

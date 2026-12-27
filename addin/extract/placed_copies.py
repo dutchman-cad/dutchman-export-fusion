@@ -168,18 +168,18 @@ def settle_cut(feature, entry, state, ctx):
     surfaces = [body for body in new if not after[body][0]]
     if surfaces:
         raise Unsupported(f"a cut and pasted body: {', '.join(surfaces)} came from {origin} to component {here} "
-                          "and is a surface, and only a solid can be stored")
+                          "with surface geometry; only solids can be stored")
     try:
         stored = extract_base(SimpleNamespace(bodies=[found[body] for body in new], parentComponent=homes[0]),
                               entry["id"], name, False, ctx)
     except Exception as exc:
         raise Unsupported(f"a cut and pasted body: {', '.join(new)} came from {origin} to component {here}, "
-                          f"and its shape couldn't be stored: {exc}") from exc
+                          f"and the geometry couldn't be stored: {exc}") from exc
     shapes = stored.get("step_bodies", [])
     if (stored["kind"] != "base_step" or sorted(row["name"] for row in shapes) != sorted(new)
             or any(_solids(row["step_text"]) != 1 for row in shapes)):
         raise Unsupported(f"a cut and pasted body: {', '.join(new)} came from {origin} to component {here}, "
                           "and couldn't be stored as one solid each")
-    ctx.warn(f"Info: {name}: component {here} gets {', '.join(new)} from {origin}, as a stored shape")
+    ctx.warn(f"Info: {name}: component {here} gets {', '.join(new)} from {origin}, as stored geometry")
     ctx.body_copies = "other component"
     return stored

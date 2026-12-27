@@ -315,7 +315,7 @@ def extract_bodies(design, ctx):
                 for note in notes:
                     ctx.warn(note)
             except Exception as exc:
-                ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: {exc}; left native")
+                ctx.warn(f"{comp.name}/{getattr(body, 'name', 'body')}: its body measurements could not be exported: {exc}; its measurements are left out")
         if uneven:
             ctx.warn(uneven_note(comp.name, uneven))
     if shared is None:

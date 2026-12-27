@@ -685,7 +685,7 @@ def _modified(app):
 
 
 def restore_marker(design, marker, count):
-    """Put the timeline marker back at `marker`. Returns None, or what to tell the user."""
+    """Put the timeline position slider back at `marker`. Returns None, or what to tell the user."""
     from .common import timeline_of
     timeline = timeline_of(design)
 
@@ -709,7 +709,7 @@ def restore_marker(design, marker, count):
     now = at()
     where = "Its position can't be read now" if now is None else f"It's now at position {now}"
     return (f"{UNRESTORED_MARKER} {where}; it was at position {marker} of {count}. "
-            "Drag the marker back to where it was.")
+            "Drag the timeline position slider back to where it was.")
 
 
 RECOMPUTED = "Fusion recomputed"
@@ -771,7 +771,7 @@ MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified be
 
 
 class ExportStopped(Exception):
-    """The export left the timeline marker, parts, or joints somewhere it couldn't put back."""
+    """The export left the timeline position slider, parts, or joints somewhere it couldn't put back."""
 
     def __init__(self, cause, moved, marker_note=None):
         self.cause = cause
@@ -786,7 +786,7 @@ class ExportStopped(Exception):
 
 
 UNRESTORED = "The export moved these joints or components and could not put them back; undo in Fusion to restore them: "
-UNRESTORED_MARKER = "The export moved the timeline marker and could not put it back."
+UNRESTORED_MARKER = "The export moved the timeline position slider and could not put it back."
 
 
 def expand_groups(timeline):
@@ -1071,7 +1071,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, 
     if marker_note:
         # Measured at another position, the bodies would say nothing about the design.
         note = "\n".join([marker_note] + ([first] if first and not isinstance(error, progress.Canceled) else []))
-        raise ExportStopped(error or "the timeline marker couldn't be put back", stuck, note) from error
+        raise ExportStopped(error or "the timeline position slider couldn't be put back", stuck, note) from error
     after = design_state(design)
     if before is None:
         # The recompute itself failed: only the marker can be compared, and the error is raised below.
@@ -1079,7 +1079,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, 
     if error is not None and stuck and isinstance(error, (Exception, progress.Canceled)):
         raise ExportStopped(error, stuck, None if isinstance(error, progress.Canceled) else first) from error
     if stuck or after[:2] != before[:2] or not _same_bodies(before[2], after[2]):
-        labels = ("timeline marker", "timeline count", "body mass properties")
+        labels = ("timeline position", "timeline count", "body mass properties")
         changed = [label for label, a, b in zip(labels, before, after) if a != b]
         details = [UNRESTORED + ", ".join(stuck)] if stuck else []
         for i in range(max(len(before[2]), len(after[2]))):
@@ -1223,7 +1223,9 @@ def export_summary(model):
             identity = (group, note.removeprefix("Info: ").split(":", 1)[0])
             as_stored = any(words in note for words in _AS_STORED)
             if any(words in note for words in _EXPORTED_ANYWAY) or (
-                    note.startswith("Info:") and not as_stored and "; skipped" not in note and "left native" not in note):
+                    note.startswith("Info:") and not as_stored and "; skipped" not in note and "left native" not in note and not any(words in note for words in (
+                        "; its placement is left out", "; the mesh body is left out",
+                        "; the body is left out", "; its measurements are left out"))):
                 infos.add((group, note))
             elif as_stored:
                 stored.add(identity)

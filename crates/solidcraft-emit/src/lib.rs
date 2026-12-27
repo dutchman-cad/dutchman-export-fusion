@@ -175,10 +175,10 @@ fn move_face(item: &Value, name: &str) -> Result<Value, String> {
         let finite = |v: &Value| v.as_f64().is_some_and(|n| n.is_finite() && n.abs() < 1e9);
         match value.as_array() {
             Some(a) if a.len() == 3 && a.iter().all(finite) => Ok(Some(value.clone())),
-            _ => Err(format!("{name}: move_face: {key} must be three numbers")),
+            _ => Err(format!("{name}: move face: {key} must be three numbers")),
         }
     };
-    let face = triple("face")?.ok_or_else(|| format!("{name}: move_face: no face"))?;
+    let face = triple("face")?.ok_or_else(|| format!("{name}: move face: no face"))?;
     let mut params = json!({"name": name, "face": face});
     if let Some(body) = item.get("body").and_then(Value::as_str) {
         params["body"] = body.into();
@@ -186,13 +186,13 @@ fn move_face(item: &Value, name: &str) -> Result<Value, String> {
     if item.get("angle_deg").is_some() {
         params["angle"] = need_num(item, "angle_deg", "move_face")?.into();
         for key in ["axis", "origin"] {
-            params[key] = triple(key)?.ok_or_else(|| format!("{name}: move_face: no {key}"))?;
+            params[key] = triple(key)?.ok_or_else(|| format!("{name}: move face: no {key}"))?;
         }
     }
     match triple("translate")? {
         Some(translate) => params["translate"] = translate,
         None if params.get("angle").is_none() => {
-            return Err(format!("{name}: move_face: no move"));
+            return Err(format!("{name}: move face: no move"));
         }
         None => {}
     }
@@ -208,7 +208,7 @@ fn base_steps(
 ) -> Result<(Vec<Value>, Vec<Sidecar>), String> {
     let bodies = arr_of(item, "step_bodies");
     if bodies.is_empty() {
-        return Err("base STEP has no payloads".into());
+        return Err("the stored shape has no STEP geometry".into());
     }
     let mut commands = Vec::new();
     let mut sidecars = Vec::new();
@@ -243,7 +243,7 @@ fn base_steps(
                 true => stating(text, &["0.01", "0.001"], "0.0001"),
                 false => fine_accuracy(text),
             })
-            .ok_or_else(|| format!("base STEP body {name:?}: requires shapes with the Fusion body name; root body identity cannot be certified"))?;
+            .ok_or_else(|| format!("stored body {name:?}: the STEP shapes must carry its Fusion name, so the same body can be found in the exported design"))?;
         let path = format!("base-{index}-{j}.step");
         let component = format!("__base_{index}_{j}");
         commands.push(cmd(
@@ -486,7 +486,9 @@ fn emit_curve_split(
     let other = other_piece(item, name, body)?;
     let tool = format!("__split_tool_{index}");
     if named_bodies.contains(&tool) || named_bodies.contains(other) {
-        return Err(format!("{name}: input or result body identity collision"));
+        return Err(format!(
+            "{name}: an input body and a finished body have conflicting names"
+        ));
     }
     out.push(cmd(
         "surface.extrude",
@@ -589,7 +591,9 @@ fn emit_named_split(
         }
     }
     if others.iter().any(|other| named_bodies.contains(*other)) {
-        return Err(format!("{name}: input or result body identity collision"));
+        return Err(format!(
+            "{name}: an input body and a finished body have conflicting names"
+        ));
     }
     out.push(cmd("solid.split_body", params));
     named_bodies.insert(body.to_string());
@@ -616,18 +620,18 @@ fn emit_combine(
             .iter()
             .any(|t| t.as_str().map_or(true, |n| n.is_empty() || n == target))
     {
-        return Err("combine: invalid operation or target/tool identities".into());
+        return Err(format!("{name}: combine: the operation or the names of the target and tool bodies are missing or inconsistent"));
     }
     let keep = item
         .get("keep_tools")
         .and_then(Value::as_bool)
-        .ok_or("combine: keep_tools must be explicit")?;
+        .ok_or_else(|| format!("{name}: combine: it must say whether the tool bodies are kept"))?;
     let count = match item.get("lump_count") {
         None => 1,
         Some(value) => value
             .as_u64()
             .filter(|count| (2..=4096).contains(count) && operation != "join")
-            .ok_or("combine: lump_count must count separate pieces of a cut or intersect")?,
+            .ok_or_else(|| format!("{name}: combine: the piece count, when given, must be a whole number from 2 to 4096 for a cut or intersect. A join must not give a piece count"))?,
     };
     let split = next.filter(|split| {
         count == 2
@@ -644,10 +648,14 @@ fn emit_combine(
     if let Some(split) = split {
         let uncut = need_str(split, "uncut_body", "split")?;
         if !two_other_pieces(split, name, target)?.contains(&uncut) || taken.contains(uncut) {
-            return Err(format!("{name}: input or result body identity collision"));
+            return Err(format!(
+                "{name}: an input body and a finished body have conflicting names"
+            ));
         }
         if split["uncut_first"].as_bool().is_none() {
-            return Err("split: uncut_first must be explicit".into());
+            return Err(format!(
+                "{name}: the following split must say whether the untouched piece is named first"
+            ));
         }
         taken.extend(
             arr_of(split, "result_bodies")
@@ -705,9 +713,11 @@ fn split_names(item: &Value) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let vector = |v: &Value| -> Result<Vec<f64>, String> {
-        let a = v.as_array().ok_or("split: expected 3-vector")?;
+        let a = v
+            .as_array()
+            .ok_or("split: a point or direction must have three coordinates")?;
         if a.len() != 3 {
-            return Err("split: expected 3-vector".into());
+            return Err("split: a point or direction must have three coordinates".into());
         }
         a.iter()
             .map(|x| {
@@ -738,7 +748,7 @@ fn split_names(item: &Value) -> Result<Vec<String>, String> {
             .map(|i| (center[i] - origin[i]) * normal[i])
             .sum::<f64>();
         if dot.abs() < 1e-7 {
-            return Err("split: ambiguous result centroid".into());
+            return Err("split: a finished piece has its center of mass on the splitting plane, so its side is uncertain".into());
         }
         let side = if dot > 0.0 { 0 } else { 1 };
         for mask in 0..8 {
@@ -752,7 +762,7 @@ fn split_names(item: &Value) -> Result<Vec<String>, String> {
             }
         }
         if !names[side].is_empty() {
-            return Err("split: ambiguous result correspondence".into());
+            return Err("split: both finished pieces lie on the same side of the splitting plane, so they cannot be paired with the two sides".into());
         }
         names[side] = name.into();
     }
@@ -1409,7 +1419,9 @@ fn emit_sketch_3d(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let mut next = 1;
     for curve in arr_of(item, "curves") {
         if need_str(curve, "id", name)? != format!("w{next}") {
-            return Err(format!("{name}: 3D curve ids must follow command order"));
+            return Err(format!(
+                "{name}: 3D curves must be numbered in the order they are written"
+            ));
         }
         next += 1;
         let (command, params) = match need_str(curve, "type", name)? {
@@ -1418,7 +1430,7 @@ fn emit_sketch_3d(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
                 let count = points.as_array().map_or(0, Vec::len);
                 let line = str_of(curve, "type") == Some("line");
                 if (line && count != 2) || (!line && !(3..=500).contains(&count)) {
-                    return Err(format!("{name}: invalid 3D control point count"));
+                    return Err(format!("{name}: a 3D line needs 2 points, and a 3D control spline needs 3 to 500 points"));
                 }
                 (
                     if line {
@@ -1441,7 +1453,9 @@ fn emit_sketch_3d(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     }
     for point in arr_of(item, "points") {
         if need_str(point, "id", name)? != format!("w{next}") {
-            return Err(format!("{name}: 3D point ids must follow command order"));
+            return Err(format!(
+                "{name}: 3D points must be numbered after the curves in the order they are written"
+            ));
         }
         next += 1;
         out.push(cmd(
@@ -1570,7 +1584,7 @@ fn validate_region_selection(item: &Value) -> Result<(), String> {
             .iter()
             .any(|p| p.get("point").is_some() && !simple_loop(p));
     if mixed || source_count.is_some_and(|count| count > profiles.len() as u64) {
-        return Err("profile_region_selection_mismatch: source regions cannot become fewer or larger loop selections".into());
+        return Err("sketch profile: the selected outlines would merge regions or cover a larger area than in Fusion".into());
     }
     Ok(())
 }
@@ -1795,7 +1809,7 @@ fn emit_sheet_hem(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         return Err("hem: complete edge points required".into());
     }
     if p.as_object()
-        .ok_or("hem: parameters must be an object")?
+        .ok_or("hem: its settings are not in the expected format")?
         .keys()
         .any(|k| !["edges", "length", "gap", "flip", "name"].contains(&k.as_str()))
     {
@@ -1942,7 +1956,7 @@ fn emit_sheet_flange(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         "offset",
     ];
     if p.as_object()
-        .ok_or("flange: parameters must be an object")?
+        .ok_or("flange: its settings are not in the expected format")?
         .keys()
         .any(|k| !allowed.contains(&k.as_str()))
     {
@@ -2035,12 +2049,12 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     let angle = item.get("angle_deg").is_some();
     if two || angle {
         if two && angle {
-            return Err("chamfer: distance2 and angle are mutually exclusive".into());
+            return Err("chamfer: a second distance and an angle cannot both be set".into());
         }
         let flip = item
             .get("reference_flip")
             .and_then(Value::as_bool)
-            .ok_or("chamfer: exact reference face ordering required")?;
+            .ok_or("chamfer: it is not known which face gets the first size")?;
         let key = if two { "distance2_mm" } else { "angle_deg" };
         let size = need_num(item, key, "chamfer")?;
         if size <= 0.0 || (angle && size >= 180.0) {
@@ -2176,7 +2190,9 @@ fn emit_extrude(
     // Zero is significant: the engine otherwise inherits the first side's taper.
     if let Some(value) = num_of(item, "taper2_deg") {
         if str_of(extent, "type") != Some("two_sides") && extent.get("distance2_mm").is_none() {
-            return Err(format!("{what}: taper2 requires two distance extents"));
+            return Err(format!(
+                "{what}: a taper on the second side requires a distance on both sides"
+            ));
         }
         p.insert("taper2".into(), json!(value));
     }
@@ -2323,7 +2339,9 @@ fn surface_curves<'a>(item: &'a Value, what: &str) -> Result<&'a [Value], String
             .iter()
             .any(|c| c.as_str().unwrap_or_default().is_empty())
     {
-        return Err(format!("{what}: sketch curve ids required"));
+        return Err(format!(
+            "{what}: the sketch curves it uses must be identified"
+        ));
     }
     Ok(curves)
 }
@@ -2617,7 +2635,7 @@ fn path_pattern(
     }
     let mut params = need_val(item, "parameters", name)?
         .as_object()
-        .ok_or_else(|| format!("pattern {name}: parameters must be an object"))?
+        .ok_or_else(|| format!("pattern {name}: its settings are not in the expected format"))?
         .clone();
     for key in ["count", "spacing", "start", "flip", "orientation"] {
         if !params.contains_key(key) {
@@ -2660,9 +2678,7 @@ fn emit_sweep(
         Some(value) => value
             .as_f64()
             .filter(|v| v.is_finite() && v.abs() <= 1440.0)
-            .ok_or_else(|| {
-                format!("{name}: unsupported sweep twist_deg (expected +/-1440 degrees)")
-            })?,
+            .ok_or_else(|| format!("{name}: the sweep twist must be within +/-1440 degrees"))?,
     };
     // The profile's size at the end of the path, from 1 at its start.
     let end_scale = match item.get("end_scale") {
@@ -2678,16 +2694,16 @@ fn emit_sweep(
             // SolidCraft's rail sets the turn and the size of the profile itself.
             if twist != 0.0 || end_scale != 1.0 || orientation != "perpendicular" {
                 return Err(format!(
-                    "{name}: a sweep's guide_rail takes no twist, end scale, or orientation"
+                    "{name}: a sweep with a guide rail takes no twist, end scale, or orientation"
                 ));
             }
             let sid = need_str(rail, "sketch", name)?;
             let sketch = sketches
                 .get(sid)
-                .ok_or_else(|| format!("{name}: unknown guide_rail sketch"))?;
+                .ok_or_else(|| format!("{name}: the guide rail sketch was not exported"))?;
             let curves = arr_of(rail, "curves");
             if curves.is_empty() || !curves.iter().all(Value::is_string) {
-                return Err(format!("{name}: guide_rail lists no curves"));
+                return Err(format!("{name}: the guide rail lists no curves"));
             }
             let fit = need_str(item, "rail_fit", name)?;
             if !matches!(fit, "scale" | "stretch") {
@@ -2786,11 +2802,13 @@ fn emit_loft_wall(
             .is_some_and(|v| v != &json!(true))
         {
             return Err(format!(
-                "{name}: MergeTangentFaces has no exact loft mapping"
+                "{name}: a loft that merges tangent faces cannot be reproduced exactly"
             ));
         }
         if item.get("closed").is_some_and(|v| v != &json!(false)) {
-            return Err(format!("{name}: Closed has no exact loft mapping"));
+            return Err(format!(
+                "{name}: a closed loft cannot be reproduced exactly"
+            ));
         }
         let mut sections = Vec::new();
         for section in arr_of(item, "sections") {
@@ -3064,7 +3082,9 @@ fn emit_hole(item: &Value, out: &mut Vec<Value>, warnings: &mut Vec<String>) -> 
         p.insert("type".into(), json!(hole_type));
         if let Some(angle) = num_of(item, "tip_angle_deg") {
             if !angle.is_finite() || angle <= 0.0 || angle > 180.0 {
-                return Err(format!("{what}: invalid tip_angle_deg {angle}"));
+                return Err(format!(
+                    "{what}: hole tip angle {angle} degrees is outside the accepted range"
+                ));
             }
             // Under a counterbore or countersink the drill point ends the narrow hole.
             p.insert("tip_angle".into(), json!(angle));
@@ -3559,21 +3579,22 @@ fn flatten_placements_recover(
                 format!("{path}/{name}")
             };
             let shown = shown
-                && item["visible"]
-                    .as_bool()
-                    .ok_or_else(|| format!("{name}: occurrence missing visible"))?;
-            let values = item["matrix_mm"]
-                .as_array()
-                .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
+                && item["visible"].as_bool().ok_or_else(|| {
+                    format!("{name}: Fusion does not say whether this placed part is visible")
+                })?;
+            let values = item["matrix_mm"].as_array().ok_or_else(|| {
+                format!(
+                    "{name}: the placed part has no position and rotation matrix in millimeters"
+                )
+            })?;
             if values.len() != 12 {
-                return Err(format!("{name}: expected finite row-major 3x4 matrix"));
+                return Err(format!("{name}: the placed part needs a position and rotation matrix with 3 rows of 4 finite numbers"));
             }
             let mut local = [0.0; 12];
             for (slot, value) in local.iter_mut().zip(values) {
-                *slot = value
-                    .as_f64()
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| format!("{name}: non-finite matrix"))?;
+                *slot = value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+                    format!("{name}: the placement matrix has infinite or undefined values")
+                })?;
             }
             let world = compose_placement(parent, &local);
             if item["document"].as_str().is_some() {
@@ -3878,20 +3899,20 @@ fn emit_assembly(
                 }
                 let matrix = item["matrix_mm"]
                     .as_array()
-                    .ok_or_else(|| format!("{name}: missing matrix_mm"))?;
+                    .ok_or_else(|| format!("{name}: the placed part has no position and rotation matrix in millimeters"))?;
                 if matrix.len() != 12
                     || matrix
                         .iter()
                         .any(|x| x.as_f64().map_or(true, |n| !n.is_finite()))
                 {
-                    return Err(format!("{name}: expected finite row-major 3x4 matrix"));
+                    return Err(format!("{name}: the placed part needs a position and rotation matrix with 3 rows of 4 finite numbers"));
                 }
                 let grounded = item["grounded"]
                     .as_bool()
-                    .ok_or("occurrence missing grounded")?;
+                    .ok_or("Fusion does not say whether this placed part is grounded")?;
                 let visible = item["visible"]
                     .as_bool()
-                    .ok_or("occurrence missing visible")?;
+                    .ok_or("Fusion does not say whether this placed part is visible")?;
                 self.next += 1;
                 let id = self.next;
                 let documents = self.documents;
@@ -4056,11 +4077,11 @@ fn emit_assembly(
                                 let (_, geometry) = sidecar
                                     .text
                                     .split_once('\n')
-                                    .ok_or("mesh missing object label")?;
+                                    .ok_or("the mesh body has no name in its geometry file")?;
                                 format!("o {body_name}\n{geometry}")
                             } else {
                                 relabel(&sidecar.text, &sidecar.pieces, &pieces)
-                                    .ok_or("sidecar missing certified solid")?
+                                    .ok_or("the stored geometry file has no confirmed solid body")?
                             };
                             self.sidecars.push(Sidecar {
                                 path: path.clone(),
@@ -4183,7 +4204,7 @@ fn emit_assembly(
                         .insert(name.into(), occurrence.clone())
                         .is_some()
                 {
-                    return Err(format!("{name}: ambiguous occurrence name"));
+                    return Err(format!("{name}: more than one placed part has this name"));
                 }
                 self.commands.push(cmd(
                     "occurrence.move",
@@ -4429,7 +4450,7 @@ fn emit_assembly(
             }
             let as_built = joint["as_built"]
                 .as_bool()
-                .ok_or_else(|| format!("{name}: missing as_built"))?;
+                .ok_or_else(|| format!("{name}: the joint does not say whether it was made with its parts already in place"))?;
             if let Some(limits) = joint.get("limits") {
                 let expected = match kind {
                     "rigid" => 0,
@@ -4441,7 +4462,9 @@ fn emit_assembly(
                     .as_array()
                     .ok_or_else(|| format!("{name}: invalid limits"))?;
                 if limits.len() != expected {
-                    return Err(format!("{name}: wrong number of limit channels"));
+                    return Err(format!(
+                        "{name}: the joint has the wrong number of movement limits for its type"
+                    ));
                 }
                 for bounds in limits {
                     if bounds.is_null() {
@@ -4814,7 +4837,7 @@ fn history_before(timeline: &[Value], step: &str) -> (Vec<Value>, Vec<String>) {
 fn stored_part(model: &Value, reason: &str) -> Result<(Emitted, Kept), String> {
     let mut item = model.get("stored").ok_or("no stored shape")?.clone();
     if str_of(&item, "kind") != Some("base_step") {
-        return Err("the stored shape is not a base_step item".into());
+        return Err("the stored shape is not saved as STEP geometry".into());
     }
     let shapes: Vec<Value> = arr_of(&item, "step_bodies")
         .iter()
@@ -4956,7 +4979,7 @@ pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emi
                         for key in ["min", "max"] {
                             if bounds.get(key).is_none() {
                                 return Err(
-                                    "assembly placement metadata: range box requires min and max"
+                                    "assembly part positions: range box requires min and max"
                                         .into(),
                                 );
                             }
@@ -4967,9 +4990,7 @@ pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emi
                             if min.iter().zip(max).any(|(a, b)| {
                                 a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| a > b)
                             }) {
-                                return Err(
-                                    "assembly placement metadata: inverted range box".into()
-                                );
+                                return Err("assembly part positions: inverted range box".into());
                             }
                         }
                     }
@@ -4987,7 +5008,7 @@ pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emi
                                     .any(|v| v.as_f64().map_or(true, |n| !n.is_finite()))
                         }) {
                             return Err(
-                                "assembly placement metadata: expected three finite mm coordinates"
+                                "assembly part positions: expected three finite mm coordinates"
                                     .into(),
                             );
                         }
@@ -5005,9 +5026,9 @@ pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emi
         })();
         let mut emitted = emit_assembly(assembly, &parameter_names(model), forced, None)?;
         if let Err(reason) = metadata_result {
-            emitted
-                .warnings
-                .push(format!("Assembly metadata: {reason}; validation omitted"));
+            emitted.warnings.push(format!(
+                "assembly measurements: {reason}; validation omitted"
+            ));
         }
         emitted.warnings.extend(
             arr_of(model, "warnings")
@@ -5191,7 +5212,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     let body = need_str(item, "body", "unfold/refold")?;
                     if !named_bodies.contains(body) {
                         return Err(format!(
-                            "{name}: unfold/refold: input body identity is not established"
+                            "{name}: unfold/refold: no exported step identifies the body it changes"
                         ));
                     }
                     commands.push(cmd(
@@ -5227,12 +5248,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                             })
                         })
                     {
-                        return Err("delete_faces: explicit numeric face points required".into());
+                        return Err("delete faces: each selected face needs a point with three numeric coordinates".into());
                     }
                     let heal = item
                         .get("heal")
                         .and_then(Value::as_bool)
-                        .ok_or("delete_faces: heal must be explicit")?;
+                        .ok_or("delete faces: it must say whether to heal the opening")?;
                     let mut params = json!({"name": name, "faces": faces, "heal": heal});
                     if let Some(body) = item.get("body").and_then(Value::as_str) {
                         params["body"] = body.into();
@@ -5248,7 +5269,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                             })
                         })
                     {
-                        return Err("offset_faces: explicit numeric face points required".into());
+                        return Err("offset faces: each selected face needs a point with three numeric coordinates".into());
                     }
                     let mut params = json!({"name": name,
                         "faces": faces, "distance": need_num(item, "distance_mm", "offset_faces")?});
@@ -5279,7 +5300,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 "rectangular_pattern" | "circular_pattern" => {
                     let params = need_val(item, "parameters", "pattern")?;
                     if !params.is_object() {
-                        return Err(format!("pattern {name}: parameters must be an object"));
+                        return Err(format!(
+                            "pattern {name}: its settings are not in the expected format"
+                        ));
                     }
                     let mut params = params.clone();
                     if let Some(features) = params.get_mut("features") {
@@ -5314,7 +5337,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if let Some(combine) = item.get("combine") {
                         if selection != "bodies" || !combine.is_boolean() {
                             return Err(
-                                "Mirror_body_options: combine requires bodies and a boolean".into(),
+                                "mirror: joining copies to their originals requires named bodies and a yes or no choice".into(),
                             );
                         }
                         params.insert("combine".into(), combine.clone());
@@ -5340,9 +5363,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                                     && cut["lump_count"] == 2
                             })
                     {
-                        return Err(
-                            "split: separate pieces need the preceding two-piece combine".into(),
-                        );
+                        return Err(format!(
+                            "{name}: split: its separate pieces must come from the immediately preceding combine of two pieces"
+                        ));
                     }
                     emit_named_split(item, &mut named_bodies, &mut commands)?;
                 }
@@ -5350,23 +5373,31 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     let body = need_str(item, "body", "split")?;
                     let keep = item.get("keep_side").map(|v| v.as_str().unwrap_or(""));
                     if keep.is_some() && !matches!(keep, Some("positive" | "negative")) {
-                        return Err("Split_trim: keep_side must be positive or negative".into());
+                        return Err("split and remove: it must say whether to keep the positive or negative side of the plane".into());
                     }
                     if keep.is_some() && item.get("result_bodies").is_some() {
-                        return Err("Split_trim: result renaming with trim is not supported".into());
+                        return Err(
+                            "split and remove: renaming the finished pieces is not supported"
+                                .into(),
+                        );
                     }
                     if keep.is_some() && !named_bodies.contains(body) {
-                        return Err("Split_trim: input body identity is not established".into());
+                        return Err(
+                            "split and remove: no exported step identifies the body it cuts".into(),
+                        );
                     }
                     let names = split_names(item)?;
                     if !names.is_empty()
                         && (!named_bodies.contains(body)
                             || names.iter().any(|n| n != body && named_bodies.contains(n)))
                     {
-                        return Err("split: input or result body identity collision".into());
+                        return Err(
+                            "split: an input body and a finished body have conflicting names"
+                                .into(),
+                        );
                     }
                     if keep.is_some() && !alone {
-                        return Err("Split_trim: replay requires a single input body".into());
+                        return Err("split and remove: exactly one body must be selected".into());
                     }
                     // Explicit temporary names prevent swaps from colliding.
                     let temporary = [format!("__split_{index}_0"), format!("__split_{index}_1")];
@@ -5412,12 +5443,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     let body = need_str(item, "body", "split_face")?;
                     if !named_bodies.contains(body) {
                         return Err(
-                            "Split: face split input body identity is not established".into()
+                            "split face: no exported step identifies the body whose faces it splits".into()
                         );
                     }
                     let faces = need_val(item, "faces", "split_face")?;
                     if !faces.as_array().is_some_and(|a| !a.is_empty()) {
-                        return Err("Split: face split needs at least one face".into());
+                        return Err("split face: at least one face must be selected".into());
                     }
                     let mut params = Map::new();
                     params.insert("body".into(), json!(body));
@@ -5440,10 +5471,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                             }
                         }
                         _ => {
-                            return Err(
-                                "Split: face split needs one tool: either a plane or a sketch"
-                                    .into(),
-                            )
+                            return Err("split face: it needs one tool: a plane or a sketch".into())
                         }
                     }
                     commands.push(cmd("solid.split_face", Value::Object(params)));
@@ -5630,7 +5658,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         .find(|b| !named_bodies.contains(*b))
                     {
                         return Err(format!(
-                            "{name}: body {unknown:?} was not named by an exported creating feature or exact split-piece correspondence, so it has no exact exported body identity: naming the input from the Fusion body alone cannot establish correspondence; exporting its creating feature or split-piece correspondence is not supported yet"
+                            "{name}: no exported step identifies body {unknown:?} as one it made or split off. Its Fusion name alone cannot identify the matching exported body; exporting the step that made it or identifying the split piece is not supported yet"
                         ));
                     }
                     let mut params = Map::new();
@@ -5733,14 +5761,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     let ty = str_of(item, "source_type")
                         .or_else(|| str_of(item, "fusion_type"))
                         .unwrap_or("unknown");
-                    let reason = str_of(item, "reason").unwrap_or(
-                        "Fusion feature has no evaluated geometry translation in this model",
-                    );
+                    let reason = str_of(item, "reason")
+                        .unwrap_or("this kind of step cannot be rebuilt from its settings yet");
                     return Err(format!("{name}: {ty}: {reason}"));
                 }
                 other => {
                     return Err(format!(
-                        "{name}: model feature kind {other:?} has no geometry translation"
+                        "{name}: step type {other:?} cannot be rebuilt from its settings yet"
                     ))
                 }
             }
@@ -5821,7 +5848,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         hidden_bodies.clear();
     } else {
         infos.extend(unnamed_hidden.iter().map(|name| {
-            format!("{name}: this body is hidden in the design, but SolidCraft cannot address it: no exported body name or whole-part feature target; hide it there by hand")
+            format!("{name}: this body is hidden in the design, but no exported name identifies the body or the step that makes the whole part. Hide it in SolidCraft by hand")
         }));
     }
     if !hidden_bodies.is_empty() {
@@ -7255,7 +7282,7 @@ mod refusal_tests {
         let emitted = emit(&model).expect("partial emission");
         let reason = emitted.warnings.join("\n");
         assert!(reason.contains("RemoveBody-Body"));
-        assert!(reason.contains("no evaluated geometry translation"));
+        assert!(reason.contains("this kind of step cannot be rebuilt from its settings yet"));
     }
 }
 
@@ -7718,7 +7745,7 @@ mod body_name_tests {
                 block("f", Some("Block")),
                 split_at(20.0, "Block", "Lid"),
             ],
-            "identity collision",
+            "an input body and a finished body have conflicting names",
         );
     }
 
@@ -8161,7 +8188,11 @@ mod body_name_tests {
         assert!(script.contains("solid.split_body"), "{script}");
         assert!(!script.contains("solid.remove"), "{script}");
         let warnings = emitted.warnings.join("\n");
-        assert!(warnings.contains("\"Body2\" was not named"), "{warnings}");
+        assert!(
+            warnings
+                .contains("no exported step identifies body \"Body2\" as one it made or split off"),
+            "{warnings}"
+        );
     }
 
     #[test]
@@ -8292,7 +8323,7 @@ mod profile_compatibility_tests {
         assert!(validate_region_selection(&json!({"source_region_count":2,
             "profiles":[{"loops":[{"outer":true,"curves":["outer"]}]}]}))
         .unwrap_err()
-        .starts_with("profile_region_selection_mismatch:"));
+        .starts_with("sketch profile: the selected outlines would merge regions or cover a larger area than in Fusion"));
         assert!(
             validate_region_selection(&json!({"profiles":[{"point":[1,1]},
             {"loops":[{"outer":true,"curves":["outer"]}]}]}))
@@ -8477,7 +8508,7 @@ mod assembly_recovery_tests {
             .unwrap()
             .warnings
             .iter()
-            .any(|s| s.contains("metadata")));
+            .any(|s| s.contains("assembly measurements")));
     }
 }
 

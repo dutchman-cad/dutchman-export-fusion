@@ -1233,10 +1233,9 @@ fn ambiguous_split_names_are_refused() {
         .unwrap();
     split["result_bodies"][0]["center_of_mass_mm"] = json!([20, 15, 5]);
     let emitted = emit(&model).unwrap();
-    assert!(emitted
-        .warnings
-        .iter()
-        .any(|w| w.contains("ambiguous result centroid")));
+    assert!(emitted.warnings.iter().any(|w| w.contains(
+        "a finished piece has its center of mass on the splitting plane, so its side is uncertain"
+    )));
     assert!(!emitted.script.to_string().contains("body.rename"));
 }
 
@@ -1441,7 +1440,8 @@ fn both_sweep_forms_keep_translation_refusals() {
             assert!(emitted
                 .warnings
                 .iter()
-                .any(|w| w.contains(key) || w.contains("guide rails")));
+                .any(|w| w.contains(key)
+                    || w.contains("the sweep twist must be within +/-1440 degrees")));
             assert!(!emitted.script["commands"]
                 .as_array()
                 .unwrap()
@@ -2433,8 +2433,18 @@ fn sweep_refuses_a_scale_or_rail_solidcraft_does_not_take() {
             json!(101),
             "size at the sweep's end",
         ),
-        ("sweep_guide_rail", "end_scale", json!(2), "guide_rail"),
-        ("sweep_guide_rail", "twist_deg", json!(90), "guide_rail"),
+        (
+            "sweep_guide_rail",
+            "end_scale",
+            json!(2),
+            "a sweep with a guide rail takes no twist, end scale, or orientation",
+        ),
+        (
+            "sweep_guide_rail",
+            "twist_deg",
+            json!(90),
+            "a sweep with a guide rail takes no twist, end scale, or orientation",
+        ),
         (
             "sweep_guide_rail",
             "rail_fit",
@@ -2445,7 +2455,7 @@ fn sweep_refuses_a_scale_or_rail_solidcraft_does_not_take() {
             "sweep_guide_rail",
             "guide_rail",
             json!({"sketch": "gone", "curves": ["r1"]}),
-            "guide_rail",
+            "the guide rail sketch was not exported",
         ),
     ] {
         let mut model = read(repo_root().join(format!("tests/models/{fixture}.json")));
@@ -2526,7 +2536,10 @@ fn unsupported_hole_bottoms_refuse_by_name() {
         assert_eq!(emitted.warnings.len(), 1);
         let warning = &emitted.warnings[0];
         assert!(warning.contains("BlindHole"), "{warning}");
-        assert!(warning.contains("invalid tip_angle_deg"), "{warning}");
+        assert!(
+            warning.contains("degrees is outside the accepted range"),
+            "{warning}"
+        );
         assert!(emitted.script["commands"].as_array().unwrap().is_empty());
     }
 }
@@ -2624,7 +2637,7 @@ fn assembly_optional_placement_metadata_is_validated() {
         .unwrap()
         .warnings
         .iter()
-        .any(|note| note.contains("placement metadata")));
+        .any(|note| note.contains("assembly part positions")));
 }
 
 #[test]
@@ -2718,8 +2731,16 @@ fn trim_split_removes_only_the_opposite_side() {
 #[test]
 fn loft_topology_options_are_not_silently_discarded() {
     for (key, value, reason) in [
-        ("merge_tangent_faces", json!(false), "MergeTangentFaces"),
-        ("closed", json!(true), "Closed"),
+        (
+            "merge_tangent_faces",
+            json!(false),
+            "a loft that merges tangent faces cannot be reproduced exactly",
+        ),
+        (
+            "closed",
+            json!(true),
+            "a closed loft cannot be reproduced exactly",
+        ),
     ] {
         let mut model = read(repo_root().join("tests/models/loft.json"));
         model["timeline"]
@@ -2854,8 +2875,9 @@ fn sheet_unfold_refold_require_established_body_identity() {
                     Err(error) => error,
                 };
                 assert!(
-                    message
-                        .contains("FoldAll: unfold/refold: input body identity is not established"),
+                    message.contains(
+                        "FoldAll: unfold/refold: no exported step identifies the body it changes"
+                    ),
                     "{message}"
                 );
             }
@@ -2917,7 +2939,7 @@ fn mirror_combine_requires_body_selection_and_boolean() {
             .unwrap()
             .warnings
             .join("\n")
-            .contains("Mirror_body_options"));
+            .contains("mirror: joining copies to their originals requires named bodies and a yes or no choice"));
     }
 }
 
@@ -3015,7 +3037,7 @@ fn remove_without_exact_body_correspondence_refuses_by_name() {
     let emitted = emit(&model).unwrap();
     assert!(emitted.warnings.iter().any(|w| w.contains("Discard solid")
         && w.contains("Detached solid")
-        && w.contains("no exact exported body identity")));
+        && w.contains("no exported step identifies body")));
 }
 
 #[test]

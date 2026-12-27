@@ -41,7 +41,7 @@ def extract_wires(bodies, tid, name, suppressed, ctx):
                 if curve.isPeriodic or not 1 <= degree <= 9 or len(knots) != len(points)+degree+1 or knots != sorted(knots) or len(set(knots[:degree+1])) != 1 or len(set(knots[-degree-1:])) != 1:
                     raise Unsupported("base-feature path requires a clamped nonperiodic spline")
                 if any(knots.count(k) > degree for k in set(knots[degree+1:-degree-1])):
-                    raise Unsupported("base-feature path has excessive knot multiplicity")
+                    raise Unsupported("base-feature path: an inner spline knot repeats more often than its degree, which cannot be exported")
                 try:
                     plane = frame(points)
                 except Unsupported as exc:
@@ -54,7 +54,7 @@ def extract_wires(bodies, tid, name, suppressed, ctx):
                         raise Unsupported("base-feature rational path requires degree 2")
                     weights = curve_weights(curve)
                     if len(weights) != len(points) or any(not math.isfinite(w) or w <= 0 for w in weights):
-                        raise Unsupported("invalid base-feature spline weights")
+                        raise Unsupported("base-feature path: Fusion must give one finite positive weight for each spline control point")
                     spline["weights"] = weights
                 item["splines"] = [spline]
             elif kind == "Line3D":

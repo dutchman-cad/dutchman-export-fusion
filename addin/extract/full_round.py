@@ -395,7 +395,7 @@ def settle(feature, entry, ctx):
         if state.own and len(explained) != len(faces):
             raise Unsupported("full round fillet: the fillet also made a face that isn't the round of the picked wall")
     except ImportError:
-        raise Unsupported("full round fillet: Fusion's geometry module is unavailable") from None
+        raise Unsupported("full round fillet: Fusion cannot measure the finished faces to check the full round") from None
     except _UNREADABLE as exc:
         raise Unsupported(f"full round fillet: the faces the fillet made can't be read: {exc}") from exc
     ctx.split_steps[state.name] = NOT_REPEATED

@@ -71,7 +71,7 @@ pub fn settle(
                     while let Some(key) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let name = output.file_name().unwrap_or(OsStr::new("trial.json"));
                         let mut one = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(whole, &names, key, name, &cli)))
-                            .unwrap_or_else(|_| Came::Lost(json!({"part": key, "refused": [], "why": "panic: trial build stopped"})));
+                            .unwrap_or_else(|_| Came::Lost(json!({"part": key, "refused": [], "why": "an internal error stopped building this reading of the part"})));
                         if let Came::Lost(said) = &mut one {
                             said["tries"] = tries[*key].clone();
                         }
@@ -250,7 +250,8 @@ fn build_alone(
     } else {
         at_home(alone::model_of(model, names, key), key)
     };
-    let document = crate::document_mut(&mut model, key).ok_or("missing trial part")?;
+    let document =
+        crate::document_mut(&mut model, key).ok_or("the part for this reading is missing")?;
     let whole = document.clone();
     *document = with_trial(document, false);
     let folder = Folder::new("trial").map_err(|why| format!("I/O error: {why}"))?;
@@ -280,7 +281,7 @@ fn build_alone(
         failed => {
             let why = match failed {
                 Ok(Err(why)) => format!("build error: {why}"),
-                _ => "panic: trial build stopped".to_string(),
+                _ => "an internal error stopped building this reading of the part".to_string(),
             };
             found.versions.abort_tries(&mut model, &why);
             let ids = whole["trial"]["try_ids"]

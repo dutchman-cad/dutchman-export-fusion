@@ -224,7 +224,7 @@ def test_two_sides_whose_faces_do_not_fit_are_refused(side, ends, starts):
 def test_an_end_that_proves_nothing_is_refused(ends, reason):
     entry = _entry(_design(ends)[0])
     assert entry["kind"] == "unsupported"
-    assert "target entity is unavailable" in entry["reason"]
+    assert "Fusion does not give the object it ends at" in entry["reason"]
     assert reason in entry["reason"]
 
 

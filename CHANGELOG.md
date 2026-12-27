@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Make export refusals name affected steps or parts and explain the problem in plain words; identify suppressed face splits without blaming their tools.
 - Try a thin extrude whose wall ends inside other material, when all its visible faces fit only one side. Kept only when the rebuilt part matches.
 - Try a mirror of faces whose copy meets other faces of the part and is cut short there. Kept only when the rebuilt part matches.
 - Try a Move that stands in another component and also moves bodies of this part, which Fusion doesn't list. The faces show in which component's space its matrix is stated. Kept only when the rebuilt part matches.

@@ -536,9 +536,14 @@ def test_a_mirrored_placement_is_the_mirrored_part(compared):
     assert compared(value, solidcraft([(1, "Lid", [], [(11, "Lid:1", at(4))])]))["places"].state == "no"
 
 
-def test_a_place_that_the_export_names_as_left_out_is_not_compared(compared):
+@pytest.mark.parametrize("refusals", [
+    ["Occurrence Pin:1: it can't be read", "Box/Occurrence Cap:1: not rigid; left native"],
+    ["placed part Pin:1: its position cannot be read; its placement is left out",
+     "Box/placed part Cap:1: not rigid; its placement is left out"],
+])
+def test_a_place_that_the_export_names_as_left_out_is_not_compared(compared, refusals):
     value = model("Box", bodies=[], assembly=assembly({"a": empty("Lid")}, [("Lid:1", "a", at()), ("Pin:1", None, at())]))
-    value["assembly"]["refusals"] = ["Occurrence Pin:1: it can't be read", "Box/Occurrence Cap:1: not rigid; left native"]
+    value["assembly"]["refusals"] = refusals
     kind = compared(value, solidcraft([(1, "Lid", [], [(11, "Lid:1", at())])]))["places"]
     assert (kind.right, kind.wrong, len(kind.unknown)) == (1, [], 2)
     value["assembly"]["refusals"] = []
@@ -754,7 +759,7 @@ def test_a_joint_that_is_only_in_one_design(compared):
 
 
 def test_a_joint_that_the_export_left_out_has_to_be_named_in_its_notes(compared):
-    item = "Info: Box/Hinge: Joint timeline item skipped; placements and joints read separately"
+    item = "Info: Box/Hinge: Joint timeline item skipped; part positions and joints are read separately"
     joint, built = hinge()
     assert jointed(compared, [joint], [built], [item]).state == "yes"
     assert jointed(compared, [], [], [item]).wrong == ["Hinge: this joint of Fusion isn't in the export, and no note says why"]
@@ -942,3 +947,8 @@ def test_spatial_sketches_are_compared_as_sketches_and_do_not_count_as_steps():
     assert list(check.sketch_items(dict(timeline=[row]))) == [("Path", False)]
     row["suppressed"] = True
     assert list(check.sketch_items(dict(timeline=[row]))) == []
+
+
+@pytest.mark.parametrize("description", ["JointOrigin frame", "joint origin position and axes"])
+def test_a_joint_origin_notice_is_not_a_missing_joint(description):
+    assert not check.joint_left_out(f"Info: Block/Origin: {description}: unreadable axis; skipped")

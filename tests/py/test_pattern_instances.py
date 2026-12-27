@@ -841,7 +841,7 @@ def test_each_turned_copy_along_another_curve_is_a_turn():
     ({'patternElements': elsewhere([slid(0), slid(2), slid(4)])}, None, "aren't where the length along the path puts them"),
     ({'distance': fakes.param(4), 'patternElements': elsewhere([slid(0)] * 3)}, None, 'run past the end of the path'),
     ({'startPoint': None}, None, "doesn't give where on the path"),
-    ({'startPoint': fakes.param(3)}, None, "isn't a part of the path's length"),
+    ({'startPoint': fakes.param(3)}, None, "isn't a share of the path's length"),
     ({'isOrientationAlongPath': None}, None, "doesn't say whether the copies turn"),
     ({'patternElements': None}, None, "doesn't give the positions"),
     ({'suppressedElementsIds': ['1']}, None, "don't show exactly 1 of the copies missing"),

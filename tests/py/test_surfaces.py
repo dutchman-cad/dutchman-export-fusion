@@ -24,7 +24,7 @@ def validate(model):
 
 
 class Part:
-    """A component whose bodies are the ones that stand at the timeline marker."""
+    """A component whose bodies are the ones that stand at the timeline position slider."""
 
     def __init__(self, *stages):
         self.stages, self.timeline, self.name = stages, None, "Part"
@@ -1301,7 +1301,7 @@ def test_a_trim_by_a_round_surface_cuts_with_the_body_as_it_is(adsk_points):
 
 def test_a_coil_without_settings_says_why():
     model = run(Part([], []), obj("CoilFeature"))
-    assert any("gives none of a coil's settings" in note for note in model["warnings"])
+    assert any('Fusion gives none of its settings: no taper angle, diameter, pitch, section, or position' in note for note in model["warnings"])
 
 
 def test_surface_bodies_are_listed_apart_from_the_solids():

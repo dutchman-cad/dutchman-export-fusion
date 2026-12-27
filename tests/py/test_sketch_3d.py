@@ -314,5 +314,5 @@ def test_a_flat_sketch_with_an_unreadable_point_still_goes_to_the_flat_reader():
     assert sketch_3d.extract(sketch, "t1", "Flat", False, Context(), lambda *a: asked.append(a) or "flat") == "flat"
     assert asked[0][0] is sketch
     sketch.is3D = True
-    with pytest.raises(Unsupported, match="a 3D sketch"):
+    with pytest.raises(Unsupported, match="3D sketch Flat"):
         sketch_3d.extract(sketch, "t1", "Flat", False, Context(), lambda *a: "flat")

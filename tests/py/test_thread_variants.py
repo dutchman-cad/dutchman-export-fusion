@@ -52,14 +52,14 @@ def test_source_faces_take_precedence():
 
 
 @pytest.mark.parametrize('changes,reason', [
-    ({'inputCylindricalFaces': []}, 'no threadedFaces'),
-    ({'inputCylindricalFaces': [NS(geometry=NS(objectType='Plane'))]}, 'non-cylindrical'),
-    ({'isModeled': 1}, 'unknown isModeled'),
+    ({'inputCylindricalFaces': []}, 'thread Thread1: Fusion lists no cylinders to thread'),
+    ({'inputCylindricalFaces': [NS(geometry=NS(objectType='Plane'))]}, 'ThreadFeature Thread1: non-cylindrical threaded face'),
+    ({'isModeled': 1}, 'thread Thread1: Fusion does not say whether it cuts a groove or only adds a label'),
     ({'isFullLength': False, 'threadLength': fakes.param(.5),
-      'threadOffset': fakes.param(.1)}, 'partial length start end is unavailable'),
+      'threadOffset': fakes.param(.1)}, 'ThreadFeature Thread1: partial length start end is unavailable'),
 ])
 def test_named_refusals(changes, reason):
-    with pytest.raises(Unsupported, match='ThreadFeature Thread1: ' + reason):
+    with pytest.raises(Unsupported, match=reason):
         extract(thread(**changes))
 
 
@@ -138,7 +138,7 @@ def test_partial_length_passes_model_schema(thread_enum):
     (dict(threadLength=fakes.param(0)), 'needs a positive length'),
     (dict(threadOffset=fakes.param(-.1)), 'needs a positive length'),
     (dict(threadLocation=None), 'start end is unavailable'),
-    (dict(threadLocation=7), 'start end is not a recognized'),
+    (dict(threadLocation=7), 'Fusion gives an unknown choice for which end the thread starts at'),
     (dict(inputCylindricalFaces=[shaft([rim(0)])]), 'needs a cylinder with two circular ends'),
     (dict(inputCylindricalFaces=[shaft([])]), 'needs a cylinder with two circular ends'),
     (dict(inputCylindricalFaces=[shaft([rim(0), rim(2), rim(4)])]), 'needs a cylinder with two circular ends'),
@@ -150,7 +150,7 @@ def test_partial_length_refusals(thread_enum, changes, reason):
 
 def test_partial_length_without_fusion_enum_is_refused(monkeypatch):
     monkeypatch.setitem(sys.modules, 'adsk', None)
-    with pytest.raises(Unsupported, match='partial length start end enum is unavailable'):
+    with pytest.raises(Unsupported, match='partial length Fusion does not list the choices for which end the thread starts at'):
         extract(partial())
 
 

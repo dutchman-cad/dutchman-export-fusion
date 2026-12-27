@@ -79,7 +79,7 @@ def _face(face):
     at = face.pointOnFace
     ok, normal = face.evaluator.getNormalAtPoint(at)
     if not ok:
-        raise ValueError("a face's outside is unavailable")
+        raise ValueError("Fusion does not show which side of a moved face is outside")
     point, normal = _xyz(at), geometry.normalize(_xyz(normal))
     centroid = getattr(face, "centroid", None)
     shape = SimpleNamespace(kind=kind, point=point, normal=normal, area=float(face.area), box=_box(face),
@@ -145,7 +145,7 @@ def shapes_of(bodies):
                 raise ValueError(f"two bodies have the name {name}")
             found[name] = body_shape(body)
     except (AttributeError, KeyError, RuntimeError, TypeError) as exc:
-        raise ValueError(f"the faces can't be read: {exc}") from exc
+        raise ValueError(f"the faces of the bodies around the face move cannot be read: {exc}") from exc
     return found
 
 
@@ -667,9 +667,9 @@ def _spaced_offsets(before, changed, move, refusal):
     refused here; meeting_offset_orders offers two readings only for a checked trial."""
     groups = _offset_groups(changed, refusal)
     if _groups_meet(groups):
-        raise Unsupported("its faces move by different distances and meet or pass each other, and SolidCraft "
+        raise Unsupported("its faces move by different distances and meet or pass each other. SolidCraft "
                           "moves one face at a time or offsets faces by one distance, so no order of steps "
-                          "is proven to give the same solid")
+                          "is known to give the same solid")
     # Each offset stays within the boxes of its faces only beside flat faces and cylinders along the move.
     moved = {(c.body, c.index) for c in changed}
     beside = (before[c.body].faces[n] for c in changed for n in c.a.beside if (c.body, n) not in moved)
@@ -1384,7 +1384,7 @@ def settle_face_move(entry, state, feature=None):
         except Unsupported as other:
             rows, refusal = None, f"{refusal}; {other}"
         if rows is not None:
-            ctx.warn(f"Info: {entry['name']}: this step moves a whole end of the body, and SolidCraft moves one face "
+            ctx.warn(f"Info: {entry['name']}: this step moves a whole end of the body. SolidCraft moves one face "
                      "at a time, so it is exported as steps that cut the end off, move it, and join it again")
             return fill_steps(entry, rows, False)
         ways = []

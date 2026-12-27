@@ -211,12 +211,12 @@ def test_sketch_point_holes(placement, kind, extent):
 
 
 def test_single_sketch_point_missing_refuses_by_name():
-    with pytest.raises(Unsupported, match='SketchPointHolePositionDefinition has no sketchPoint'):
+    with pytest.raises(Unsupported, match='hole Tap1: its SketchPointHolePositionDefinition position gives no sketch point'):
         extract(hole('SketchPointHolePositionDefinition'))
 
 
 def test_unknown_hole_type_refuses_by_name():
-    with pytest.raises(Unsupported, match='Tap1: holeType 99'):
+    with pytest.raises(Unsupported, match='hole Tap1: hole type 99 is not supported'):
         extract(hole(holeType=99))
 
 
@@ -336,11 +336,11 @@ def test_repeating_a_split_hole_with_several_holes_in_a_step_refuses_by_name(mak
 
 
 @pytest.mark.parametrize('kw,message', [
-    (dict(position=None), 'has no evaluated position/direction'),
+    (dict(position=None), 'gives no hole position or direction'),
     (dict(holePositionDefinition=obj('SketchPointsHolePositionDefinition', sketchPoints=[])), 'a hole with no position'),
     (dict(extentDefinition=obj('OneSideToExtentDefinition')), 'did not provide a target entity'),
     (dict(extentDefinition=obj('ToEntityHoleExtentDefinition', entity=NS(geometry=obj('Cylinder')))),
-     'target has no evaluated plane'),
+     'hole up to an object: Fusion does not give the plane it ends at'),
     (dict(extentDefinition=obj('ToEntityHoleExtentDefinition', entity=NS(geometry=NS(
         origin=fakes.pt(5, 0, 0), normal=fakes.pt(1, 0, 0))))), 'direction is parallel to target'),
     (dict(extentDefinition=obj('FutureExtentDefinition')), 'this hole extent: FutureExtentDefinition'),
@@ -551,7 +551,7 @@ def test_lost_definition_faces_can_be_tried(kind, fields):
     entry = extract(feature)
     why = entry.pop('_lost_hole_position')
     ctx = Context()
-    with pytest.raises(Unsupported, match='holePositionDefinition'):
+    with pytest.raises(Unsupported, match="Fusion doesn't give how the hole is positioned"):
         settle_lost_hole_position(feature, dict(entry), ctx, why)
     ctx.trying = True
     result = settle_lost_hole_position(feature, entry, ctx, why)

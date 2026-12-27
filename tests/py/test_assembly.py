@@ -86,7 +86,7 @@ def test_captured_positions_skipped_without_changing_model():
     model = extract_design(fakes.fake_app(), design)
     validate(model)
     assert model['assembly']['refusals'] == []
-    notes = [f"Info: {name}: captured position skipped; occurrence positions are read from the occurrences"
+    notes = [f"Info: {name}: captured position skipped; the placed parts give their positions"
              for name in names]
     assert model['warnings'] == notes
     expected['warnings'] = notes
@@ -259,14 +259,14 @@ def test_a_mirror_whose_inputs_stay_unreadable_is_refused_in_its_component():
     model = extract_design(fakes.fake_app(), design)
     part, = model['assembly']['documents'].values()
     assert any('Mirror1' in warning and "Didn't roll editing feature back" in warning for warning in part['warnings'])
-    assert not any('component ownership is unavailable' in warning for warning in model['warnings'])
+    assert not any('the step is left out because its component could not be found' in warning for warning in model['warnings'])
     assert design.timeline.markerPosition == end
 
 
 def test_an_export_stops_when_the_marker_stays_before_a_mirror():
     design, leaf = assembly_design()
     mirror_in_timeline(design, leaf, [fakes.obj('BRepBody', name='Body1')], stuck=True)
-    with pytest.raises(Exception, match="couldn't put its timeline marker back after Mirror1"):
+    with pytest.raises(Exception, match="couldn't put its timeline position slider back after Mirror1"):
         extract_design(fakes.fake_app(), design)
 
 
@@ -283,7 +283,7 @@ def test_unreadable_captured_position_keeps_warning():
     design.timeline = fakes.Timeline(entries + [UnreadableEntry()])
     model = extract_design(fakes.fake_app(), design)
     assert model['warnings'] == [
-        'Position1: timeline item refused: component ownership is unavailable: entity unavailable']
+        'Position1: the step is left out because its component could not be found: entity unavailable']
 
 
 def test_nested_placements_and_container_geometry():
@@ -490,7 +490,7 @@ def test_root_plane_owned_by_its_component():
 def test_plane_with_no_owner_still_refused():
     design, root = plane_assembly(None)
     a = extract_design(fakes.fake_app(), design)['assembly']
-    assert any('Plane1: timeline feature has no component owner' in r for r in a['refusals'])
+    assert any('Plane1: the step is left out because Fusion does not say which component it belongs to' in r for r in a['refusals'])
 
 
 def test_root_plane_used_by_joint():
@@ -523,7 +523,7 @@ def test_unowned_non_construction_feature_still_refused():
     design, root = plane_assembly('root')
     design.timeline.item(1).entity.parentComponent = None
     a = extract_design(fakes.fake_app(), design)['assembly']
-    assert any('no component owner' in r for r in a['refusals'])
+    assert any('the step is left out because Fusion does not say which component it belongs to' in r for r in a['refusals'])
 
 
 def _slider(direction, **extra):
@@ -547,7 +547,7 @@ def test_slider_along_x_and_y_rotates_frame():
 
 def test_slider_custom_or_offset_refuses():
     from extract.joints import extract_joint
-    with pytest.raises(ValueError, match='slideDirection'):
+    with pytest.raises(ValueError, match='slider joint inside a component: the custom slide direction cannot be placed in the design with certainty'):
         extract_joint(_slider(3))
     with pytest.raises(ValueError, match='position does not match'):  # the parts stand at zero
         extract_joint(_slider(0, offset=0.1))
@@ -717,9 +717,9 @@ def test_a_suppressed_occurrence_is_read_from_its_timeline_entry():
 
 
 @pytest.mark.parametrize('direction,message', [
-    (3, 'custom slide direction coordinate mapping'),
-    (9, 'custom slide direction coordinate mapping'),
-    (None, 'slideDirection is unavailable')])
+    (3, 'slider joint inside a component: the custom slide direction cannot be placed in the design with certainty'),
+    (9, 'slider joint: the custom slide direction cannot be placed in the design with certainty'),
+    (None, 'slider joint: Fusion does not give its slide direction')])
 def test_slider_unverified_direction_refuses(direction, message):
     from extract.joints import extract_joint
     joint = slider_joint(direction)
@@ -799,7 +799,7 @@ def test_missing_joint_frame_member_named_refusal(member):
     from extract.joints import origin
     geometry = joint_geometry()
     delattr(geometry, member)
-    with pytest.raises(ValueError, match=f'joint API member {member} is unavailable'):
+    with pytest.raises(ValueError, match=f'Fusion does not give the joint setting {member}; check the joint in Fusion and export again'):
         origin(geometry, NS(name='Endpoint'))
 
 
@@ -808,7 +808,7 @@ def test_missing_planar_limit_member_named_refusal():
     joint = NS(jointMotion=NS(jointType=5), occurrenceOne=NS(name='First'),
                occurrenceTwo=NS(name='Second'), geometryOrOriginOne=joint_geometry(),
                geometryOrOriginTwo=joint_geometry(), name='Connection')
-    with pytest.raises(ValueError, match='joint API member primarySlideLimits is unavailable'):
+    with pytest.raises(ValueError, match='Fusion does not give the joint setting primarySlideLimits; check the joint in Fusion and export again'):
         extract_joint(joint)
 
 
@@ -834,7 +834,7 @@ def test_timeline_ownership_exception_refuses_only_named_item(failure):
     validate(model)
     assert model['assembly']['refusals'] == []
     assert len(model['warnings']) == 1
-    assert 'Unreadable operation: timeline item refused' in model['warnings'][0]
+    assert 'Unreadable operation: the step is left out because its component could not be found' in model['warnings'][0]
     assert 'InternalValidationError referenceKey' in model['warnings'][0]
     part = next(iter(model['assembly']['documents'].values()))
     assert [row['kind'] for row in part['timeline']] == ['sketch', 'extrude']
@@ -859,7 +859,8 @@ def test_component_ring_refuses_duplicate_evaluated_placements():
                      if d['source']['document'] == 'Root')
     entry = root_part['timeline'][-1]
     assert entry['kind'] == 'unsupported'
-    assert 'generated occurrence identities' in entry['reason']
+    assert entry['reason'] == ('Ring: circular pattern of components: Fusion does not identify the copies it made. '
+                               'Repeating the pattern could place them twice, so only their finished positions are exported')
 
 
 def test_linked_root_token_matches_host_root():
@@ -917,7 +918,7 @@ def test_document_scoped_component_self_cycle_is_refused():
     fakes.component_document([leaf], 'linked')
     leaf.occurrences = [occurrence('self', leaf)]
     a = extract_design(fakes.fake_app(), design)['assembly']
-    assert any('Occurrence self: Block: cyclic component hierarchy' in r for r in a['refusals'])
+    assert any('placed part self: Block: cyclic component hierarchy' in r for r in a['refusals'])
 
 
 def test_component_key_saved_unsaved_and_missing_api():
@@ -1142,7 +1143,7 @@ def test_mirror_proxy_uses_native_component_owner():
     assert model['assembly']['refusals'] == []
     part = next(iter(model['assembly']['documents'].values()))
     assert part['timeline'][-1]['kind'] == 'mirror'
-    assert not any('ownership is unavailable' in warning for warning in model['warnings'])
+    assert not any('the step is left out because its component could not be found' in warning for warning in model['warnings'])
     validate(model)
 
 
@@ -1331,28 +1332,28 @@ def test_a_joint_side_that_cannot_be_placed_is_refused():
 
     def mirrored(leaf, frame, hinge):
         frame.occurrences[0].transform2 = NS(asArray=lambda: MIRROR)
-    assert refusal(mirrored) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
+    assert refusal(mirrored) == ['Info: Frame/Hinge: joint origin positions, axes, limits, and offsets: '
                                  'mirrored placement: Frame:1/Block:1; skipped']
 
     def unreadable(leaf, frame, hinge):
         frame.occurrences[0].transform2 = NS(asArray=lambda: [2] + STILL[1:])
-    assert refusal(unreadable) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
+    assert refusal(unreadable) == ['Info: Frame/Hinge: joint origin positions, axes, limits, and offsets: '
                                  'placement was not exported '
-                                   '(occurrence transform is not rigid): Frame:1/Block:1; skipped']
+                                   '(a placed part is scaled or distorted rather than only moved or turned): Frame:1/Block:1; skipped']
 
     def suppressed(leaf, frame, hinge):
         frame.occurrences[0].isSuppressed = True
-    assert refusal(suppressed) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
+    assert refusal(suppressed) == ['Info: Frame/Hinge: joint origin positions, axes, limits, and offsets: '
                                  'suppressed placement: Frame:1/Block:1; skipped']
 
     def absent(leaf, frame, hinge):
         hinge.occurrenceTwo = at('Block:9', leaf)
-    assert refusal(absent) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
+    assert refusal(absent) == ['Info: Frame/Hinge: joint origin positions, axes, limits, and offsets: '
                                  'missing occurrence: Frame:1/Block:9; skipped']
 
     def without(leaf, frame, hinge):
         hinge.occurrenceOne = None
-    assert refusal(without) == ['Info: Frame/Hinge: origin frames, limits, and offsets: '
+    assert refusal(without) == ['Info: Frame/Hinge: joint origin positions, axes, limits, and offsets: '
                                 'missing occurrence: the joint has no occurrenceOne; skipped']
 
     def subassembly(leaf, frame, hinge):
@@ -1367,7 +1368,7 @@ def test_a_joint_side_that_cannot_be_placed_is_refused():
     def twins(leaf, frame, hinge):
         frame.occurrences[1].name = 'Block:1'
     assert refusal(twins) == [
-        'Info: Frame/Hinge: origin frames, limits, and offsets: cannot be tied to one placed part, '
+        'Info: Frame/Hinge: joint origin positions, axes, limits, and offsets: cannot be tied to one placed part, '
         'two occurrences share the name: Frame:1/Block:1; skipped']
 
 
@@ -2065,7 +2066,7 @@ def test_a_rigid_group_of_a_linked_design_holds_each_copy():
     design.rootComponent.occurrences = [at('Frame:1', frame), at('Frame:2', frame, TURN_Z)]
     joints, notes = exported(design)
     assert pairs(joints) == [(f'{f}/Group1', f'{f}/Block:1', f'{f}/Block:2') for f in ('Frame:1', 'Frame:2')]
-    assert 'Info: Frame/Group2: rolled back past the timeline marker; skipped' in notes
+    assert 'Info: Frame/Group2: rolled back past the timeline position slider; skipped' in notes
 
 
 @pytest.mark.parametrize('seen_by_the_assembly', [True, False])
@@ -2393,7 +2394,7 @@ def test_a_shifted_joint_origin_needs_a_known_direction(member, turn, offset, po
     joints, notes = exported(design)
     if point is None:
         assert joints == []
-        assert len(notes) == 1 and 'JointOrigin component axes are not confirmed' in notes[0]
+        assert len(notes) == 1 and 'the joint origin axes cannot be placed in the component with certainty' in notes[0]
     else:
         assert notes == []
         assert [joints[0][side]['point'] for side in ('a', 'b')] == [point[member]] * 2
@@ -2419,7 +2420,7 @@ def test_a_hinge_picked_on_a_part_that_is_neither_side(as_built, turn, exports):
         assert joints[0]['a']['z'] == joints[0]['b']['z'] == [0, 0, 1]
     else:
         assert joints == []
-        assert len(notes) == 1 and 'deep geometry axes are not confirmed' in notes[0]
+        assert len(notes) == 1 and 'the joint axes inside the nested component cannot be placed with certainty' in notes[0]
 def pasted_component_design(solids=1, steps=(), solid_type="MANIFOLD_SOLID_BREP"):
     """Block's 40 x 30 x 10 mm body, pasted into the empty component Pasted."""
     design, leaf = assembly_design()
@@ -2649,10 +2650,10 @@ def test_an_as_built_custom_slide_direction_with_motion():
 @pytest.mark.parametrize('change,reason', [
     (dict(first=TURN_Z), "can't be shown to be in the top design's space"),
     (dict(second=TURN_Z), "can't be shown to be in the top design's space"),
-    (dict(first=TURN_Z, as_built=True, motion=custom(.5)), 'as-built geometry owner is unavailable'),
+    (dict(first=TURN_Z, as_built=True, motion=custom(.5)), 'Fusion does not say which part the as-built joint geometry belongs to'),
     (dict(moved=(-.4, .3, 0), motion=custom(.5)), 'joint position does not match'),
     (dict(motion=custom(vector=(0, 0, 0))), 'slideDirectionVector has no length'),
-    (dict(motion=slide(bounds(-1, 1), direction=3)), 'slideDirectionVector is unavailable')])
+    (dict(motion=slide(bounds(-1, 1), direction=3)), 'Fusion does not give the joint setting slideDirectionVector; check the joint in Fusion and export again')])
 def test_an_uncertain_custom_slide_direction_is_refused(change, reason):
     joints, notes = exported(top_joint(**dict(dict(motion=custom()), **change)))
     assert joints == []
@@ -2855,7 +2856,7 @@ def test_a_locked_joint_is_held_where_it_stands(as_built):
 
 @pytest.mark.parametrize('state,reason', [
     (2, 'Fusion shows it as failed, so what it holds is not known (The part is gone)'),
-    (4, 'it is rolled back past the timeline marker')])
+    (4, 'it is rolled back past the timeline position slider')])
 def test_a_joint_that_holds_nothing_in_fusion_is_left_out(state, reason):
     design = top_joint(turn(bounds()))
     joint = design.rootComponent.joints[0]
@@ -2926,7 +2927,7 @@ def test_a_custom_slide_direction_inside_a_component_needs_one_meaning(as_built)
     assert notes == [] and joints[0]['a']['z'] == pytest.approx([.6, .8, 0])
     joints, notes = exported(design(TURN_Z))
     assert joints == []
-    assert len(notes) == 1 and 'not supported yet for a joint inside a component; skipped' in notes[0]
+    assert len(notes) == 1 and 'slider joint inside a component: the custom slide direction cannot be placed in the design with certainty; skipped' in notes[0]
 
 
 def test_as_built_limits_are_rebased_separately_in_each_placement():
@@ -4356,7 +4357,7 @@ def test_another_as_built_joint_without_geometry_is_refused():
     design = top_joint(turn(bounds()), as_built=True)
     design.rootComponent.asBuiltJoints[0].geometry = None
     joints, notes = exported(design)
-    assert joints == [] and 'joint API member geometry is unavailable' in notes[0]
+    assert joints == [] and 'Fusion does not give the joint setting geometry; check the joint in Fusion and export again' in notes[0]
 
 
 @pytest.mark.parametrize('member, words', [('offsetX', 'an offset along X'), ('offsetY', 'an offset along Y')])
@@ -4669,7 +4670,7 @@ def test_a_body_cut_and_pasted_into_another_component_leaves_one_part_and_is_sto
     part = pasted_part(model)
     assert [item['kind'] for item in part['timeline']] == ['base_step']
     assert [body['name'] for body in part['timeline'][0]['step_bodies']] == ['Body2']
-    assert any('component Pasted gets Body2 from another component, as a stored shape' in note
+    assert any('component Pasted gets Body2 from another component, as stored geometry' in note
                for note in part['warnings'])
 
 

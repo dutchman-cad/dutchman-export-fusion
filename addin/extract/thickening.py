@@ -62,7 +62,7 @@ def read(feature, tid, name, suppressed, ctx, thickness):
         raise Unsupported(f"{what}: it takes picked faces together with whole surface bodies")
     body = _one_body(faces or inputs, what)
     if not faces and getattr(body, "isSolid", True):
-        raise Unsupported("ThickenFeature inputFaces: whole solid bodies cannot be thickened")
+        raise Unsupported("thicken: a whole solid body cannot be thickened")
     spans = _spans(thickness, second, bool(symmetric), bool(getattr(body, "isSolid", False)), what)
     try:
         every = items(body.faces)
@@ -112,7 +112,7 @@ def _one_body(picks, what):
     for pick in picks:
         body = pick if type_name(pick) == "BRepBody" else getattr(pick, "body", None)
         if body is None or not getattr(body, "name", None):
-            raise Unsupported("ThickenFeature inputFaces: requires named input bodies")
+            raise Unsupported("thicken: the selected faces must belong to named bodies")
         owner = getattr(body, "parentComponent", None)
         found[str(body.name), None if owner is None else component_key(owner)] = body
     if len(found) != 1:

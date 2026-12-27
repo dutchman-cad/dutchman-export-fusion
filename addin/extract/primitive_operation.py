@@ -180,7 +180,7 @@ def settle(entry, shape, before, after):
         entry.update(operation="new", body_name=results[0])
         return []
     if shape.get("from_body"):
-        raise features.Unsupported("box join/cut/intersect: original box operand placement and dimensions unavailable")
+        raise features.Unsupported("box join/cut/intersect: Fusion does not give the original box position and dimensions")
     if not results:
         refuse(f"nothing is left of the bodies it changed ({', '.join(changed)}), so they don't show the operation")
     unread = [name for name in changed if before[name]["corners"] is None]

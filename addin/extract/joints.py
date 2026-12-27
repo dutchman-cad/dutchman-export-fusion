@@ -28,14 +28,14 @@ def required(value, member):
     except RuntimeError as exc:  # Fusion can fail on a single value of a joint that it shows and moves
         raise ValueError(f"Fusion doesn't give the joint's {member} ({exc})") from None
     if result is None:
-        raise ValueError(f'joint API member {member} is unavailable')
+        raise ValueError(f'Fusion does not give the joint setting {member}; check the joint in Fusion and export again')
     return result
 
 
 def vector(value, scale=1):
     result = [float(required(value, k)) * scale for k in ('x', 'y', 'z')]
     if not all(math.isfinite(v) for v in result):
-        raise ValueError('nonfinite joint frame')
+        raise ValueError('the joint position or axis has infinite or undefined coordinates')
     return result
 
 
@@ -48,7 +48,7 @@ def _param(value, scale):
         return 0.0
     number = float(getattr(value, 'value', value)) * scale
     if not math.isfinite(number):
-        raise ValueError('nonfinite joint origin offset')
+        raise ValueError('the joint origin offset is infinite or undefined')
     return number
 
 
@@ -78,7 +78,7 @@ def origin(geometry, occurrence, turn=None):
         flipped = change == 'flip'
         offsets = [_param(getattr(geometry, k, None), 10) for k in ('offsetX', 'offsetY', 'offsetZ')]
         if change and any(abs(o) > 0 for o in offsets):
-            raise ValueError(f"JointOrigin with a {change} and an offset is not supported: Fusion doesn't say "
+            raise ValueError(f"joint origin with a {change} and an offset is not supported: Fusion doesn't say "
                              'whether the offset counts before or after it')
         geometry = geometry.geometry
     else:
@@ -264,9 +264,9 @@ def frame_axes(kind, motion):
     if kind == 'slider':
         axis = getattr(motion, member, None)
         if axis is None:
-            raise ValueError('slider slideDirection is unavailable')
+            raise ValueError('slider joint: Fusion does not give its slide direction')
         if axis not in (0, 1, 2, CUSTOM):
-            raise ValueError('slider slideDirection: custom slide direction coordinate mapping is not supported yet')
+            raise ValueError('slider joint: the custom slide direction cannot be placed in the design with certainty')
     else:
         axis = int(required(motion, member)) if hasattr(motion, member) else 2
         if axis not in (0, 1, 2) and (axis != CUSTOM or kind in ACROSS):
@@ -548,7 +548,7 @@ def refuse_broken(joint):
     """Refuse a joint that holds nothing in Fusion as the design stands."""
     state = health(joint)
     if state == ROLLED_BACK:
-        raise ValueError('it is rolled back past the timeline marker, so it holds nothing')
+        raise ValueError('it is rolled back past the timeline position slider, so it holds nothing')
     if state == FAILED:
         try:
             said = str(joint.errorOrWarningMessage or '')
@@ -683,7 +683,7 @@ def check_flipped_origin(row, geometry, across, readings):
     if row['type'] in ('rigid', 'ball') or not any(changes):
         return
     if across:
-        raise ValueError(f'JointOrigin with {"a flip" if "flip" in changes else "an angle"} is not supported where '
+        raise ValueError(f'joint origin with {"a flip" if "flip" in changes else "an angle"} is not supported where '
                          "its X or Y axis is a direction of the motion: Fusion's axes for it aren't confirmed")
     if changes[0] != 'flip':
         return
@@ -693,7 +693,7 @@ def check_flipped_origin(row, geometry, across, readings):
         return
     slid = dict(slider=0, cylindrical=1).get(row['type'])
     if row['as_built'] or slid is None or abs(row['values'][slid]) <= 10*LENGTH:
-        raise ValueError("JointOrigin with a flip is not supported here: Fusion doesn't state which way "
+        raise ValueError("joint origin with a flip is not supported here: Fusion doesn't state which way "
                          'the joint counts as positive')
     # Standing away from zero, it shows its direction: seat() compares it with the parts.
 
@@ -714,8 +714,7 @@ def set_axes(row, motion, turn, sides, geometry, top, shift):
     if axis == CUSTOM:
         if kind == 'slider':
             if not top and one_direction(readings) is None:
-                raise ValueError('slider slideDirection: custom slide direction coordinate mapping is not '
-                                 'supported yet for a joint inside a component')
+                raise ValueError('slider joint inside a component: the custom slide direction cannot be placed in the design with certainty')
             custom_axis((fixed, moving), motion)
             if not as_built:
                 row['angle'] = 0.0
@@ -765,7 +764,7 @@ def hold_as_it_stands(row, joint, notes):
         seat(dict(row, a=dict(row['a']), b=dict(row['b'])))
         return row
     except ValueError as exc:
-        notes.append(f'its stated frames were left out ({exc}); it holds the parts where they stand')
+        notes.append(f'its stated position and axes were left out ({exc}); it holds the parts where they stand')
     return dict(name=row['name'], type='rigid', a=row['a'], b=row['b'], as_built=True, _held=True)
 
 
@@ -814,7 +813,7 @@ def read_joint(joint, as_built=False, turn=None, top=False, notes=None):
         limits.append(limit(required(motion, attr), scale, _limits_name(attr), notes))
         value = float(required(motion, attr.replace('Limits', 'Value'))) * scale
         if not math.isfinite(value):
-            raise ValueError('nonfinite joint position')
+            raise ValueError('the joint position is infinite or undefined')
         values.append(value)
     if limits:
         row.update(limits=limits, values=values)

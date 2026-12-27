@@ -44,7 +44,7 @@ def _records(text):
         number, equals, body = record.partition("=")
         number = number.strip()
         if not equals or not re.fullmatch(r"#\d+", number) or int(number[1:]) in records:
-            raise Unclear("one of its records can't be read")
+            raise Unclear("the stored surface file contains a malformed or repeated shape definition")
         records[int(number[1:])] = body.strip()
     raise Unclear("it isn't complete")
 

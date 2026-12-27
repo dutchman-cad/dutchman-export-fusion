@@ -297,7 +297,7 @@ def test_faces_that_cannot_be_read_are_named_in_the_refusal():
     before.faces[0].evaluator = NS(getNormalAtPoint=lambda at: (False, None))
     entry = pressed(before, rounded(width=4.5, depth=3.5, radius=1.5))
     assert entry['kind'] == 'unsupported'
-    assert entry['reason'].endswith("it moved: the faces just before it can't be read: a face's outside is unavailable")
+    assert entry['reason'].endswith("it moved: the faces just before it can't be read: Fusion does not show which side of a moved face is outside")
 
 
 @pytest.mark.parametrize('after,seen', [
@@ -1025,7 +1025,7 @@ def twins():
     ([block(), block()], 'two bodies have the name Body1'),
     ([NS(name='Body1', faces=[])], 'a body has no faces'),
     ([twins()], "the faces of a body can't be told apart"),
-    ([NS(name='Body1')], "the faces can't be read: "),
+    ([NS(name='Body1')], 'the faces of the bodies around the face move cannot be read: '),
 ])
 def test_bodies_that_cannot_be_compared_say_why(bodies, why):
     with pytest.raises(ValueError, match=why):

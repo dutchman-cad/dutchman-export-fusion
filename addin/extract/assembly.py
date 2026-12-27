@@ -22,7 +22,7 @@ def matrix_mm(matrix):
         for j in range(3):
             dot = sum(values[k*4+i] * values[k*4+j] for k in range(3))
             if abs(dot - (1 if i == j else 0)) > 1e-7:
-                raise ValueError("occurrence transform is not rigid")
+                raise ValueError("a placed part is scaled or distorted rather than only moved or turned")
     for i in (3, 7, 11):
         values[i] *= 10
     return values[:12]
@@ -97,7 +97,7 @@ def _offset_home(feature, owner):
 
 
 class MarkerStuck(Exception):
-    """Fusion didn't put the timeline marker back, so nothing after it shows the whole design."""
+    """Fusion didn't put the timeline position slider back, so nothing after it shows the whole design."""
 
 
 def _mirror_inputs(entry, entity, timeline):
@@ -120,7 +120,7 @@ def _mirror_inputs(entry, entity, timeline):
         try:
             timeline.markerPosition = marker
         except RuntimeError as exc:
-            raise MarkerStuck(f"Fusion couldn't put its timeline marker back after {entry.name}: {exc}") from exc
+            raise MarkerStuck(f"Fusion couldn't put its timeline position slider back after {entry.name}: {exc}") from exc
 
 
 class ComponentTimeline:
@@ -178,7 +178,7 @@ def extract_assembly(app, design, later=None, again=None):
     for index in range(marker, timeline.count):
         entry = timeline.item(index)
         if not getattr(entry, 'isGroup', False):
-            warnings.append(f"{root.name}/{entry.name}: rolled back past the timeline marker; not part of the design as shown")
+            warnings.append(f"{root.name}/{entry.name}: rolled back past the timeline position slider; not part of the design as shown")
     for entry in entries:
         refuse_collapsed(entry)
     # Component maps cross document boundaries; sketch and entity token maps in
@@ -201,7 +201,7 @@ def extract_assembly(app, design, later=None, again=None):
                 entity = native(entry.entity)
                 kind = type_name(entity)
                 if kind in ('Occurrence', 'Joint', 'AsBuiltJoint', 'JointOrigin'):
-                    notes.append(f"Info: {owner_root.name}/{entry.name}: {kind} timeline item skipped; placements and joints read separately")
+                    notes.append(f"Info: {owner_root.name}/{entry.name}: {kind} timeline item skipped; part positions and joints are read separately")
                     continue
                 if kind == 'MirrorFeature':
                     # Without them the step stays with its component, where it is read again or refused.
@@ -216,11 +216,11 @@ def extract_assembly(app, design, later=None, again=None):
                         notes.append(f"Info: {entry.name}: mirror of components skipped; the mirrored components are exported as their own parts")
                         continue
                 if kind == 'Snapshot':
-                    notes.append(f"Info: {entry.name}: captured position skipped; occurrence positions are read from the occurrences")
+                    notes.append(f"Info: {entry.name}: captured position skipped; the placed parts give their positions")
                     continue
                 if kind == 'RigidGroup':
                     if getattr(entry, 'isRolledBack', False):  # in a linked design, past its own marker
-                        notes.append(f"Info: {owner_root.name}/{entry.name}: rolled back past the timeline marker; skipped")
+                        notes.append(f"Info: {owner_root.name}/{entry.name}: rolled back past the timeline position slider; skipped")
                         continue
                     groups.append((component_key(owner_root)[0], str(entry.name), f"{owner_root.name}/{entry.name}",
                                    entity, bool(getattr(entry, 'isSuppressed', False)), _fusion_problem(entry)))
@@ -236,7 +236,7 @@ def extract_assembly(app, design, later=None, again=None):
                         warnings.append(lost)
                     continue
                 if kind in ('ConstructionAxis', 'ConstructionPoint'):
-                    notes.append(f"Info: {entry.name}: {kind} skipped; the model schema has no construction item for it")
+                    notes.append(f"Info: {entry.name}: {kind} skipped; this construction geometry is not exported on its own")
                     continue
                 owner = getattr(entity, 'parentComponent', None)
                 if owner is None and kind in CONSTRUCTION_KINDS:
@@ -249,7 +249,7 @@ def extract_assembly(app, design, later=None, again=None):
                     if owner is None and kind == 'ConstructionPlane' and not hasattr(entity, 'component'):
                         owner = owner_root
                 if owner is None:
-                    refusals.append(f"{entry.name}: timeline feature has no component owner; timeline item refused: component owner is unavailable")
+                    refusals.append(f"{entry.name}: the step is left out because Fusion does not say which component it belongs to")
                     continue
                 owned.setdefault(component_key(owner), []).append(entry)
                 if given is not None and kind == 'OffsetFacesFeature' and not getattr(entry, 'isSuppressed', False):
@@ -263,7 +263,7 @@ def extract_assembly(app, design, later=None, again=None):
             except MarkerStuck:
                 raise
             except Exception as exc:
-                warnings.append(f"{entry.name}: timeline item refused: component ownership is unavailable: {exc}")
+                warnings.append(f"{entry.name}: the step is left out because its component could not be found: {exc}")
 
     collect(entries, root, owned, notes, warnings, refusals, given, timeline)
     external_designs = {}
@@ -327,9 +327,7 @@ def extract_assembly(app, design, later=None, again=None):
         for item in [row for each in versions.every(part) for row in each['timeline']]:
             if item.get('parameters', {}).get('components'):
                 item.update(kind='unsupported', reason=(
-                    item['name'] + ': circular pattern Occurrence selections: '
-                    'generated occurrence identities are unavailable; cannot replay '
-                    'a component pattern alongside evaluated assembly placements'))
+                    item['name'] + ': circular pattern of components: Fusion does not identify the copies it made. Repeating the pattern could place them twice, so only their finished positions are exported'))
 
     documented = {}  # (file id, component id) -> document key
     # component key -> its occurrences in this assembly, which show what the assembly overrides
@@ -511,7 +509,7 @@ def extract_assembly(app, design, later=None, again=None):
                 history, outcome = [stored], 'kept as stored geometry'
                 rows, surfaces, said = measured_rows(component)
             except Exception as stored_error:
-                history, outcome = [], f'left native: {stored_error}'
+                history, outcome = [], f'the component is left out because its finished shape could not be stored: {stored_error}'
             documents[did] = dict(schema=MODEL_SCHEMA, source=dict(app='fusion', app_version=str(app.version)),
                 units='mm',
                 parameters=[], timeline=history, bodies=rows, surface_bodies=surfaces,
@@ -711,7 +709,7 @@ def extract_assembly(app, design, later=None, again=None):
                     component_joints.setdefault(key, []).append((
                         str(component.name), joint, as_built, sides))
                 except Exception as exc:
-                    notes.append(f"Info: {component.name}/{joint.name}: origin frames, limits, and offsets: {exc}; skipped")
+                    notes.append(f"Info: {component.name}/{joint.name}: joint origin positions, axes, limits, and offsets: {exc}; skipped")
         for joint_origin in listing(component, 'jointOrigins'):
             # A joint origin is the frame joints reference; derive it once so one that cannot be
             # read exactly is still refused by name.
@@ -719,7 +717,7 @@ def extract_assembly(app, design, later=None, again=None):
                 from .joints import origin
                 origin(joint_origin, SimpleNamespace(name=component.name))
             except Exception as exc:
-                notes.append(f"Info: {component.name}/{joint_origin.name}: JointOrigin frame: {exc}; skipped")
+                notes.append(f"Info: {component.name}/{joint_origin.name}: joint origin position and axes: {exc}; skipped")
 
     # Reading a part rolls the timeline back, and that puts posed joints back to rest. So every
     # placement and joint is read first, and the parts afterwards.
@@ -786,7 +784,7 @@ def extract_assembly(app, design, later=None, again=None):
                     rows_of[own_part] = row['children'][0] if nested else row
             except Exception as exc:
                 rows.remove(row)
-                refusals.append(f"{component.name}/Occurrence {occurrence.name}: {exc}; left native")
+                refusals.append(f"{component.name}/placed part {occurrence.name}: {exc}; its placement is left out")
                 refusal = f'placement was not exported ({exc})'
                 del placements[mark:]
                 try:
@@ -886,7 +884,7 @@ def extract_assembly(app, design, later=None, again=None):
             shifted = False
             raw = geometry
             if hasattr(geometry, 'geometry'):
-                reason = 'JointOrigin component axes are not confirmed'
+                reason = 'the joint origin axes cannot be placed in the component with certainty'
                 candidates.append(stands[prefix][0] if prefix and not back else IDENTITY)
                 raw = geometry.geometry
                 # These move the frame along X and Y, on both sides alike, so the parts can't show
@@ -907,10 +905,10 @@ def extract_assembly(app, design, later=None, again=None):
                     primary = entity_matrix
                 else:
                     candidates.append(entity_matrix)
-                reason = reason or 'deep geometry axes are not confirmed'
+                reason = reason or 'the joint axes inside the nested component cannot be placed with certainty'
             elif other is not None:
                 candidates.append(placement(other))
-                reason = reason or 'as-built geometry owner is unavailable'
+                reason = reason or 'Fusion does not say which part the as-built joint geometry belongs to'
             axes = (([vector(raw.primaryAxisVector)] if uses_z or shifted else [])
                     + ([vector(raw.secondaryAxisVector)] if uses_x or shifted else []))
             if not rigid and any(math.dist(turned(primary, axis), turned(candidate, axis)) > 1e-6
@@ -933,7 +931,7 @@ def extract_assembly(app, design, later=None, again=None):
             try:
                 return read_joint(joint, as_built, axis_reader(joint, through, back), notes=left_out)
             except Exception as exc:
-                raise ValueError(f'origin frames, limits, and offsets: {exc}') from None
+                raise ValueError(f'joint origin positions, axes, limits, and offsets: {exc}') from None
         paths = {side: reference(key, chain) for side, chain in sides.items()}
         if paths['a'] != paths['b']:
             one, two = ('/'.join(paths[side] or ()) or 'none' for side in ('b', 'a'))
@@ -1364,7 +1362,7 @@ def extract_assembly(app, design, later=None, again=None):
             if tl.count > marker:
                 for part in unread:
                     for each in versions.every(part):
-                        each['warnings'].append(f"{tl.count - marker} timeline features after the marker are not part of the current body")
+                        each['warnings'].append(f"{tl.count - marker} timeline features after the current timeline position are not part of the current body")
             unread.clear()
         read.finish = finish
         return read, said

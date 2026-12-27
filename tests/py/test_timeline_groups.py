@@ -1,4 +1,4 @@
-"""Steps inside a closed timeline group, and steps behind the timeline marker."""
+"""Steps inside a closed timeline group, and steps behind the timeline position slider."""
 
 import pytest
 
@@ -83,6 +83,6 @@ def test_an_assembly_leaves_out_the_steps_behind_the_marker():
     model = extract_design(fakes.fake_app(), design)
     assert [row["name"] for row in model["assembly"]["documents"]["c1"]["timeline"]] == ["Sketch1", "Extrude1"]
     assert [note for note in model["warnings"] if "rolled back" in note] == [
-        "Root/Sketch1 later: rolled back past the timeline marker; not part of the design as shown",
-        "Root/Extrude1 later: rolled back past the timeline marker; not part of the design as shown"]
+        "Root/Sketch1 later: rolled back past the timeline position slider; not part of the design as shown",
+        "Root/Extrude1 later: rolled back past the timeline position slider; not part of the design as shown"]
     assert design.timeline.markerPosition == 5
