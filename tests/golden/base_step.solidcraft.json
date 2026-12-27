@@ -11,10 +11,10 @@
       }
     },
     {
-      "command": "component.move_bodies",
+      "command": "component.move_features",
       "params": {
-        "bodies": [
-          "Seed"
+        "features": [
+          "__base_0_0"
         ],
         "component": "root"
       }

@@ -5144,6 +5144,9 @@ def extract_split(feature, tid, name, suppressed, ctx):
                  **fields}
         if not suppressed and not getattr(ctx, "read_only", False):
             entry["_plane"] = {"flat": flat}
+            volumes = _lump_volumes(body)
+            if volumes is not None:
+                entry["_plane"]["lump_volumes_mm3"] = volumes
         return entry
     if suppressed or getattr(ctx, "read_only", False):
         raise Unsupported("split body: the bodies and the tool can only be read just before the step, "
@@ -5252,9 +5255,78 @@ def _name_three_pieces(entry, keep, others, ctx):
          "result_bodies": [rows[entry["body"]], second, first]}]})
 
 
-def settle_plane_split(feature, entry, ctx=None):
+def _lump_volumes(body):
+    """The volumes of two separate lumps before a split, when they can be read."""
+    try:
+        lumps = body.lumps
+        if lumps.count != 2:
+            return None
+        volumes = [float(lump.volume) * units.CM3_TO_MM3 for lump in items(lumps)]
+        if len(volumes) == 2 and all(math.isfinite(v) and v > 0 for v in volumes):
+            return volumes
+    except (AttributeError, RuntimeError, TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def _split_combined_pieces(entry, keep, others, check, previous, ctx):
+    """Leave two pieces of the preceding Combine apart, then split only the touched one."""
+    if (not previous or previous.get("kind") != "combine" or previous.get("suppressed")
+            or previous.get("operation") not in ("cut", "intersect")
+            or previous.get("target") != entry["body"] or previous.get("lump_count") != 2
+            or "plane" not in entry or check["flat"] is not None or len(others) != 2):
+        return False
+    try:
+        pieces = (keep, *others)
+        if (len({str(piece.name) for piece in pieces}) != 3
+                or any(getattr(getattr(piece, "lumps", None), "count", 1) != 1 for piece in pieces)):
+            return False
+        rows = {row["name"]: row for row in entry["result_bodies"]}
+        candidates = []
+        volumes = check.get("lump_volumes_mm3")
+        for other in others:
+            untouched = rows[str(other.name)]
+            rest = [rows[str(piece.name)] for piece in pieces if piece is not other]
+            low, high = untouched["bounds_mm"]
+            heights = [geometry.dot(_sub(corner, entry["plane"]["origin"]), entry["plane"]["normal"])
+                       for corner in itertools.product(*zip(low, high))]
+            sides = [geometry.dot(_sub(row["center_of_mass_mm"], entry["plane"]["origin"]),
+                                  entry["plane"]["normal"]) for row in rest]
+            if not (min(sides) < -1e-7 and max(sides) > 1e-7):
+                continue
+            if volumes is not None:
+                volume, left = untouched["volume_mm3"], sum(row["volume_mm3"] for row in rest)
+                tolerance = 1e-4 * sum(volumes)
+                if not any(abs(volume - a) <= tolerance and abs(left - b) <= tolerance
+                           for a, b in (volumes, volumes[::-1])):
+                    continue
+            point = _point_only_on(keep, *others)
+            if point:
+                # Oblique boxes can cross the plane even when the material doesn't. Prefer boxes
+                # that prove the sides, but leave the other reading to the shape comparison.
+                score = int(min(heights) >= -1e-7 or max(heights) <= 1e-7) * 2
+                score += int(_boxes_tell(entry["plane"], rest))
+                candidates.append((score, str(other.name), point))
+    except (AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+        return False
+    if not candidates or not _tries(ctx, entry["name"], "the preceding cut leaves separate pieces, and Fusion "
+                                   "doesn't say which one SolidCraft names first"):
+        return False
+    candidates.sort(key=lambda candidate: -candidate[0])
+    base = {key: value for key, value in entry.items() if key != "other_ways" and not key.startswith("_")}
+    ways = [{**base, "uncut_body": body, "uncut_first": first, "keep_name_at": point}
+            for _score, body, point in candidates[:2] for first in (True, False)]
+    entry.update(ways[0])
+    entry["other_ways"] = [{"if_shape_differs": True,
+                            "note": "the separate pieces are named in another order before the plane split",
+                            "steps": [way]} for way in ways[1:]]
+    return True
+
+
+def settle_plane_split(feature, entry, ctx=None, previous=None):
     """Name the pieces of one body's plane split, from the bodies just after the step."""
-    flat = entry.pop("_plane")["flat"]
+    check = entry.pop("_plane")
+    flat = check["flat"]
     name, body = entry["name"], entry["body"]
 
     def refuse(why):
@@ -5268,7 +5340,9 @@ def settle_plane_split(feature, entry, ctx=None):
             refuse("its tool is a flat face that isn't extended, and it doesn't leave two pieces, one with "
                    "the body's name")
         if len(keep) == 1 and not _uses_up(feature, (entry.get("tool") or {}).get("body")):
-            _name_three_pieces(entry, keep[0], [piece for piece in pieces if piece is not keep[0]], ctx)
+            others = [piece for piece in pieces if piece is not keep[0]]
+            if not _split_combined_pieces(entry, keep[0], others, check, previous, ctx):
+                _name_three_pieces(entry, keep[0], others, ctx)
         return
     other = next(piece for piece in pieces if piece is not keep[0])
     _name_plane_split(entry, keep[0], other, flat, refuse)
@@ -5551,11 +5625,14 @@ def _point_only_on(keep, *others):
     """A point of `keep`, in mm, that Fusion finds outside all `others`, or None."""
     import adsk.core
     outside = 2
-    for face in items(getattr(keep, "faces", None)):
-        point = face.pointOnFace
-        if all(int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside
-               for other in others):
-            return units.point3_mm(point)
+    try:
+        for face in items(getattr(keep, "faces", None)):
+            point = face.pointOnFace
+            if all(int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside
+                   for other in others):
+                return units.point3_mm(point)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
     return None
 
 
@@ -7350,9 +7427,25 @@ def extract_combine(feature, tid, name, suppressed, ctx):
     op = int(feature.operation)
     if op not in (0, 1, 2):
         raise Unsupported(f"Combine operation number {op}: only join, cut, and intersect can be exported")
-    return {"id": tid, "name": name, "kind": "combine", "suppressed": suppressed,
+    entry = {"id": tid, "name": name, "kind": "combine", "suppressed": suppressed,
             "target": names[0], "tools": names[1:], "operation": _OPERATIONS[op],
             "keep_tools": bool(feature.isKeepToolBodies)}
+    if op in (1, 2) and not suppressed and not getattr(ctx, "read_only", False):
+        entry["_combine_pieces"] = True
+    return entry
+
+
+def settle_combine(feature, entry):
+    """Record separate pieces only from the target just after a cut or intersect."""
+    try:
+        targets = [body for body in items(feature.bodies) if str(body.name) == entry["target"]]
+        if len(targets) != 1:
+            return
+        count = targets[0].lumps.count
+        if isinstance(count, int) and not isinstance(count, bool) and count > 1:
+            entry["lump_count"] = count
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
 
 
 def named_bodies(timeline):

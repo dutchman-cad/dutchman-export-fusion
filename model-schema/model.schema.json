@@ -731,6 +731,18 @@
           },
           "minItems": 3,
           "maxItems": 3
+        },
+        "uncut_body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One of three result bodies, untouched by the plane. The immediately preceding cut or intersect left two lumps. Leave them apart and give this piece its name before splitting the other."
+        },
+        "uncut_first": {
+          "type": "boolean",
+          "description": "Whether the untouched piece is the one that the preceding combine leaves under the target name. Both orders are trials, accepted only when the rebuilt shape matches."
+        },
+        "other_ways": {
+          "$ref": "#/$defs/otherWays"
         }
       },
       "dependencies": {
@@ -740,6 +752,17 @@
         ],
         "tool_sheet": [
           "tool"
+        ]
+      },
+      "dependentRequired": {
+        "uncut_body": [
+          "uncut_first",
+          "plane",
+          "keep_name_at",
+          "result_bodies"
+        ],
+        "uncut_first": [
+          "uncut_body"
         ]
       }
     },
@@ -2522,8 +2545,33 @@
         },
         "keep_tools": {
           "type": "boolean"
+        },
+        "lump_count": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 4096,
+          "description": "Number of separate solid pieces left in the target by a cut or intersect. Omitted for one piece or an unreadable count. The pieces are joined into one body unless the next plane split names an untouched piece."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "lump_count"
+            ]
+          },
+          "then": {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "cut",
+                  "intersect"
+                ]
+              }
+            }
+          }
+        }
+      ]
     },
     "delete_faces": {
       "type": "object",

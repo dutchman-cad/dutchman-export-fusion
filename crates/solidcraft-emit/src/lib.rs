@@ -316,16 +316,24 @@ pub fn surface_files(bodies: &[Value]) -> Vec<SurfaceFile> {
         .collect()
 }
 
-/// Move the bodies of each file of several surface bodies with the import that made them. Moving a body
+/// Move a file's single solid or several surface bodies with the import that made them. Moving a body
 /// adds a step to SolidCraft's timeline, each step keeps a list of all bodies, and so the memory of
-/// thousands of surfaces grew with the square of their number. Moving the import adds none. A file with
-/// solids keeps its moves, because they also say which lumps are one body. The import is found by its
-/// name, so in an assembly it gets that of the part's folder too: another part has a `__base_0_0` as well.
-fn move_surface_files(commands: &mut Vec<Value>, sidecars: &[Sidecar]) {
+/// thousands of bodies grew with the square of their number. Moving the import adds none. A file with
+/// several solids keeps its moves, because they also say which lumps are one body. This runs after
+/// body names are tracked, colors assigned, files shared, and assembly names qualified: those still
+/// use the body moves. The import is found by its name, so in an assembly it gets that of the part's
+/// folder too: another part has a `__base_0_0` as well.
+fn move_whole_files(commands: &mut Vec<Value>, sidecars: &[Sidecar]) {
     let whole: HashSet<&str> = sidecars
         .iter()
-        .filter(|file| file.pieces.len() > 1 && file.path.ends_with(".step"))
-        .filter(|file| shape_labels(&file.text).is_empty())
+        .filter(|file| file.path.ends_with(".step"))
+        .filter(|file| {
+            if file.pieces.len() == 1 {
+                file.text.contains("MANIFOLD_SOLID_BREP(") || file.text.contains("BREP_WITH_VOIDS(")
+            } else {
+                file.pieces.len() > 1 && shape_labels(&file.text).is_empty()
+            }
+        })
         .map(|file| file.path.as_str())
         .collect();
     if whole.is_empty() {
@@ -514,13 +522,22 @@ fn other_piece<'a>(item: &'a Value, name: &str, body: &str) -> Result<&'a str, S
 /// The names of the two pieces that a split in three doesn't leave under the body's own name, in the
 /// order in which SolidCraft makes them.
 fn two_other_pieces<'a>(item: &'a Value, name: &str, body: &str) -> Result<Vec<&'a str>, String> {
-    let others: Vec<&str> = arr_of(item, "result_bodies")
+    let results = arr_of(item, "result_bodies");
+    let others: Vec<&str> = results
         .iter()
         .filter_map(|result| str_of(result, "name"))
         .filter(|made| *made != body)
         .collect();
     match others.as_slice() {
-        [first, second] if first != second => Ok(others),
+        [first, second]
+            if first != second
+                && results.len() == 3
+                && results
+                    .iter()
+                    .any(|result| str_of(result, "name") == Some(body)) =>
+        {
+            Ok(others)
+        }
         _ => Err(format!("{name}: a split in three needs three named pieces")),
     }
 }
@@ -535,7 +552,17 @@ fn emit_named_split(
     let name = need_str(item, "name", "split")?;
     let body = need_str(item, "body", name)?;
     let mut params = json!({"body": body, "keep_name_at": need_val(item, "keep_name_at", name)?});
-    let others = if item.get("plane").is_some() && arr_of(item, "result_bodies").len() == 3 {
+    let others = if let Some(uncut) = str_of(item, "uncut_body") {
+        let others = two_other_pieces(item, name, body)?;
+        if !others.contains(&uncut) || !named_bodies.contains(uncut) {
+            return Err(format!(
+                "{name}: the untouched piece must already have its own name"
+            ));
+        }
+        let other = others[usize::from(others[0] == uncut)];
+        params["body_name"] = json!(other);
+        vec![other]
+    } else if item.get("plane").is_some() && arr_of(item, "result_bodies").len() == 3 {
         let others = two_other_pieces(item, name, body)?;
         params["body_names"] = json!(others);
         others
@@ -567,6 +594,106 @@ fn emit_named_split(
     out.push(cmd("solid.split_body", params));
     named_bodies.insert(body.to_string());
     named_bodies.extend(others.iter().map(|other| other.to_string()));
+    Ok(())
+}
+
+/// A cut or intersection may leave several solids where the source keeps one body. Join those
+/// pieces into one body, unless the next plane split needs to name an untouched piece first.
+fn emit_combine(
+    item: &Value,
+    next: Option<&Value>,
+    index: usize,
+    named_bodies: &HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let name = need_str(item, "name", "combine")?;
+    let target = need_str(item, "target", "combine")?;
+    let tools = arr_of(item, "tools");
+    let operation = need_str(item, "operation", "combine")?;
+    if !matches!(operation, "join" | "cut" | "intersect")
+        || tools.is_empty()
+        || tools
+            .iter()
+            .any(|t| t.as_str().map_or(true, |n| n.is_empty() || n == target))
+    {
+        return Err("combine: invalid operation or target/tool identities".into());
+    }
+    let keep = item
+        .get("keep_tools")
+        .and_then(Value::as_bool)
+        .ok_or("combine: keep_tools must be explicit")?;
+    let count = match item.get("lump_count") {
+        None => 1,
+        Some(value) => value
+            .as_u64()
+            .filter(|count| (2..=4096).contains(count) && operation != "join")
+            .ok_or("combine: lump_count must count separate pieces of a cut or intersect")?,
+    };
+    let split = next.filter(|split| {
+        count == 2
+            && split["suppressed"] != true
+            && split["kind"] == "split"
+            && split["body"] == target
+            && split.get("plane").is_some()
+            && split.get("keep_name_at").is_some()
+            && split.get("uncut_body").is_some()
+    });
+    let mut taken = named_bodies.clone();
+    taken.insert(target.to_string());
+    taken.extend(tools.iter().filter_map(Value::as_str).map(str::to_string));
+    if let Some(split) = split {
+        let uncut = need_str(split, "uncut_body", "split")?;
+        if !two_other_pieces(split, name, target)?.contains(&uncut) || taken.contains(uncut) {
+            return Err(format!("{name}: input or result body identity collision"));
+        }
+        if split["uncut_first"].as_bool().is_none() {
+            return Err("split: uncut_first must be explicit".into());
+        }
+        taken.extend(
+            arr_of(split, "result_bodies")
+                .iter()
+                .filter_map(|body| str_of(body, "name").map(str::to_string)),
+        );
+    }
+    let mut pieces = Vec::new();
+    let mut number = 1;
+    for _ in 1..count {
+        loop {
+            let piece = format!("__combine_piece_{index}_{number}");
+            number += 1;
+            if taken.insert(piece.clone()) {
+                pieces.push(piece);
+                break;
+            }
+        }
+    }
+    let mut params = json!({"name": name, "target": target, "tools": tools,
+        "operation": operation, "keep_tools": keep});
+    if !pieces.is_empty() {
+        params["body_names"] = json!(pieces);
+    }
+    out.push(cmd("solid.combine", params));
+    if let Some(split) = split {
+        let uncut = need_str(split, "uncut_body", "split")?;
+        if split["uncut_first"] == true {
+            out.push(cmd("body.rename", json!({"body": target, "name": uncut})));
+            out.push(cmd(
+                "body.rename",
+                json!({"body": pieces[0], "name": target}),
+            ));
+        } else {
+            out.push(cmd(
+                "body.rename",
+                json!({"body": pieces[0], "name": uncut}),
+            ));
+        }
+    } else if !pieces.is_empty() {
+        out.push(cmd(
+            "solid.combine",
+            json!({"target": target, "tools": pieces,
+            "operation": "join", "keep_tools": false, "touching": "one_body"}),
+        ));
+    }
     Ok(())
 }
 
@@ -721,6 +848,9 @@ fn makes(command: &Value, makers: &HashSet<String>) -> Makes {
     match command["command"].as_str().unwrap_or("") {
         // A split in three states both new names; every other split makes one new piece.
         "solid.split_body" => Makes::Copies(Some(arr_of(params, "body_names").len().max(1))),
+        "solid.combine" if !arr_of(params, "body_names").is_empty() => {
+            Makes::Copies(Some(arr_of(params, "body_names").len()))
+        }
         "solid.move" if sources > 0 && is_true("copy") => Makes::Copies(Some(sources)),
         "solid.mirror" if sources > 0 && !is_true("combine") => Makes::Copies(Some(sources)),
         "solid.pattern.rectangular" | "solid.pattern.circular" | "solid.pattern.path"
@@ -3977,7 +4107,7 @@ fn emit_assembly(
                             }
                         }
                         // Before anything counts the commands.
-                        move_surface_files(&mut commands, &self.sidecars[first_file..]);
+                        move_whole_files(&mut commands, &self.sidecars[first_file..]);
                         // A sketch belongs to the component, which its copies share, so
                         // one command hides it in every placement. A part that shows in no
                         // placement shows none of its sketches either.
@@ -4895,7 +5025,7 @@ pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emi
         });
     }
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
-        move_surface_files(commands, &emitted.sidecars);
+        move_whole_files(commands, &emitted.sidecars);
     }
     Ok(emitted)
 }
@@ -5076,25 +5206,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                 }
                 "sheet_hem" => emit_sheet_hem(item, &mut commands)?,
                 "shell" => emit_shell(item, alone, &mut commands)?,
-                "combine" => {
-                    let target = need_str(item, "target", "combine")?;
-                    let tools = arr_of(item, "tools");
-                    let operation = need_str(item, "operation", "combine")?;
-                    if !matches!(operation, "join" | "cut" | "intersect")
-                        || tools.is_empty()
-                        || tools
-                            .iter()
-                            .any(|t| t.as_str().map_or(true, |n| n.is_empty() || n == target))
-                    {
-                        return Err("combine: invalid operation or target/tool identities".into());
-                    }
-                    let keep = item
-                        .get("keep_tools")
-                        .and_then(Value::as_bool)
-                        .ok_or("combine: keep_tools must be explicit")?;
-                    commands.push(cmd("solid.combine", json!({"name": name,
-                        "target": target, "tools": tools, "operation": operation, "keep_tools": keep})));
-                }
+                "combine" => emit_combine(
+                    item,
+                    timeline.get(index + 1),
+                    index,
+                    &named_bodies,
+                    &mut commands,
+                )?,
                 "delete_faces" => {
                     let faces = arr_of(item, "faces");
                     if faces.is_empty()
@@ -5210,6 +5328,22 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     emit_curve_split(item, index, &sketches, &mut named_bodies, &mut commands)?;
                 }
                 "split" if item.get("keep_name_at").is_some() => {
+                    if item.get("uncut_body").is_some()
+                        && !index
+                            .checked_sub(1)
+                            .and_then(|at| timeline.get(at))
+                            .is_some_and(|cut| {
+                                cut["kind"] == "combine"
+                                    && cut["suppressed"] != true
+                                    && matches!(str_of(cut, "operation"), Some("cut" | "intersect"))
+                                    && cut["target"] == item["body"]
+                                    && cut["lump_count"] == 2
+                            })
+                    {
+                        return Err(
+                            "split: separate pieces need the preceding two-piece combine".into(),
+                        );
+                    }
                     emit_named_split(item, &mut named_bodies, &mut commands)?;
                 }
                 "split" => {
@@ -6429,24 +6563,25 @@ mod refusal_tests {
         assert!(result.warnings[0].contains("first: unsupported Unreadable feature"));
         let commands = arr_of(&result.script, "commands");
         for sidecar in &result.sidecars {
-            assert!(
-                commands
-                    .iter()
-                    .any(|c| c["command"] == "file.insert_step"
-                        && c["params"]["path"] == sidecar.path)
-            );
+            let imported = commands
+                .iter()
+                .position(|c| {
+                    c["command"] == "file.insert_step" && c["params"]["path"] == sidecar.path
+                })
+                .unwrap();
             assert!(sidecar
                 .text
                 .contains(&format!("MANIFOLD_SOLID_BREP('{}',", sidecar.body_name)));
-            assert!(commands
-                .iter()
-                .any(|c| c["command"] == "component.move_bodies"
-                    && c["params"]["bodies"] == json!([sidecar.body_name])
-                    && c["params"]["component"] != "root"));
+            assert_eq!(commands[imported + 1]["command"], "component.move_features");
+            assert_eq!(
+                commands[imported + 1]["params"]["features"],
+                json!([commands[imported]["params"]["name"]])
+            );
+            assert_ne!(commands[imported + 1]["params"]["component"], "root");
         }
         let source = arr_of(&model["assembly"]["documents"]["second"], "timeline");
         assert_eq!(source.len(), 1);
-        let standalone = emit(&model["assembly"]["documents"]["second"]).unwrap();
+        let (standalone, _) = emit_steps(&model["assembly"]["documents"]["second"]).unwrap();
         let component = commands
             .iter()
             .filter(|c| c["command"] == "component.create")
@@ -6469,6 +6604,7 @@ mod refusal_tests {
                 _ => {}
             }
         }
+        move_whole_files(&mut expected, &result.sidecars[1..]);
         assert!(commands
             .windows(expected.len())
             .any(|window| window == expected));
@@ -7198,6 +7334,158 @@ mod body_name_tests {
         assert_eq!(named.len(), 3);
         assert!(split(["Body1", "Body2", "Body2"]).is_err());
         assert!(split(["Body4", "Body3", "Body2"]).is_err());
+    }
+
+    #[test]
+    fn a_combine_with_separate_pieces_joins_them_as_one_body() {
+        for operation in ["cut", "intersect"] {
+            let item = json!({"name": "Cut1", "target": "Plate", "tools": ["Tool"],
+                "operation": operation, "keep_tools": true, "lump_count": 2});
+            let named = HashSet::from(["Plate".into(), "Tool".into()]);
+            let mut out = Vec::new();
+            emit_combine(&item, None, 3, &named, &mut out).expect("combine");
+            assert_eq!(
+                out,
+                [
+                    cmd(
+                        "solid.combine",
+                        json!({"name": "Cut1", "target": "Plate", "tools": ["Tool"],
+                            "operation": operation, "keep_tools": true, "body_names": ["__combine_piece_3_1"]})
+                    ),
+                    cmd(
+                        "solid.combine",
+                        json!({"target": "Plate", "tools": ["__combine_piece_3_1"],
+                            "operation": "join", "keep_tools": false, "touching": "one_body"})
+                    ),
+                ]
+            );
+            let mut names = BodyNames {
+                known: named,
+                any: true,
+                ..BodyNames::default()
+            };
+            names.follow(&mut out, 0, "Cut1").expect("names");
+            assert_eq!(names.known, HashSet::from(["Plate".into(), "Tool".into()]));
+            assert!(!names.unnamed && !names.numbered);
+        }
+    }
+
+    #[test]
+    fn combine_piece_names_avoid_existing_bodies_and_each_other() {
+        let item = json!({"name": "Cut1", "target": "Plate", "tools": ["Tool"],
+            "operation": "cut", "keep_tools": false, "lump_count": 3});
+        let named = HashSet::from(["Plate".into(), "Tool".into(), "__combine_piece_3_1".into()]);
+        let mut out = Vec::new();
+        emit_combine(&item, None, 3, &named, &mut out).expect("combine");
+        assert_eq!(
+            out[0]["params"]["body_names"],
+            json!(["__combine_piece_3_2", "__combine_piece_3_3"])
+        );
+        let mut names = BodyNames {
+            known: named,
+            any: true,
+            ..BodyNames::default()
+        };
+        names.follow(&mut out, 0, "Cut1").expect("names");
+        assert_eq!(
+            names.known,
+            HashSet::from(["Plate".into(), "__combine_piece_3_1".into()])
+        );
+        assert!(!names.unnamed);
+    }
+
+    #[test]
+    fn a_combine_without_a_lump_count_keeps_its_old_command() {
+        let item = json!({"name": "Cut1", "target": "Plate", "tools": ["Tool"],
+            "operation": "cut", "keep_tools": false});
+        let mut out = Vec::new();
+        emit_combine(&item, None, 3, &HashSet::new(), &mut out).expect("combine");
+        assert_eq!(out, [cmd("solid.combine", item)]);
+    }
+
+    #[test]
+    fn a_cut_then_a_plane_split_names_the_untouched_piece_in_either_order() {
+        for first in [true, false] {
+            let cut = json!({"kind": "combine", "name": "Cut1", "target": "Plate", "tools": ["Tool"],
+                "operation": "cut", "keep_tools": false, "lump_count": 2});
+            let split = json!({"kind": "split", "name": "Split1", "body": "Plate",
+                "plane": {"origin": [5, 0, 0], "normal": [1, 0, 0]},
+                "keep_name_at": [10, 10, 10], "result_bodies": [{"name": "Plate"}, {"name": "B"}, {"name": "C"}],
+                "uncut_body": "C", "uncut_first": first});
+            let named = HashSet::from(["Plate".into(), "Tool".into()]);
+            let mut out = Vec::new();
+            emit_combine(&cut, Some(&split), 3, &named, &mut out).expect("combine");
+            let mut expected = vec![cmd(
+                "solid.combine",
+                json!({"name": "Cut1", "target": "Plate",
+                "tools": ["Tool"], "operation": "cut", "keep_tools": false, "body_names": ["__combine_piece_3_1"]}),
+            )];
+            if first {
+                expected.push(cmd("body.rename", json!({"body": "Plate", "name": "C"})));
+                expected.push(cmd(
+                    "body.rename",
+                    json!({"body": "__combine_piece_3_1", "name": "Plate"}),
+                ));
+            } else {
+                expected.push(cmd(
+                    "body.rename",
+                    json!({"body": "__combine_piece_3_1", "name": "C"}),
+                ));
+            }
+            let mut names = BodyNames {
+                known: named,
+                any: true,
+                ..BodyNames::default()
+            };
+            names.follow(&mut out, 0, "Cut1").expect("cut names");
+            assert_eq!(out, expected);
+            let start = out.len();
+            let mut named = names.known.clone();
+            emit_named_split(&split, &mut named, &mut out).expect("split");
+            names
+                .follow(&mut out, start, "Split1")
+                .expect("split names");
+            expected.push(cmd(
+                "solid.split_body",
+                json!({"body": "Plate", "body_name": "B",
+                "plane": {"origin": [5, 0, 0], "normal": [1, 0, 0]}, "keep_name_at": [10, 10, 10]}),
+            ));
+            assert_eq!(out, expected);
+            assert_eq!(
+                names.known,
+                HashSet::from(["Plate".into(), "B".into(), "C".into()])
+            );
+            assert!(!names.unnamed && !names.numbered);
+
+            // The timeline writer must see the next row too, including a replaced trial row.
+            let model = part(&[
+                block("p", Some("Plate")),
+                block("t", Some("Tool")),
+                cut,
+                split,
+            ]);
+            let emitted = emit(&model).expect("timeline");
+            assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+            let commands = arr_of(&emitted.script, "commands");
+            assert!(commands
+                .windows(expected.len())
+                .any(|window| window == expected.as_slice()));
+        }
+    }
+
+    #[test]
+    fn an_unrelated_or_suppressed_split_does_not_leave_combine_pieces_apart() {
+        let cut = json!({"name": "Cut1", "target": "Plate", "tools": ["Tool"],
+            "operation": "cut", "keep_tools": false, "lump_count": 2});
+        for split in [
+            json!({"kind": "split", "body": "Elsewhere", "uncut_body": "C", "keep_name_at": [1, 1, 1], "plane": {}}),
+            json!({"kind": "split", "body": "Plate", "uncut_body": "C", "keep_name_at": [1, 1, 1], "plane": {}, "suppressed": true}),
+        ] {
+            let mut out = Vec::new();
+            emit_combine(&cut, Some(&split), 3, &HashSet::new(), &mut out).expect("combine");
+            assert_eq!(out.len(), 2);
+            assert_eq!(out[1]["params"]["touching"], "one_body");
+        }
     }
 
     #[test]

@@ -25,7 +25,8 @@ const MOST_SINGLE_VARIABLE: &str = "DUTCHMAN_MOST_SINGLE_FILES";
 /// doesn't build a design from it either.
 pub const NOT_BUILT: &str = "not_built";
 
-/// How many stored bodies of a script are read from a file of their own.
+/// How many stored bodies of a script are read from a file of their own. A file that is moved whole
+/// counts as one, because the script doesn't say whether it holds a solid or several surfaces.
 fn single_files(script: &Value) -> usize {
     let mut single = 0;
     // Whether a file is being read, and how many of its bodies were moved so far.
@@ -37,7 +38,9 @@ fn single_files(script: &Value) -> usize {
                 single += usize::from(moved == Some(1));
                 moved = Some(0);
             }
-            "component.move_bodies" => moved = moved.map(|count| count + 1),
+            "component.move_bodies" | "component.move_features" => {
+                moved = moved.map(|count| count + 1);
+            }
             _ => {
                 single += usize::from(moved == Some(1));
                 moved = None;
@@ -313,7 +316,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_bodies_with_a_file_of_their_own_count_for_the_limit() {
+    fn files_that_no_other_body_shares_count_for_the_limit() {
         let one = |id: &str| json!({"command": id, "params": {}});
         let mut commands = Vec::new();
         for file in ["file.insert_step", "file.insert_step", "file.insert_mesh"] {
@@ -323,7 +326,7 @@ mod tests {
                 one("component.activate"),
             ]);
         }
-        // A file of many surfaces, and one that two solids share.
+        // A file that is moved whole, and one that two solids share.
         commands.extend([one("file.insert_step"), one("component.move_features")]);
         commands.extend([
             one("file.insert_step"),
@@ -331,14 +334,14 @@ mod tests {
             one("component.move_bodies"),
         ]);
         let script = json!({ "commands": commands });
-        assert_eq!(single_files(&script), 3);
-        assert_eq!(more_than(&script, 3), None);
-        let said = more_than(&script, 2).unwrap();
+        assert_eq!(single_files(&script), 4);
+        assert_eq!(more_than(&script, 4), None);
+        let said = more_than(&script, 3).unwrap();
         assert!(
-            said.starts_with("3 stored bodies have a file of their own"),
+            said.starts_with("4 stored bodies have a file of their own"),
             "{said}"
         );
-        assert!(said.contains("more than 2 SolidCraft"), "{said}");
+        assert!(said.contains("more than 3 SolidCraft"), "{said}");
     }
 
     #[cfg(unix)]
