@@ -239,6 +239,32 @@ def test_uncertain_overlap_tries_all_edges_before_separate_steps(height, corner)
     assert ctx.tried == ["Round"]
 
 
+def test_ridge_cuts_follow_the_existing_grouped_and_individual_tries():
+    from extract import narrow_rounds
+    from extract.common import Context
+    from extract.features import _in_pick_order
+    from test_narrow_rounds import ridge_result
+    from test_rule_fillet import Wall, edge_set
+
+    block, wall = Step(1), Wall()
+    sets = [constant(1, block.concave, block.convex),
+            edge_set(.6, wall.edges[3]), edge_set(.6, wall.edges[2])]
+    separate = [(es, {"edge_sets": [{"radius_mm": es.radius.value * 10,
+                                   "edges": [{"point": [e.pointOnEdge.x * 10, e.pointOnEdge.y * 10,
+                                                        e.pointOnEdge.z * 10]} for e in es.edges]}]}) for es in sets]
+    ctx = Context()
+    ctx.trying = True
+    entry = {"id": "t3", "name": "Round", "kind": "fillet", "suppressed": False}
+    entry = _in_pick_order(NS(), separate, entry, ctx)
+    previous = list(entry["other_ways"])
+    assert previous[0]["steps"][0]["edge_sets"][0]["edges"][0]["point"] == [60, 20, 25]
+    narrow_rounds.prepare(NS(), separate, entry, ctx)
+    faces, _ = ridge_result(wall)
+    narrow_rounds.settle(NS(faces=faces), entry, ctx)
+    assert entry["other_ways"][:-1] == previous
+    assert [step["kind"] for step in entry["other_ways"][-1]["steps"]] == ["sketch", "extrude", "fillet"]
+
+
 @pytest.mark.parametrize("height, corner, reason", [
     (1, False, "the rounds of two edges overlap on the wall between them, and the first one uses up the whole wall"),
     (1.8, True, "the rounds of two edges overlap on the wall between them, and one of these edges meets another "

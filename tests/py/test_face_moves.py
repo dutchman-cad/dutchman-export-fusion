@@ -769,13 +769,20 @@ def test_a_chamfer_that_stays_is_no_step_of_its_own(fusion):
     (chamfered(), chamfered(.3, top=.5), -.5, "isn't a chamfer that moved with the face beside it"),
     # Before the top is lowered, the chamfer would cut past the middle of it.
     (chamfered(top=4), chamfered(top=1), -3, 'would use up the face'),
-    # The chamfer is gone.
-    (chamfered(), block(z1=.5), -.5, 'faces appeared or vanished'),
+    # The chamfer is gone, and the top isn't where the step puts it.
+    (chamfered(), block(z1=.6), -.5, 'faces appeared or vanished'),
+    # The chamfer is gone, although the lowered top doesn't reach its lower edge.
+    (chamfered(), block(z1=.9), -.1, 'faces appeared or vanished'),
 ])
 def test_a_chamfer_beside_a_pushed_face_that_is_not_explained_is_refused(fusion, before, after, distance, reason):
     row, = taken_along(before, after, distance)
     assert row['kind'] == 'unsupported'
     assert 'whether it moved the chamfers' in row['reason'] and reason in row['reason']
+
+
+def test_a_lowered_top_can_use_up_the_whole_chamfer_beside_it(fusion):
+    row, = taken_along(chamfered(), block(z1=.5), -.5)
+    assert (row['kind'], row['distance_mm'], len(row['faces'])) == ('offset_faces', -5, 1)
 
 
 def test_the_chamfer_around_a_wide_post_goes_with_its_lowered_top(fusion):
@@ -1273,3 +1280,21 @@ def test_offset_readings_are_bounded_and_smallest_first():
     readings = face_moves.offset_readings(was, now, .2, [('Body1', index)])
     assert len(readings) == 4
     assert [len(row) for row in readings] == sorted(len(row) for row in readings)
+
+
+def test_a_split_tangent_face_is_proven_in_the_first_timeline_reading(monkeypatch):
+    from test_tangent_offset import split
+
+    before, after = rounded(), rounded(width=4.5, depth=3.5, radius=1.5)
+    original = face_moves.shapes_of
+
+    def saved(bodies):
+        bodies = list(bodies)
+        found = original(bodies)
+        return split(found, 5) if len(bodies) == 1 and bodies[0] is after else found
+
+    monkeypatch.setattr(features, '_tangent_faces', lambda faces: [before.faces[5], before.faces[6]])
+    monkeypatch.setattr(face_moves, 'shapes_of', saved)
+    entry = pressed(before, after)
+    assert (entry['kind'], entry['distance_mm'], len(entry['faces'])) == ('offset_faces', 5, 3)
+    assert 'other_ways' not in entry

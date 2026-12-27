@@ -406,6 +406,6 @@ def settle(feature, entry, ctx):
         if not features._tries(ctx, entry["name"], _REASON):
             return
         entry.setdefault("other_ways", []).append({"if_shape_differs": True, "steps": steps})
-        ctx.measured_rounds = True
+        ctx.narrow_round_ways = True
     except _UNREADABLE:
         return

@@ -1089,17 +1089,22 @@ def test_a_readable_direction_with_one_instance_and_no_length_is_left_out(mode):
     assert 'dir2' not in params
 
 
-def moves_row(made, move=None):
+def moves_row(made, move=None, *, ctx=None, kind='RectangularPatternFeature', **changes):
     """The row for a pattern of a step that moved the body `Pan`."""
     source = body('Pan', (0, 0, 0))
     component = Grows([source], made)
     move = move or obj('MoveFeature', name='Move1', isCopy=False, inputEntities=[source])
-    feature = row_of(shifts((0, 0), (2, 0), (4, 0)), inputEntities=[move], directionOneEntity=X_EDGE,
-                     parentComponent=component, suppressedElementsIds=[])
+    values = dict(inputEntities=[move], directionOneEntity=X_EDGE,
+                  parentComponent=component, suppressedElementsIds=[])
+    feature = row_of(shifts((0, 0), (2, 0), (4, 0)), **{**values, **changes})
+    feature.objectType = 'adsk::fusion::' + kind
     step = Step(feature, 'Copies')
     design = fakes.fake_design([step])
     step.timeline = component.timeline = design.timeline
-    row, = extract_timeline(design, Context())
+    row, = extract_timeline(design, ctx if ctx is not None else Context())
+    assert design.timeline.markerPosition == 1
+    jsonschema = pytest.importorskip('jsonschema')
+    jsonschema.validate(row, {'$ref': '#/$defs/timelineItem', '$defs': SCHEMA['$defs']})
     return row
 
 
@@ -1117,6 +1122,114 @@ def test_the_moved_body_is_also_found_when_fusion_does_not_give_what_the_move_ta
 def test_a_pattern_of_a_move_that_made_no_body_is_refused():
     row = moves_row([])
     assert row['kind'] == 'unsupported' and 'Fusion made no new body for it' in row['reason']
+
+
+NO_MOVE_COPIES = 'RectangularPatternFeature Copies: it repeats a move, and Fusion made no new body for it'
+
+
+def translating_move(transform=None, **changes):
+    values = dict(name='Move1', isCopy=False, inputEntities=[body('Pan', (0, 0, 0))],
+                  definition=NS(transform=transform if transform is not None else fakes.shift(0.5)))
+    return obj('MoveFeature', **{**values, **changes})
+
+
+@pytest.mark.parametrize('translation, count1, further', [
+    ((0.5, 0, 0), 3, [40, 0, 0]),
+    ((0, 2, 0), 2, [0, 100, 0]),
+])
+def test_a_rectangular_pattern_repeats_a_translation_only_in_a_trial(translation, count1, further):
+    # The API uses cm: +5 mm or +20 mm, 20 mm spacing along x, and 3 at zero in direction two.
+    # The body of a Move can also have come from a paste; its name still selects the same body.
+    move = translating_move(fakes.shift(*translation))
+    values = dict(quantityOne=fakes.param(count1), quantityTwo=fakes.param(3),
+                  distanceOne=fakes.param(2), distanceTwo=fakes.param(0), directionTwoEntity=None)
+    first = Context()
+    if translation[1]:
+        first.body_copies = 'same component'
+    row = moves_row([], move, ctx=first, **values)
+    assert row['kind'] == 'unsupported' and row['reason'] == NO_MOVE_COPIES
+    assert first.tried == ['Copies']
+    assert not any('most likely reading is used' in warning for warning in first.warnings)
+    trial = Context()
+    trial.trying = True
+    trial.body_copies = first.body_copies
+    row = moves_row([], move, ctx=trial, **values)
+    assert row == dict(id='t1', name='Copies', kind='move', suppressed=False, bodies=['Pan'],
+                       matrix=[[1, 0, 0, further[0]], [0, 1, 0, further[1]], [0, 0, 1, further[2]], [0, 0, 0, 1]])
+    assert trial.tried == ['Copies']
+    assert any('most likely reading is used' in warning for warning in trial.warnings)
+
+
+@pytest.mark.parametrize('transform', [QUARTER, Refused(), fakes.matrix([[2, 0, 0, 0.5], [0, 1, 0, 0], [0, 0, 1, 0]])],
+                         ids=['turn', 'unreadable', 'not rigid'])
+def test_a_move_that_is_not_a_readable_translation_is_not_tried(transform):
+    ctx = Context()
+    ctx.trying = True
+    row = moves_row([], translating_move(transform), ctx=ctx)
+    assert row['reason'] == NO_MOVE_COPIES
+    assert ctx.tried == []
+
+
+@pytest.mark.parametrize('changes', [
+    {'suppressedElementsIds': ['one']},
+    {'suppressedElements': ['one']},
+    {'patternElements': [NS(isSuppressed=True, transform=fakes.shift(2))]},
+    {'patternElements': Refused()},
+    {'patternElements': [NS(isSuppressed=Refused())]},
+    {'suppressedElementsIds': Refused()},
+    {'quantityOne': Refused()},
+    {'quantityTwo': Refused()},
+    {'quantityOne': fakes.param(0)},
+    {'quantityTwo': fakes.param(1.5)},
+    {'quantityTwo': None},
+])
+def test_an_unreadable_count_or_suppressed_instance_keeps_the_move_refusal(changes):
+    ctx = Context()
+    ctx.trying = True
+    row = moves_row([], translating_move(), ctx=ctx, **changes)
+    assert row['kind'] == 'unsupported' and row['reason'] == NO_MOVE_COPIES
+    assert ctx.tried == []
+
+
+@pytest.mark.parametrize('seeds', [
+    [translating_move(), translating_move(name='Move2')],
+    [translating_move(), obj('ExtrudeFeature', name='Seed')],
+    [translating_move(isCopy=True)],
+    [translating_move(isSuppressed=True)],
+])
+def test_several_steps_or_a_copy_keep_the_move_refusal(seeds):
+    ctx = Context()
+    ctx.trying = True
+    row = moves_row([], ctx=ctx, inputEntities=seeds)
+    assert row['reason'] == NO_MOVE_COPIES
+    assert ctx.tried == []
+
+
+def test_a_trial_keeps_a_pattern_of_new_bodies_as_a_pattern():
+    ctx = Context()
+    ctx.trying = True
+    row = moves_row([body('A', (2, 0, 0)), body('B', (4, 0, 0))], translating_move(), ctx=ctx)
+    assert row['kind'] == 'rectangular_pattern'
+    assert row['parameters']['body_names'] == ['A', 'B']
+    assert ctx.tried == []
+
+
+def test_new_bodies_keep_an_existing_direction_refusal():
+    row = moves_row([body('A', (2, 0, 0))], translating_move(), distanceOne=None)
+    assert row['reason'] == 'RectangularPatternFeature Copies: rectangular pattern missing distance One'
+
+
+@pytest.mark.parametrize('kind, values', [
+    ('CircularPatternFeature', dict(axis=AXIS, quantity=fakes.param(3), totalAngle=fakes.param(math.pi))),
+    ('PathPatternFeature', dict(path=[NS(entity=X_EDGE)], quantity=fakes.param(3), distance=fakes.param(2))),
+])
+def test_unmeasured_pattern_kinds_of_a_move_stay_refused(kind, values):
+    ctx = Context()
+    ctx.trying = True
+    row = moves_row([], translating_move(), ctx=ctx, kind=kind, **values)
+    assert row['kind'] == 'unsupported'
+    assert row['reason'] == kind + ' Copies: it repeats a move, and Fusion made no new body for it'
+    assert ctx.tried == []
 
 
 def test_a_pattern_of_a_move_of_faces_stays_one_of_the_step():

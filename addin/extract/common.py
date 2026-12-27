@@ -234,9 +234,8 @@ class Context:
         # where that would help or did (see `tries`).
         self.trying = False
         self.tried = []
-        # Rounds built from the finished cylinders may save a fillet that SolidCraft refuses, so a trial
-        # with them counts even when it has no more steps than the first reading.
-        self.measured_rounds = False
+        # A proven ridge cut may rescue a refused fillet without adding a timeline step.
+        self.narrow_round_ways = False
         # The place in the timeline of the step being read, and the place of each step by its id.
         self.place = None
         self.step_places = {}

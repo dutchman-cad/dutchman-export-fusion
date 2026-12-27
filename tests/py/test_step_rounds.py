@@ -67,6 +67,7 @@ def read(block, faces, radii=(8, 8), trying=True, free=()):
     ctx.trying = trying
     entry = extract_fillet(block.fillet(radii, free), "t3", "Round", False, ctx)
     before = copy.deepcopy({k: v for k, v in entry.items() if not k.startswith("_")})
+    entry.pop("_narrow_rounds", None)
     if "_step_rounds" in entry:
         step_rounds.settle(NS(faces=faces), entry, ctx)
     return entry, before, ctx
@@ -106,7 +107,7 @@ def test_exact_regions_and_signed_cross_section_change(lean, radii, slope):
     block = LowStep(lean, tilted_outer=slope)
     faces = block.result(radii, outer_slope=slope)
     entry, before, ctx = read(block, faces, radii)
-    assert ctx.measured_rounds
+    assert ctx.narrow_round_ways
     assert entry["edge_sets"] == before["edge_sets"]
     assert entry["other_ways"][:-1] == before["other_ways"]
     assert [s["operation"] for s in steps(entry) if s["kind"] == "extrude"] == ["join", "cut"]
@@ -147,7 +148,7 @@ def test_exact_regions_and_signed_cross_section_change(lean, radii, slope):
 def test_axes_are_measured_even_when_their_common_offset_changes(low):
     block = LowStep()
     entry, _, ctx = read(block, block.result(low=low))
-    assert ctx.measured_rounds
+    assert ctx.narrow_round_ways
     centers = [c["center"] for s in steps(entry) if s["kind"] == "sketch" for c in s["arcs"]]
     # Local coordinates: x runs along the wall; y is its outward normal (+z).
     assert any(c == pytest.approx([8, low]) for c in centers)
@@ -156,7 +157,7 @@ def test_axes_are_measured_even_when_their_common_offset_changes(low):
 def test_a_zero_area_cut_is_left_out():
     block = LowStep()
     entry, _, ctx = read(block, block.result(low=0))
-    assert ctx.measured_rounds
+    assert ctx.narrow_round_ways
     assert len(steps(entry)) == 2
     assert steps(entry)[1]["operation"] == "join"
     operation, path = next(profiles(entry))
@@ -197,7 +198,7 @@ def test_no_offer_unless_every_cylinder_is_unique_and_proven(change):
     elif change == "wrong_body":
         faces[0].body = NS(name="Elsewhere")
     entry, before, ctx = read(block, faces)
-    assert entry == before and not ctx.measured_rounds
+    assert entry == before and not ctx.narrow_round_ways
 
 
 @pytest.mark.parametrize("change", ["short_outer", "end_plane", "different_ends", "corner", "hole_in_the_wall"])
@@ -214,7 +215,7 @@ def test_input_limits_get_no_offer(change):
     elif change == "hole_in_the_wall":
         block.faces[1].loops.append(NS(edges=[]))
     entry, before, ctx = read(block, faces, free=free)
-    assert entry == before and not ctx.measured_rounds
+    assert entry == before and not ctx.narrow_round_ways
 
 
 @pytest.mark.parametrize("side", [0, 2])
@@ -229,7 +230,7 @@ def test_an_outer_face_may_be_larger_than_the_wall(side):
         block.line(a, b, face)
     face.loops.append(NS(isOuter=False, edges=[]))
     entry, _, ctx = read(block, block.result())
-    assert ctx.measured_rounds and steps(entry) == steps(plain)
+    assert ctx.narrow_round_ways and steps(entry) == steps(plain)
 
 
 def test_an_unreadable_finished_face_preserves_the_existing_tries():
@@ -241,7 +242,7 @@ def test_an_unreadable_finished_face_preserves_the_existing_tries():
     faces = block.result()
     faces[0] = Broken(geometry=faces[0].geometry, body=block.body)
     entry, before, ctx = read(block, faces)
-    assert entry == before and not ctx.measured_rounds
+    assert entry == before and not ctx.narrow_round_ways
 
 
 def test_two_pairs_and_two_free_edges_are_one_atomic_offer():
@@ -293,6 +294,6 @@ def test_timeline_settles_only_after_marker_and_leaves_no_private_fields():
     model = _extract_part(fakes.fake_app(), holder[0], reading=reading)
     validate(model)
     entry = model["timeline"][-1]
-    assert reading.ctx.measured_rounds
+    assert reading.ctx.narrow_round_ways
     assert all(not k.startswith("_") for k in entry)
     assert len(steps(entry)) == 4

@@ -23,6 +23,16 @@ const BOX_TOLERANCE_MM: f64 = 0.1;
 const MESH_TOLERANCE: f64 = 5e-5;
 /// ... and how far that one may be off the volume that Fusion states.
 const MESH_FROM_STATED: f64 = 1e-3;
+/// The same for a solid in which an edge has no curve. Its faces don't meet there, and Fusion's volume of
+/// such an imported solid was 4e-3 off.
+const MESH_FROM_STATED_WITHOUT_CURVE: f64 = 6e-3;
+
+fn mesh_from_stated(expected: &Value) -> f64 {
+    match expected.get("edge_without_curve") {
+        Some(Value::Bool(true)) => MESH_FROM_STATED_WITHOUT_CURVE,
+        _ => MESH_FROM_STATED,
+    }
+}
 
 /// The two programs measure the area of threads and other free-form faces a little differently. This is
 /// how far it may be off for a body that is Fusion's own finished shape, when all else is right.
@@ -80,7 +90,9 @@ fn volume_off(expected: &Value, stated: f64, built: f64) -> VolumeOff {
             built_off: rel_error(built, mesh),
             stated_off: rel_error(mesh, stated),
         })
-        .filter(|mesh| mesh.built_off <= MESH_TOLERANCE && mesh.stated_off <= MESH_FROM_STATED);
+        .filter(|mesh| {
+            mesh.built_off <= MESH_TOLERANCE && mesh.stated_off <= mesh_from_stated(expected)
+        });
     VolumeOff { stated: off, mesh }
 }
 
@@ -135,9 +147,9 @@ fn by_mesh(expected: &Value, actual: &Value) -> ByMesh {
         }
         _ => None,
     };
+    let most = mesh_from_stated(expected);
     let only_mesh = |(stated, mesh, between): (f64, f64, f64)| {
-        (stated > TOLERANCE && mesh <= MESH_TOLERANCE && between <= MESH_FROM_STATED)
-            .then_some(mesh)
+        (stated > TOLERANCE && mesh <= MESH_TOLERANCE && between <= most).then_some(mesh)
     };
     ByMesh {
         area: area.and_then(only_mesh),
@@ -2595,6 +2607,16 @@ echo 'MEASURED'
         let mut far = meshed_model();
         far["bodies"][0]["mesh_volume_mm3"] = json!(10011.0);
         assert!(!compare(&far, &eval(10011.0)).ok);
+        // Fusion's volume of a solid with an edge that has no curve may be further off, but not by any amount.
+        far["bodies"][0]["mesh_volume_mm3"] = json!(9960.0);
+        assert!(!compare(&far, &eval(9960.1)).ok);
+        far["bodies"][0]["edge_without_curve"] = json!(true);
+        let report = compare(&far, &eval(9960.1));
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(notes(&report.json).len(), 1);
+        assert!(!compare(&far, &eval(9970.0)).ok);
+        far["bodies"][0]["mesh_volume_mm3"] = json!(9930.0);
+        assert!(!compare(&far, &eval(9930.0)).ok);
         for missing in ["mesh_volume_mm3", "bounds_mm"] {
             let mut model = meshed_model();
             model["bodies"][0].as_object_mut().unwrap().remove(missing);

@@ -323,7 +323,7 @@ def _read_trial(each, budget):
         if (reading.ctx.tried and not any(row.get("kind") == "unsupported" and not row.get("suppressed")
                                           for row in trial["timeline"])
                 and (count(trial["timeline"], reading.ctx) > count(part["timeline"], first.ctx)
-                     or (getattr(reading.ctx, "measured_rounds", False)
+                     or (getattr(reading.ctx, "narrow_round_ways", False)
                          and count(trial["timeline"], reading.ctx) == count(part["timeline"], first.ctx)))):
             own = [note for note in part["warnings"] if note not in first.said and note not in trial["warnings"]]
             part["trial"] = {"timeline": trial["timeline"], "warnings": trial["warnings"] + own,

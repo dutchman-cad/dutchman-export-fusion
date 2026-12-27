@@ -4,6 +4,10 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try straight rounds that meet on a narrow wall as a full round or an exact arc-profile cut, after the existing fillet tries, only when the finished faces show that shape and the rebuilt part matches.
+- Follow tangent neighbors through face offsets that split, merge, or use up faces, and try up to three distinct selections when the remaining matches are uncertain.
+- Try a rectangular pattern of one Move that translates bodies without copying them as repeated translations when it makes no new body, keeping it only when the rebuilt part matches the finished bodies.
+- Compare an imported solid that has an edge without a curve with a fine mesh as well. Fusion states a wrong volume for some of them, and the report then called a right shape wrong.
 - Try a pattern whose picked faces are the walls of whole round holes. The holes are cut once more and repeated, and the pattern stays editable when the rebuilt part matches Fusion's. Before, it was refused because only some faces of the step that made the holes were picked.
 - Write a drilled hole around a narrower one also as a turned cut, because its center isn't on a face any more.
 - Try a Move that stands in another component and also moves bodies of this part, which Fusion doesn't list. Kept only when the rebuilt part matches.

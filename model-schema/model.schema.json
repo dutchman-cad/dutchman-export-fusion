@@ -620,7 +620,7 @@
         "mesh_volume_mm3": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "The volume of a fine triangle mesh of a solid with spline faces. Only there when two fine meshes agree on it and `volume_mm3`, which the application states, is imprecise."
+          "description": "The volume of a fine triangle mesh of a solid with spline faces, or with an edge that has no curve. Only there when two fine meshes agree on it and `volume_mm3`, which the application states, is imprecise."
         },
         "mesh_center_mm": {
           "$ref": "#/$defs/point3",
@@ -630,6 +630,10 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "description": "The area of the mesh that `mesh_volume_mm3` comes from."
+        },
+        "edge_without_curve": {
+          "type": "boolean",
+          "description": "True for a solid with `mesh_volume_mm3` in which an edge has no curve. The volume that the application states can be further off then."
         },
         "area_mm2": {
           "type": "number"

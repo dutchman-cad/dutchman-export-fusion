@@ -3575,9 +3575,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
             "fillet_type" in fields or getattr(es, "isChordLength", False) for es, fields in separate):
         ordered = _in_pick_order(feature, separate, entry, ctx)
         if ordered is not None:
-            from . import step_rounds
-            step_rounds.prepare(feature, separate, ordered, ctx)
-            return ordered
+            from . import narrow_rounds
+            return narrow_rounds.prepare(feature, separate, ordered, ctx)
         from . import full_round
         rounded = full_round.of_two_rounds(feature, separate, entry, ctx)
         if rounded is not None:
@@ -3589,8 +3588,8 @@ def extract_fillet(feature, tid, name, suppressed, ctx):
                 for es, fields in separate]))
         except (AttributeError, RuntimeError, TypeError, Unsupported):
             pass  # the step has only this one way
-        from . import step_rounds
-        step_rounds.prepare(feature, separate, entry, ctx)
+        from . import narrow_rounds
+        narrow_rounds.prepare(feature, separate, entry, ctx)
     if len(sets) == 1:
         options.update(separate[0][1])
     return {
@@ -6440,12 +6439,12 @@ def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allo
     return {key: names, 'join': key == 'features'}
 
 
-def _moved_bodies(entities):
+def _moved_bodies(entities, allow_copies=False):
     """The names of the bodies that the steps `entities` move, or None when one isn't a move of bodies.
-    Fusion repeats such a step by copying the bodies it moved, so the pattern is one of these bodies."""
+    When Fusion makes new bodies, the pattern is one of these bodies."""
     names = []
     for entity in entities:
-        if type_name(entity) != 'MoveFeature' or getattr(entity, 'isCopy', False):
+        if type_name(entity) != 'MoveFeature' or (not allow_copies and getattr(entity, 'isCopy', False)):
             return None
         try:
             bodies = items(getattr(entity, 'inputEntities', None))
@@ -6461,13 +6460,68 @@ def _moved_bodies(entities):
     return names
 
 
-def _check_moves(feature, check):
-    """A pattern of moves was read as one of the bodies they move. It has to have made bodies then."""
-    if check.get('before') is None or not check.get('moves'):
-        return
+def _check_moves(feature, entry, check):
+    """A pattern of moves must make bodies, or be a trial of repeating one translation in place."""
+    before = check.get('move_before', check.get('before'))
+    if before is None or not (check.get('moves') or 'move_before' in check):
+        return False
     after = _part_body_names(feature, ())
-    if after is not None and len(after) <= len(check['before']):
-        raise Unsupported("it repeats a move, and Fusion made no new body for it")
+    if after is not None and len(after) <= len(before):
+        why = "it repeats a move, and Fusion made no new body for it"
+        move = check.get('repeat_move')
+        try:
+            hidden = any(getattr(e, 'isSuppressed', False) is True
+                         for e in items(getattr(feature, 'patternElements', None)))
+        except (AttributeError, RuntimeError, TypeError):
+            hidden = True
+        if (move is None or sorted(after) != sorted(before) or hidden
+                or not _tries(check.get('move_ctx'), entry['name'], why)):
+            raise Unsupported(why)
+        entry.clear()
+        entry.update(move)
+        return True
+    if check.get('move_refused') is not None:
+        raise check['move_refused']
+    return False
+
+
+def _rectangular_move(feature, tid, name, suppressed, ctx, seeds):
+    """Read a possible repeated translation before the marker moves; never keep Fusion objects."""
+    if seeds or suppressed or getattr(ctx, 'read_only', False):
+        return None
+    try:
+        entities = items(feature.inputEntities)
+        if not entities or not all(type_name(e).endswith('Feature') for e in entities):
+            return None
+        moves = [e for e in entities if type_name(e) == 'MoveFeature']
+        bodies = _moved_bodies(moves, allow_copies=True)
+        before = _part_body_names(feature, bodies or ())
+        if not bodies or before is None:
+            return None
+    except (AttributeError, RuntimeError, TypeError):
+        return None
+    check = {'move_before': before, 'move_bodies': bodies, 'move_ctx': ctx, 'repeat_move': None}
+    try:
+        if (len(entities) != 1 or getattr(moves[0], 'isCopy', False)
+                or getattr(moves[0], 'isSuppressed', False) or _suppressed_count(feature)):
+            return check
+        # Reuse the Move reader's rigid matrix and its conversion from cm to mm.
+        move = extract_move(Reads(moves[0]), tid, name, suppressed, ctx)
+        if move['kind'] != 'move' or '_lost_move' in move:
+            return check
+        matrix = move['matrix']
+        if any(abs(matrix[r][c] - (1 if r == c else 0)) > 1e-9 for r in range(3) for c in range(3)):
+            return check
+        counts = [_pattern_count(getattr(feature, 'quantity' + suffix)) for suffix in ('One', 'Two')]
+        repeats = int(counts[0]) * int(counts[1]) - 1
+        matrix = [list(row) for row in matrix]
+        for row in matrix[:3]:
+            row[3] *= repeats
+        if all(math.isfinite(value) for row in matrix for value in row):
+            check['repeat_move'] = {**move, 'matrix': matrix}
+    except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, OverflowError):
+        pass
+    return check
 
 
 def _suppressed_count(feature):
@@ -6814,7 +6868,8 @@ def _placement_numbers(candidates, placed):
 def settle_pattern(feature, entry, check):
     """Compare the candidates with where Fusion put the instances, read just after the pattern.
     Returns the further timeline items the pattern needs."""
-    _check_moves(feature, check)
+    if _check_moves(feature, entry, check):
+        return []
     # Never read patternElements with the marker before the pattern: that ends Fusion 2707.
     if check.get('settle'):
         return check['settle'](feature, entry, check)
@@ -6874,6 +6929,23 @@ _PATTERN_SPACING = 1
 
 
 def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
+    move = _rectangular_move(feature, tid, name, suppressed, ctx, seeds)
+    try:
+        entry = _read_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds)
+    except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError) as refused:
+        if move is None:
+            raise
+        # Direction and spacing do not place a repeated Move. Defer the usual refusal until the
+        # bodies after the pattern show whether this is one; new bodies keep the original reading.
+        entry = {'id': tid, 'name': name, 'kind': 'rectangular_pattern', 'suppressed': suppressed,
+                 'parameters': {'name': name, 'bodies': move['move_bodies'], 'join': False},
+                 '_pattern': {'needs_proof': False, 'move_refused': refused}}
+    if move is not None:
+        entry['_pattern'].update(move)
+    return entry
+
+
+def _read_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds):
     from . import pattern_skips
     params = _pattern_selection(feature, ctx, seeds=seeds, allow_suppressed=True)
     params['name'] = name
@@ -7767,6 +7839,7 @@ def _tangent_state(faces, tangent, unread, distance, ctx):
     the picked faces' bodies to compare."""
     from . import face_moves
     rows = flat = before = keys = None
+    tangent_keys = None
     blind = ""
     try:
         if not unread:
@@ -7775,20 +7848,25 @@ def _tangent_state(faces, tangent, unread, distance, ctx):
             # The way a picked flat face goes. A rounded corner beside it can travel along unchanged.
             flat = [normal for face, (_, _, normal) in zip(faces, rows)
                     if type_name(getattr(face, "geometry", None)) == "Plane"]
-    except (AttributeError, RuntimeError, Unsupported):
+    except (AttributeError, RuntimeError, TypeError, ValueError, Unsupported):
         rows = None
     try:
         keys = [(str(face.body.name), face_moves.face_key(face)) for face in faces]
         before = face_moves.shapes_of({name: face.body for (name, _), face in zip(keys, faces)}.values())
-    except (AttributeError, RuntimeError, ValueError) as exc:
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as exc:
         before = None
         blind = f"the faces just before it can't be read: {' '.join(str(exc).split())}"
+    if before is not None and not unread:
+        try:
+            tangent_keys = [(str(face.body.name), face_moves.face_key(face)) for face in tangent]
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+            pass  # the old snapshot and point proof are still usable
     if rows is None and before is None:
         raise Unsupported(f"{_NO_TANGENT}: {blind}")
     # A part that got another component's step looks at its own bodies, not at that component's.
     part = getattr(ctx, "offset_part", None)
     return {"distance": distance, "picked": len(faces), "rows": rows, "flat": flat, "keys": keys,
-            "before": before, "blind": blind, "component": part, "ctx": ctx}
+            "before": before, "blind": blind, "component": part, "ctx": ctx, "tangent_keys": tangent_keys}
 
 
 def _xyz(point):
@@ -7891,8 +7969,11 @@ def settle_offset_faces(feature, entry, state, read_only):
     from . import face_moves
     if read_only:
         raise Unsupported(_NO_TANGENT + ": a linked design's timeline isn't rolled")
-    component = state["component"] or getattr(feature, "parentComponent", None)
-    bodies = {str(body.name): body for body in items(getattr(component, "bRepBodies", None))}
+    try:
+        component = state["component"] or getattr(feature, "parentComponent", None)
+        bodies = {str(body.name): body for body in items(getattr(component, "bRepBodies", None))}
+    except (AttributeError, RuntimeError, TypeError, ValueError) as why:
+        raise Unsupported(f"{_NO_TANGENT}: {why}") from None
     if any(not on_body(bodies.get(name), point) for name, point in state.get("slanted", ())):
         _settle_chamfers(entry, state, bodies)
         return
@@ -7906,9 +7987,34 @@ def settle_offset_faces(feature, entry, state, read_only):
     try:
         after = face_moves.shapes_of(body for body in items(component.bRepBodies)
                                      if str(body.name) in state["before"])
+        topology = any(name not in after or len(was.faces) != len(after[name].faces)
+                       for name, was in state["before"].items())
+        if topology:
+            found, ways, unmatched = _offset_topology(state, after)
+            if found is not None:
+                entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
+                if "_owners" in entry:
+                    entry["_owners"] = [name for name, _ in found]
+                return
         try:
+            if topology and set(after) == set(state["before"]) and any(
+                    len(body.faces) > face_moves._MOST for body in state["before"].values()):
+                # Preserve the count refusal without entering the old quadratic matcher.
+                name = next(n for n in state["before"] if n in after
+                            and len(state["before"][n].faces) != len(after[n].faces))
+                raise Unsupported(f"{name} has {len(state['before'][name].faces)} faces before it and "
+                                  f"{len(after[name].faces)} after it, so faces appeared or vanished")
             found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
         except Unsupported as why:
+            if topology:
+                refusal = str(why) + (f"; {unmatched} faces couldn't be matched" if unmatched is not None else "")
+                reason = f"{_NO_TANGENT}: {refusal}"
+                if ways:
+                    reason += f"; {ways[0][0]}: {ways[0][1]}"
+                if not ways or not _tries(state["ctx"], entry["name"], reason):
+                    raise Unsupported(refusal) from None
+                _use_tangent_trials(entry, ways)
+                return
             if not _tries(state["ctx"], entry["name"], f"{_NO_TANGENT}: {why}"):
                 raise
             _offset_blend_trial(entry, state, after)
@@ -7916,7 +8022,7 @@ def settle_offset_faces(feature, entry, state, read_only):
                    if not key.startswith("_") and key != "other_ways"}
             ways = [{"if_shape_differs": True, "steps": [{**own, "faces": [point for _, point in reading]}]}
                     for reading in face_moves.offset_readings(state["before"], after, state["distance"],
-                                                              state["keys"])[1:]]
+                                                              state["keys"])[1:3]]
             if ways:
                 entry["other_ways"] = entry.get("other_ways", []) + ways
             return  # the picked faces alone are the first trial
@@ -7928,6 +8034,27 @@ def settle_offset_faces(feature, entry, state, read_only):
         entry["_owners"] = [name for name, _ in found]
 
 
+def _offset_topology(state, after):
+    from . import tangent_offset
+    try:
+        return tangent_offset.match(state["before"], after, state["distance"], state["keys"],
+                                    state.get("tangent_keys"))
+    except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        return None, [], None
+
+
+def _use_tangent_trials(entry, ways):
+    """The first trial and at most two named alternatives, all checked as a part."""
+    own = {key: value for key, value in entry.items() if not key.startswith("_") and key != "other_ways"}
+    entry["faces"] = [point for _, point in ways[0][2]]
+    if "_owners" in entry:
+        entry["_owners"] = [name for name, _ in ways[0][2]]
+    entry["other_ways"] = [
+        {"if_shape_differs": True, "note": f"{label}: {why}",
+         "steps": [{**own, "faces": [point for _, point in reading]}]}
+        for label, why, reading in ways[1:]]
+
+
 def _settle_chamfers(entry, state, bodies):
     """A face beside the picked ones that may be a chamfer isn't where it was, or was cut away there.
     The faces before and after the step tell which."""
@@ -7936,6 +8063,22 @@ def _settle_chamfers(entry, state, bodies):
         if state["before"] is None:
             raise Unsupported(state["blind"])
         after = face_moves.shapes_of(bodies[name] for name in state["before"])
+        topology = any(len(state["before"][name].faces) != len(after[name].faces) for name in after)
+        if topology:
+            found, _, unmatched = _offset_topology(state, after)
+            if found is not None:
+                entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
+                if "_owners" in entry:
+                    entry["_owners"] = [name for name, _ in found]
+                return
+            if any(len(body.faces) > face_moves._MOST for body in state["before"].values()):
+                name = next(n for n in state["before"]
+                            if len(state["before"][n].faces) != len(after[n].faces))
+                why = (f"{name} has {len(state['before'][name].faces)} faces before it and "
+                       f"{len(after[name].faces)} after it, so faces appeared or vanished")
+                if unmatched is not None:
+                    why += f"; {unmatched} faces couldn't be matched"
+                raise Unsupported(why)
         try:
             found = face_moves.offset_faces(state["before"], after, state["distance"], state["keys"])
         except Unsupported as why:
