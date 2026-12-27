@@ -1651,6 +1651,19 @@ fn joined(bodies: Vec<Value>, first: &HashMap<String, String>) -> Vec<Value> {
     joined
 }
 
+/// What SolidCraft said, without its warnings when it also names an error. The warnings are about
+/// bodies that it built, mostly of other parts, and stand before the error.
+fn without_warnings(stderr: &str) -> String {
+    let said = stderr.trim();
+    if !said.lines().any(|line| line.starts_with("error:")) {
+        return said.to_string();
+    }
+    said.lines()
+        .filter(|line| !line.contains(": warning: ") || line.starts_with("error:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The report of an `eval` that failed. A failing feature still leaves a measurement to
 /// compare; a step that stops the script leaves only its number. `left_out` are the commands of
 /// `script` that weren't run, so the steps after them have a higher number in `script`.
@@ -1661,7 +1674,7 @@ fn failed(
     stderr: &str,
     left_out: &Range<usize>,
 ) -> Report {
-    let problem = format!("{FAILED}{}", stderr.trim());
+    let problem = format!("{FAILED}{}", without_warnings(stderr));
     let measured = serde_json::from_slice::<Value>(stdout)
         .ok()
         .filter(|eval| eval["bodies"].is_array())
@@ -1727,6 +1740,23 @@ mod tests {
         ] {
             assert_eq!(with_step(other, |step| step + 1), other);
         }
+    }
+
+    #[test]
+    fn a_reason_leaves_out_warnings_about_other_bodies() {
+        let warning =
+            "x.json: step 3: warning: solid 'Other': 4 edges lie off their faces' surfaces";
+        let error =
+            "error: step 9 (solid.hole): `position` is not on a face\n  a second line: warning";
+        assert_eq!(
+            without_warnings(&format!("{warning}\n{warning}\n{error}\n")),
+            error
+        );
+        assert_eq!(
+            without_warnings("error: step 9 (a): said: warning: b"),
+            "error: step 9 (a): said: warning: b"
+        );
+        assert_eq!(without_warnings(&format!("{warning}\n")), warning);
     }
 
     #[test]
