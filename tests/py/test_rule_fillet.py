@@ -204,6 +204,7 @@ def test_two_rounds_of_half_the_thickness_become_a_full_round():
     wall = Wall()
     (entry,), notes = rounded(halves(.5, 2.5, .5), edgeSets=[edge_set(.5, wall.edges[3], wall.edges[2])])
     assert (entry["name"], entry["fillet_type"]) == ("Round", "full_round")
+    assert "_narrow_rounds" not in entry
     assert near(entry["faces"], FACES)
     assert any("use up the whole wall" in note for note in notes)
     # A SolidCraft without full rounds gets the two rounds.

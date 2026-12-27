@@ -206,6 +206,20 @@ def test_an_imprecise_volume_gets_the_one_of_a_fine_mesh_beside_it():
     assert body.asked == [1e-5, 1e-6]
 
 
+def test_a_solid_with_an_edge_without_a_curve_is_meshed_too():
+    line, none = NS(geometry=NS(objectType="adsk::core::Line3D"), evaluator=NS()), NS(geometry=None)
+    for edges, asked in (([line, none], [1e-5, 1e-6]), ([NS(evaluator=None)], [1e-5, 1e-6]), ([line], []), ([], [])):
+        body = meshed(volume=24.09, faces=[PLANE])
+        body.edges = edges
+        (row,), notes = rows_of(body)
+        assert (body.asked, notes) == (asked, [])
+        assert row.get("mesh_volume_mm3") == (pytest.approx(24000.0) if asked else None)
+        assert row.get("edge_without_curve") is (True if asked else None)
+    spline = meshed()
+    spline.edges = [line]
+    assert "edge_without_curve" not in rows_of(spline)[0][0]
+
+
 @pytest.mark.parametrize("body, asked", [
     (meshed(faces=[PLANE]), []),
     (meshed(volume=0.0), []),

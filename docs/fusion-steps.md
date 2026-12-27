@@ -42,6 +42,9 @@ this reading; their labels aren't copied. The cuts go only as deep as the select
 for through holes, so copies don't cut other material farther down. The pattern keeps its directions,
 counts, spacing, and suppressed copies. Its axes and numbers must be readable. This reading is used
 only when the whole part matches the finished bodies, including where a copy has a different depth.
+An offset that splits, merges, or uses up a neighboring face can still come over when the
+surviving surfaces prove which tangent faces moved. A small ambiguity can be tried with all
+tangent neighbors, none, then only the offset-matched ones. [Matching and limits](fusion-offset-tangent-faces.md).
 
 | Fusion step | Comes over editable when | Stays finished shape when | Needs |
 | --- | --- | --- | --- |
@@ -78,7 +81,7 @@ only when the whole part matches the finished bodies, including where a copy has
 | Remove (`RemoveFeature`) | It removes bodies that an exported step names. | A body has no name that an earlier step gave it. | |
 | Copy and Paste of a body (`CopyPasteBody`) | A solid body is pasted in place. From another component it arrives as a stored body. [More](fusion-copied-bodies.md). | It can't be told which body was copied. | Open linked designs (for a linked part). |
 | Cut and Paste of a body (`CutPasteBody`) | Within one component the body gets its new name. In another component it's stored as finished shape. [More](fusion-copied-bodies.md). | The bodies before and after don't show which one moved. A surface comes from another component. | Open linked designs. |
-| Rectangular Pattern (`RectangularPatternFeature`) | It repeats features or bodies, or all the faces of earlier features. A pattern of a Move repeats the bodies that it moved, when Fusion makes new bodies with it. It runs along a line, straight edge, or axis. It can be symmetric in one direction or both. Copies can be suppressed. [More](fusion-patterns.md). | Fusion doesn't show which copies are suppressed. Bodies and features are picked together. Only some faces of a feature are picked. Components are patterned: [their copies come over as parts](#components). | Open linked designs (for a pattern of faces). |
+| Rectangular Pattern (`RectangularPatternFeature`) | It repeats features or bodies, or all the faces of earlier features. A pattern of a Move that makes new bodies repeats the bodies that it moved. When it makes no new body, the Move itself is repeated, once for every instance after the first. This is tried for one Move that only translates, and kept only when the rebuilt part matches the finished bodies. It runs along a line, straight edge, or axis. It can be symmetric in one direction or both. Copies can be suppressed. [More](fusion-patterns.md). | Fusion doesn't show which copies are suppressed. Bodies and features are picked together. Only some faces of a feature are picked. Components are patterned: [their copies come over as parts](#components). | Open linked designs (for a pattern of faces). |
 | Circular Pattern (`CircularPatternFeature`) | It repeats features, bodies, or all the faces of earlier features, full, partial, or symmetric. Copies can be suppressed. | Fusion doesn't show where the copies are. Bodies and features are picked together. Only some faces of a feature are picked. Components are patterned: [their copies come over as parts](#components). | Open linked designs (for a pattern of faces). |
 | Pattern on Path (`PathPatternFeature`) | It repeats features or bodies along lines, arcs, circles, ellipses, splines, or edges that meet end to end. It goes one way or is symmetric. The copies keep their direction or turn with the path. [More](fusion-patterns.md#patterns-on-a-path). | Neither the length along the path nor Fusion's placement of the copies matches the faces after the step. Copies are suppressed, and the faces don't show which ones. Bodies and features are picked together. Faces are patterned. Components are patterned: [their copies come over as parts](#components). | |
 | Mirror (`MirrorFeature`) | It mirrors bodies, features, both, or all the faces of earlier features across a flat face or plane. [More](fusion-patterns.md#mirrors). | Only some faces of a feature are picked. With both bodies and features, a feature makes a body, or the finished bodies don't show which is mirrored first. | Open linked designs (never for faces, or for bodies with features). |
@@ -173,7 +176,6 @@ A base flange becomes `sheet.flange` with `type` `base`, and its rule becomes `s
 
 An edge flange becomes `sheet.flange` with `type` `edge`:
 
-| Fusion's option | As the add-in reads it | SolidCraft | Exported? |
 | --- | --- | --- | --- |
 | Edges | `edgeDefinitions`, `edge` | `edges` | Yes. |
 | Height | `extentType` 0, `distance` | `height` | Yes. A height up to an object is refused. |
@@ -242,6 +244,16 @@ offer is made for a shared picked edge or corner, for different ends, or when a 
 This is only tried, never used on the first reading of the part. Measured in Fusion, on a step 3 mm high
 with a radius of 8 mm: the concave round is tangent to the lower face and passes through the step's upper edge, and the
 convex round is tangent to the upper face and to the concave one.
+In a trial, two rounds that meet on a narrow wall can have another reading after the existing
+tries, including the groups in pick order. When their radii together use up the wall, a full round
+can stand for them if the finished cylinder proves it. Overlapping rounds can become a cut whose
+profile follows their two exact circular arcs to the ridge. The cut goes exactly between the
+original edge ends. The finished cylinders must share that straight ridge. The wall needs four
+straight edges, flat parallel sides square to the wall, and flat ends square to the edges.
+Other picked edges keep their radii in an ordinary fillet after the pair. Curved edges, tapered
+walls, different end planes, and corners shared with another picked edge get no such reading.
+A cut cannot reproduce a concave round that adds material; those steps keep their existing tries.
+These new readings are never used on the first reading of the part.
 
 A way is only kept when the finished bodies match Fusion's volume, area, and box. The report then names
 the new steps and SolidCraft's reason. When no way works, the part goes on as for any
@@ -455,7 +467,6 @@ way along a path. This is how the two compare:
 | Profile part way along | The whole path is followed, and the twist, end size, and rails still start at the path's start. | Side one and side two start at the profile. | As above. With a twist, taper, or guide rail it's refused. |
 | One guide rail | The profile's point where the rail starts stays on it. The profile is scaled both ways, or only stretched toward the rail. | Scale, stretch, or no scaling. | The rail with the fit that the end face shows, for a straight rail in one plane with a straight path. A profile that keeps its size while the rail moves away is refused. |
 | Guide surface | None. | The profile keeps its angle to the surface. | Refused. |
-| Orientation | Perpendicular turns the profile with the path by the least turn. Parallel only moves it. | The same two. | As it is. |
 
 Fusion doesn't state in which direction an angle goes, or what a share is measured from. So the
 export works out where each possible meaning would end, and takes the one that Fusion's own end faces

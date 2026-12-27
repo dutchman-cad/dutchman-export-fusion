@@ -828,6 +828,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     features.settle_fillet(finished("which edges it rounds"), entry)
                 if "_full_round" in entry:
                     full_round.settle(finished("the round it made"), entry, ctx)
+                if "_narrow_rounds" in entry:
+                    from . import narrow_rounds
+                    try:
+                        made = finished("the round it made")
+                    except features.Unsupported:
+                        del entry["_narrow_rounds"]
+                    else:
+                        narrow_rounds.settle(made, entry, ctx)
                 if "_step_rounds" in entry:
                     from . import step_rounds
                     try:

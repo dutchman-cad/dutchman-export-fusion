@@ -14,7 +14,8 @@ from .screen_colors import ScreenColors
 BLACK = (0, 0, 0)
 
 # For some solids with spline faces Fusion's volume is off by up to about 7e-4 at every accuracy, and
-# fine meshes of them settle on another one. These are the limits for measuring that.
+# fine meshes of them settle on another one. Some imported solids have edges without a curve; there it was off by
+# 4e-3. These are the limits for measuring that.
 MESH_TOLERANCES = 1e-5, 1e-6  # in cm, the coarse one first
 MESHES_AGREE = 1e-4           # how far apart the two may be, as a part of the volume
 MESH_MATTERS = 2e-5           # a mesh that is no further from Fusion's volume tells nothing new
@@ -91,7 +92,7 @@ def _mesh_center(body, tolerance, most=None, check=lambda: None):
 
 class MeshVolumes:
     """The volume, center, and area that fine meshes give for solids with spline faces, where they show that
-    Fusion's own volume is imprecise. One of these serves a whole export: it measures no shape twice, and stops after
+    Fusion's own volume is imprecise, and for solids that have an edge without a curve. One of these serves a whole export: it measures no shape twice, and stops after
     MESH_SECONDS in all."""
 
     def __init__(self, clock=time.monotonic, seconds=None):
@@ -109,7 +110,7 @@ class MeshVolumes:
             key = component_key(component), f"{stated:.9g}", f"{float(props.area):.9g}"
             if key not in self._known:
                 self._known[key] = None  # also when it fails below
-                if self._left > 0 and _has_spline_face(body):
+                if self._left > 0 and (_has_spline_face(body) or has_edge_without_curve(body)):
                     self._known[key] = self._measure(body, stated, began, began + self._left)
             return self._known[key]
         except Exception:  # Fusion makes no mesh of it, or it takes too long
@@ -137,6 +138,13 @@ class MeshVolumes:
 def _has_spline_face(body):
     return any(type_name(getattr(face, "geometry", None)) == "NurbsSurface"
                for face in items(getattr(body, "faces", None)))
+
+
+def has_edge_without_curve(body):
+    """Whether an edge of the solid has no curve. The faces beside it don't meet there, and the volume that Fusion
+    states can then be off by more than for spline faces."""
+    return any(getattr(edge, key, True) is None for edge in items(getattr(body, "edges", None))
+               for key in ("evaluator", "geometry"))
 
 
 def _center(body, props):
@@ -299,6 +307,8 @@ def extract_bodies(design, ctx):
                     row["mesh_volume_mm3"] = volume * units.CM3_TO_MM3
                     row["mesh_center_mm"] = [units.cm_to_mm(v) for v in middle]
                     row["mesh_area_mm2"] = area * units.CM2_TO_MM2
+                    if has_edge_without_curve(body):
+                        row["edge_without_curve"] = True
                 out.append(row)
                 if doubt:
                     ctx.warn(f"Info: {getattr(comp, 'name', 'part')}/{row['name']}: {doubt}")
