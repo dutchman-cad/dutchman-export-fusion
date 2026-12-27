@@ -6,7 +6,7 @@ All notable changes to this project are listed here.
 
 - Read from the finished step which of two overlapping rounds Fusion built first. The order of the picks is mostly right, and where it isn't, the rounds were up to about 0.01 mm off.
 - Round or chamfer the whole edge when SolidCraft has it in several pieces and Fusion in one, such as the rim of a recess that two extrudes cut. SolidCraft took just the piece that was picked, without a word, and the part was kept as a finished shape because it differed. Kept only when the rebuilt part matches.
-- Give bodies and faces with picture appearances the picture's average color, with texture settings. A body whose picture can't be read is plain gray. Both came out black.
+- Give bodies and faces with picture appearances the picture's average color, with texture settings. A body whose picture can't be read is plain gray. Only pictures on this computer are read, never one that a design names on another computer. Both came out black.
 - Make export refusals name affected steps or parts and explain the problem in plain words; identify suppressed face splits without blaming their tools.
 - Try a thin extrude whose wall ends inside other material, when all its visible faces fit only one side. Kept only when the rebuilt part matches.
 - Try a mirror of faces whose copy meets other faces of the part and is cut short there. Kept only when the rebuilt part matches.

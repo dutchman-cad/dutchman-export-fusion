@@ -425,3 +425,25 @@ def test_a_large_png_that_takes_too_long_needs_a_quarter_of_its_rows(tmp_path, m
     monkeypatch.setattr(picture_color, "_LIGHT", Light())
     monkeypatch.setattr(picture_color, "time", NS(monotonic=lambda: 10 if len(read) >= 3 * rows_in_time else 0))
     assert picture_color.average_color(path) == ((20, 40, 80) if told else None)
+
+
+@pytest.mark.parametrize('path', [
+    r'\\host\share\x.png', '//host/share/x.png', r'\/host\share\x.png', r'/\host/share/x.png',
+    r'\\?\UNC\host\share\x.png', r'\??\UNC\host\share\x.png', r'\\.\pipe\x', r'\host\x.png', 'x.png', r'C:x.png',
+    ' \\\\host\\share\\x.png', 'C:', 'file://host/share/x.png', 'http://host/x.png', '', 'C:\\x\0.png', None, 7])
+def test_a_picture_that_may_be_on_another_computer_is_never_opened(monkeypatch, path):
+    monkeypatch.setattr(picture_color.os, 'open', lambda *a: pytest.fail('opened'))
+    assert not picture_color._is_local(path, windows=True)
+    if not (isinstance(path, str) and path.startswith('/')) or path.startswith('//'):
+        assert not picture_color._is_local(path, windows=False)
+        assert picture_color.average_color(path) is None
+
+
+def test_only_full_paths_on_this_computer_are_read():
+    for path in (r'C:\Textures\wood.png', 'd:/Textures/wood.png'):
+        assert picture_color._is_local(path, windows=True) and not picture_color._is_local(path, windows=False)
+    assert picture_color._is_local('/Users/me/wood.png', windows=False)
+    # A Mac connects to the server that these name.
+    for path in ('/net/host/x.png', '/Net/host/x.png', '/a/../net/host/x.png', '/Network/Servers/host/x.png',
+                 '/System/Volumes/Data/net/host/x.png'):
+        assert not picture_color._is_local(path, windows=False)
