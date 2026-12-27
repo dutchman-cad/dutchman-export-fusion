@@ -1313,8 +1313,12 @@ fn body_differences(body: &Value) -> Vec<String> {
             value["expected"].as_f64(),
             value["actual"].as_f64(),
         ) {
+            // As many decimals as it takes to show the difference: 0.5700 and 0.5711, not 0.57 twice.
+            let digits = (2..=6)
+                .find(|&n| format!("{actual:.n$}") != format!("{expected:.n$}"))
+                .unwrap_or(6);
             found.push(format!(
-                "{kind} {name} {label} is {actual:.2} {unit}, not {expected:.2} ({:.3}% off)",
+                "{kind} {name} {label} is {actual:.digits$} {unit}, not {expected:.digits$} ({:.3}% off)",
                 error * 100.0
             ));
         }
@@ -1994,6 +1998,22 @@ mod tests {
         assert_eq!(
             differences(&report.json).parts[SINGLE_PART],
             "body Body1 volume is 18000.00 mm3, not 12000.00 (50.000% off)"
+        );
+    }
+
+    #[test]
+    fn a_small_difference_is_shown_with_enough_decimals() {
+        let body = json!({"name": "Body1", "ok": false,
+            "volume_mm3": {"expected": 0.5711, "actual": 0.5722, "rel_error": 0.0011 / 0.5711},
+            "area_mm2": {"expected": 4.78, "actual": 4.83, "rel_error": 0.05 / 4.78}});
+        let said = body_differences(&body).join("; ");
+        assert!(
+            said.contains("volume is 0.572 mm3, not 0.571 (0.193% off)"),
+            "{said}"
+        );
+        assert!(
+            said.contains("area is 4.83 mm2, not 4.78 (1.046% off)"),
+            "{said}"
         );
     }
 
