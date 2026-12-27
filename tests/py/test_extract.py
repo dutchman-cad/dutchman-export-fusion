@@ -2804,7 +2804,7 @@ def test_variable_and_constant_fillet_sets_become_one_step_each():
         _variable_set(_straight_edge((4, 3, 1), (0, 3, 1)), .4, .25)])
     assert model['timeline'][2:] == [
         {'id': 't3', 'name': 'Round_s1', 'kind': 'fillet', 'suppressed': False, 'tangent_chain': False,
-         'edge_sets': [{'radius_mm': 3, 'edges': [{'point': [0, 0, 5]}]}]},
+         'whole_chains': True, 'edge_sets': [{'radius_mm': 3, 'edges': [{'point': [0, 0, 5]}]}]},
         {'id': 't3_s2', 'name': 'Round_s2', 'kind': 'fillet', 'suppressed': False, 'tangent_chain': False,
          'fillet_type': 'variable', 'radius2_mm': 2, 'start': [40, 0, 0],
          'edge_sets': [{'radius_mm': 1, 'edges': [{'point': [40, 0, 5]}]}]},
@@ -6919,7 +6919,7 @@ def test_placements_that_look_alike_read_all_faces_once():
 def test_a_color_that_cannot_be_told_is_left_out():
     textured = _painted("Wood", None, connectedTexture=NS())
     assert _color(_steel_body(appearance=textured)) == [160, 160, 160]
-    assert _color(_steel_body(appearance=textured, material=None)) is None
+    assert _color(_steel_body(appearance=textured, material=None)) == [176, 176, 176]
     several = _painted("Two tone", None, values=[_rgb(1, 2, 3), _rgb(4, 5, 6)])
     assert _color(_steel_body(appearance=several)) is None
     based = _painted("Printed", (5, 6, 7), connectedTexture=NS())
@@ -6935,7 +6935,7 @@ def test_textured_black_uses_a_stated_color_instead(texture):
     assert _color(_steel_body(appearance=textured)) == [160, 160, 160]
     assert _color(_steel_body(appearance=textured), appearance=_GREEN) == [0, 200, 0]
     assert _color(_steel_body(appearance=textured, material=NS(appearance=_GREEN))) == [0, 200, 0]
-    assert _color(_steel_body(appearance=textured, material=None)) is None
+    assert _color(_steel_body(appearance=textured, material=None)) == [176, 176, 176]
 
 
 @pytest.mark.parametrize('base', [None, (0, 0, 0)])
@@ -6946,10 +6946,10 @@ def test_the_clear_coat_of_a_textured_appearance_is_not_its_color(base):
     grain.appearanceProperties.append(NS(id="surface_albedo", name="Color", objectType="adsk::core::ColorProperty",
                                          value=_rgb(255, 255, 255)))
     assert _color(_steel_body(appearance=grain)) == [160, 160, 160]
-    assert _color(_steel_body(appearance=grain, material=None)) is None
+    assert _color(_steel_body(appearance=grain, material=None)) == [176, 176, 176]
 
 
-@pytest.mark.parametrize('textured, body_color, face_colors', [(True, None, [[9, 9, 9]]), (False, (0, 0, 0), [[0, 0, 0], [9, 9, 9]])])
+@pytest.mark.parametrize('textured, body_color, face_colors', [(True, (176, 176, 176), [[9, 9, 9]]), (False, (0, 0, 0), [[0, 0, 0], [9, 9, 9]])])
 def test_black_from_the_file_with_the_colors_on_screen_is_no_color_of_a_picture(textured, body_color, face_colors):
     from extract import bodies
     look = _painted("Grain", (0, 0, 0), hasConnectedTexture=textured)
@@ -7003,8 +7003,8 @@ def test_a_textured_body_without_a_plain_color_names_the_lost_picture():
     component = fakes.obj("Component", name="Panel", bRepBodies=[body])
     context = Context()
     row = extract_bodies(fakes.obj("Design", allComponents=[component]), context)[0]
-    assert "color" not in row
-    assert context.warnings == ["Info: Panel: no plain color could be read; texture pictures aren't exported"]
+    assert row["color"] == [176, 176, 176]
+    assert context.warnings == ["Info: Panel: the picture can't be read; the body has plain gray (176, 176, 176)"]
 
 
 def _placed_color(*overrides, around=None):
@@ -8489,3 +8489,14 @@ def test_suppressed_face_split_reports_suppression_when_its_tool_is_missing(tool
     with pytest.raises(features.Unsupported) as caught:
         extract_split_face(NS(splittingTool=tool), "t1", "Divide", True, NS())
     assert str(caught.value) == reason
+
+
+def test_picture_material_average_is_written_to_the_body_model(tmp_path):
+    from test_picture_color import jpeg, texture, write
+    look = texture(write(tmp_path, jpeg(values=((256,),))))
+    body = _steel_body(appearance=look, material=NS(appearance=look))
+    component = fakes.obj("Component", name="Panel", bRepBodies=[body])
+    context = Context()
+    row = extract_bodies(fakes.obj("Design", allComponents=[component]), context)[0]
+    assert row["color"] == [160, 160, 160]
+    assert context.warnings == ["Info: Panel: the picture isn't exported; the body has its average color"]

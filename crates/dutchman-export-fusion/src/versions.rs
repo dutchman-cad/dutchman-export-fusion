@@ -17,6 +17,9 @@
 //! SolidCraft can also have an edge in several pieces that is one edge in Fusion. The step then picks only
 //! the middle piece, and SolidCraft says that the edge continues tangentially into one that isn't picked.
 //! The step is written once more with its tangent chain, which has all the pieces.
+//! A chamfer can also cut just the one piece without a word, and the part then has another shape. The
+//! exporter marks a step with `whole_chains` when its edges go on smoothly only into each other, so that
+//! it means the same with its tangent chain. All those steps are then written that way, once.
 
 use crate::document_mut;
 use serde_json::{json, Value};
@@ -105,6 +108,14 @@ fn picks_edges_alone(row: &Value) -> bool {
         Some("chamfer") => row["tangent_chain"] != json!(true),
         _ => false,
     }
+}
+
+/// The steps of a timeline that mean the same with their tangent chains, and are written without them.
+fn whole_chains(timeline: &Value) -> Vec<String> {
+    rows(timeline)
+        .filter(|row| row["whole_chains"] == json!(true) && picks_edges_alone(row))
+        .filter_map(|row| row["name"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// The other ways to write a step.
@@ -438,6 +449,10 @@ pub struct Versions {
     chains: BTreeMap<String, Vec<(String, String)>>,
     /// The document key and step of each of those, even if it's taken back.
     chains_tried: BTreeSet<(String, String)>,
+    /// Why the steps that mean the same with their tangent chains are written with them, by document key.
+    all_chains: BTreeMap<String, String>,
+    /// The document key and version of each of those, even if it's taken back.
+    all_chains_tried: BTreeSet<(String, Option<usize>)>,
     /// The step that SolidCraft refused, and why, in each part whose stored shapes state a finer
     /// accuracy since, by document key.
     finer: BTreeMap<String, (String, String)>,
@@ -491,6 +506,7 @@ impl Versions {
             || !self.ways.is_empty()
             || !self.points.is_empty()
             || !self.chains.is_empty()
+            || !self.all_chains.is_empty()
             || !self.finer.is_empty()
     }
 
@@ -507,6 +523,8 @@ impl Versions {
         self.points_tried.extend(other.points_tried);
         self.chains.extend(other.chains);
         self.chains_tried.extend(other.chains_tried);
+        self.all_chains.extend(other.all_chains);
+        self.all_chains_tried.extend(other.all_chains_tried);
         self.finer.extend(other.finer);
         self.finer_tried.extend(other.finer_tried);
         self.reports.extend(other.reports);
@@ -529,6 +547,7 @@ impl Versions {
             .chain(ways.map(|way| &mut way.why))
             .chain(points.map(|point| &mut point.why))
             .chain(chains.map(|(_, why)| why))
+            .chain(self.all_chains.values_mut())
             .chain(self.finer.values_mut().map(|(_, why)| why))
             .chain(reports.map(|report| &mut report.why))
         {
@@ -544,6 +563,7 @@ impl Versions {
             .keys()
             .chain(self.points.keys())
             .chain(self.chains.keys())
+            .chain(self.all_chains.keys())
             .chain(self.finer.keys())
             .cloned()
             .collect();
@@ -556,11 +576,13 @@ impl Versions {
         }
         let points = std::mem::take(&mut self.points).into_keys();
         let chains = std::mem::take(&mut self.chains).into_keys();
+        let all_chains = std::mem::take(&mut self.all_chains).into_keys();
         let finer = std::mem::take(&mut self.finer).into_keys();
         std::mem::take(&mut self.ways)
             .into_keys()
             .chain(points)
             .chain(chains)
+            .chain(all_chains)
             .chain(finer)
             .collect()
     }
@@ -624,6 +646,23 @@ impl Versions {
             .or_default()
             .push((step.to_string(), failure.said(Some(step))));
         self.begin_try(document, key, step, "the whole tangent chain", &[]);
+        true
+    }
+
+    /// Write every step that means the same with its tangent chain with it, when the steps give another
+    /// shape. Gives whether there was one, which is once for each version of the part.
+    fn next_all_chains(&mut self, document: &Value, key: &str, failure: &Failure) -> bool {
+        let at = self.using.get(key).copied();
+        let used = self.ways.get(key).map_or(&[][..], Vec::as_slice);
+        let steps = whole_chains(&rewritten(timeline_of(document, at), used));
+        let Some(first) = steps.first() else {
+            return false;
+        };
+        if !self.all_chains_tried.insert((key.to_string(), at)) {
+            return false;
+        }
+        self.all_chains.insert(key.to_string(), failure.said(None));
+        self.begin_try(document, key, first, "the whole tangent chain", &[]);
         true
     }
 
@@ -814,18 +853,26 @@ impl Versions {
         let versions = of(document);
         let step = self.step_at(document, key, stopped_at, problem);
         let why = if step.is_some() { problem } else { why }.to_string();
-        let failure = Failure { step, why };
+        let mut failure = Failure { step, why };
         self.end_tries(key, "refused", &failure.said(None));
+        // A command that no row is known for says nothing about the shape.
+        let mut about_shape = failure.step.is_none() && stopped_at.is_none();
+        // The chains didn't help, so what went wrong without them counts.
+        if let Some(why) = self.all_chains.remove(key) {
+            failure = Failure { step: None, why };
+            about_shape = true;
+        }
         // The step itself isn't refused yet, so nothing is noted against it.
         if self.next_point(document, key, &failure)
             || self.next_chain(document, key, &failure)
+            || (about_shape && self.next_all_chains(document, key, &failure))
             || self.next_finer(document, key, &failure)
         {
             return Turn::Point;
         }
-        // A command that no row is known for says nothing about the shape, so no way fits it.
-        let moved = (failure.step.is_some() || stopped_at.is_none())
-            && self.next_way(document, key, &failure);
+        // No way fits a command that says nothing about the shape.
+        let moved =
+            (failure.step.is_some() || about_shape) && self.next_way(document, key, &failure);
         let failures = self.failures.entry(key.to_string()).or_default();
         failures.push(failure);
         if moved {
@@ -976,6 +1023,31 @@ impl Versions {
                     "Info: {part}: {step}: {why}, so the step takes the whole tangent chain of its edges"
                 )));
             }
+            if let Some(fields) = document.as_object_mut() {
+                fields.insert("warnings".into(), Value::Array(warnings));
+            }
+        }
+        for (key, why) in &self.all_chains {
+            let Some(document) = document_mut(&mut model, key) else {
+                continue;
+            };
+            let steps = whole_chains(&document["timeline"]);
+            let note = format!(
+                "Info: {}: {why}, so these steps take the whole tangent chains of their edges: {}",
+                part_name(document),
+                steps.join(", ")
+            );
+            let timeline = document.get_mut("timeline").and_then(Value::as_array_mut);
+            for row in timeline.into_iter().flatten() {
+                if row["name"]
+                    .as_str()
+                    .is_some_and(|name| steps.iter().any(|step| step == name))
+                {
+                    row["tangent_chain"] = json!(true);
+                }
+            }
+            let mut warnings = list(document, "warnings").to_vec();
+            warnings.push(json!(note));
             if let Some(fields) = document.as_object_mut() {
                 fields.insert("warnings".into(), Value::Array(warnings));
             }
@@ -1685,6 +1757,52 @@ mod tests {
             );
             assert_eq!(names(&versions.applied(&part))[1], second);
         }
+    }
+
+    #[test]
+    fn another_shape_takes_the_whole_chains_once_before_anything_else() {
+        let mut part = two_ways();
+        part["timeline"][1]["tangent_chain"] = json!(false);
+        part["timeline"][1]["whole_chains"] = json!(true);
+        let differs = "its steps give another shape: x";
+        let mut versions = Versions::default();
+        assert_eq!(versions.next(&part, "part", None, "", differs), Turn::Point);
+        assert!(versions.any_in_use() && !versions.in_use("part"));
+        let used = versions.applied(&part);
+        assert_eq!(names(&used), names(&part));
+        assert_eq!(used["timeline"][1]["tangent_chain"], json!(true));
+        // The chamfer isn't marked, so it stays what it is.
+        assert!(used["timeline"][2].get("tangent_chain").is_none());
+        assert_eq!(
+            used["warnings"],
+            json!([
+                "Info: Block: its steps give another shape: x, so these steps take the whole tangent \
+                    chains of their edges: Round1"
+            ])
+        );
+
+        // It didn't help, even if SolidCraft refuses the step now: the chain is taken back, and the
+        // part goes on as if it had never been tried.
+        let turn = versions.next(&part, "part", Some("Round1"), "too large", "x");
+        assert_eq!(turn, Turn::Version);
+        let used = versions.applied(&part);
+        assert_eq!(names(&used)[2], "Chamfer1");
+        assert_eq!(used["timeline"][1]["tangent_chain"], json!(false));
+        assert!(!used.to_string().contains("whole tangent"));
+
+        // A refused step, or a command that no step is known for, says nothing about the shape.
+        for stopped in [Some("Round1"), Some("A part's name")] {
+            let mut versions = Versions::default();
+            versions.next(&part, "part", stopped, "too large", "x");
+            let used = versions.applied(&part).to_string();
+            assert!(!used.contains("whole tangent"));
+        }
+
+        // Without a comparison nothing shows that the chain is right.
+        let mut versions = Versions::default();
+        versions.next(&part, "part", None, "", differs);
+        assert_eq!(versions.drop_ways().len(), 1);
+        assert_eq!(versions.applied(&part), part);
     }
 
     #[test]

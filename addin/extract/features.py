@@ -2455,9 +2455,14 @@ def note_other_points(entry, feature):
     A step picks an edge by the point in its middle. SolidCraft's body can have a corner just there,
     where Fusion has one edge, and then refuses the step because two edges meet at the point. The
     converter then takes the other point of that edge. Whatever can't be read has no other point.
+
+    A step whose edges go on smoothly only into each other gets "whole_chains": it means the same with
+    its tangent chain. The converter uses that when the edge that Fusion has in one piece is several in
+    SolidCraft's body, and the step picked only one of them.
     """
     rows = [row for row in (entry, *entry.get("_more_steps", [])) if not row.get("suppressed")]
     wanted = {}  # the points that the steps pick their edges by -> the edge's other point
+    live = {}  # the same points -> Fusion's edge
     for row in rows:
         for point in _picked_points(row):
             wanted[tuple(point)] = None
@@ -2478,6 +2483,7 @@ def note_other_points(entry, feature):
                 try:
                     middle = tuple(units.point3_mm(edge.pointOnEdge))
                     if middle in wanted and wanted[middle] is None:
+                        live[middle] = edge
                         other = _point_along(edge, _OTHER_POINT)
                         if other is not None and not geometry.close(other, middle):
                             wanted[middle] = other
@@ -2486,7 +2492,21 @@ def note_other_points(entry, feature):
     except (AttributeError, RuntimeError, TypeError, ValueError, Unsupported):
         pass  # the points found so far are as good
     for row in rows:
-        name_other_points(row, [(point, wanted[tuple(point)]) for point in _picked_points(row)])
+        points = _picked_points(row)
+        name_other_points(row, [(point, wanted[tuple(point)]) for point in points])
+        # A radius that changes along the edge would run along the whole chain.
+        if "fillet_type" not in row and _whole_chains({tuple(point) for point in points}, live):
+            row["whole_chains"] = True
+
+
+def _whole_chains(points, live):
+    """Whether every edge at `points` goes on smoothly only into edges that are at `points` too."""
+    try:
+        return bool(points) and all(
+            tuple(units.point3_mm(other.pointOnEdge)) in points
+            for point in points for other in items(live[point].tangentiallyConnectedEdges))
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        return False  # an edge that can't be read shows nothing
 
 
 def _picked_points(row):
@@ -3637,12 +3657,13 @@ def _line_ends(edge):
     return [units.point3_mm(getattr(edge, key).geometry) for key in ("startVertex", "endVertex")]
 
 
-def _low_wall(first, first_radius, second, second_radius):
+def _low_wall(first, first_radius, second, second_radius, sides=False):
     """How high the flat wall between a convex and a concave edge is, and how much of it the round of
     `first` needs (mm), when it is too low for both rounds. Else None.
 
     Both edges are straight and parallel. A round of radius r touches the wall at r tan(t / 2) from its
-    edge, where t is the angle between the normals of the two faces at the edge.
+    edge, where t is the angle between the normals of the two faces at the edge. With `sides`, it also
+    gives whether each edge is convex: (height, first, second).
     """
     if type_name(first) != "BRepEdge" or type_name(second) != "BRepEdge":
         return None
@@ -3689,7 +3710,7 @@ def _low_wall(first, first_radius, second, second_radius):
     middle = [s + (low + high) / 2 * w + height / 2 * u for s, w, u in zip(start, way, up)]
     if not _on_face(wall, middle, _outward(wall, first.pointOnEdge)):
         return None  # the face has a gap there: the edges face each other across it
-    return height, reach[0]
+    return (height, *sticks_out) if sides else (height, reach[0])
 
 
 def _in_pick_order(feature, separate, entry, ctx):
@@ -3697,7 +3718,7 @@ def _in_pick_order(feature, separate, entry, ctx):
 
     Where the rounds of a convex and a concave edge don't both fit on the wall between them, Fusion
     keeps the one picked first in its place, and the other one gives way. SolidCraft favors the convex
-    one within a step, whatever the order of its edges.
+    one within a step, whatever the order of its edges. `round_order` checks the order just after the step.
     """
     picks, problem = [], None  # [number of the set, radius, the edges the pick rounds]
     for number, (es, fields) in enumerate(separate):
@@ -3713,7 +3734,7 @@ def _in_pick_order(feature, separate, entry, ctx):
                     picks.append((number, radius, edges))
         except (AttributeError, RuntimeError, TypeError):
             return None
-    turn, clash, uncertain = [0] * len(picks), set(), False
+    turn, clash, uncertain, pairs = [0] * len(picks), set(), False, []
     for later in range(len(picks)):
         for sooner in range(later):
             for a in picks[sooner][2]:
@@ -3732,6 +3753,7 @@ def _in_pick_order(feature, separate, entry, ctx):
                             raise Unsupported(why)
                         uncertain = True
                     clash |= {sooner, later}
+                    pairs.append((sooner, a, later, b))
                     turn[later] = max(turn[later], turn[sooner] + 1)
     if not clash:
         return None
@@ -3772,7 +3794,10 @@ def _in_pick_order(feature, separate, entry, ctx):
         for way in made.get("other_ways", []):
             way["if_shape_differs"] = True
         return made
-    return _split_steps(entry, steps, ctx)
+    made = _split_steps(entry, steps, ctx)
+    from . import round_order
+    round_order.note(made, picks, pairs)
+    return made
 
 
 def _named_edge(definition):

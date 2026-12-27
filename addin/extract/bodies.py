@@ -7,7 +7,7 @@ from array import array
 from types import SimpleNamespace
 
 from . import progress, units
-from .appearance import MAX_FACE_COLORS, body_look, body_texture_note, colored_faces, face_looks
+from .appearance import PICTURES, MAX_FACE_COLORS, body_look, body_texture_note, colored_faces, face_looks
 from .common import component_key, items, type_name
 from .screen_colors import ScreenColors
 
@@ -201,19 +201,31 @@ def _look(body, component, opacities, colors, placements, screen):
     """(opacity, color, whether placements differ, face colors, notes, whether the colors come from
     the screen) of a body. `screen` has the colors that Fusion's API can't tell."""
     opacity, color, differs = body_look(body, component, opacities, colors, placements)
+    api_color = color
     read = screen.unsure(body, component, placements)
     if not read:
         faces, notes = _face_colors(body, component, color, opacity, opacities, colors, placements)
     else:
         color, found, notes, differs = screen.look(body, component, placements, colors)
-        if ((color == BLACK or any(shown == BLACK for shown, _ in found))
-                and body_texture_note(body, component, placements)):
+        has_picture = body_texture_note(body, component, placements) is not None
+        if (color == BLACK or any(shown == BLACK for shown, _ in found)) and has_picture:
             # The file has black for everything that a picture colors.
-            color = None if color == BLACK else color
+            color = api_color if color == BLACK else color
             found = [(shown, points) for shown, points in found if shown != BLACK]
         faces = [{"color": list(shown), "points_mm": points, **({"opacity": opacity} if opacity < 1 else {})}
                  for shown, points in found]
-    note = body_texture_note(body, component, placements) if color is None else None
+        # Keep the API's face colors, including picture averages and real
+        # black, when the screen file used black for pictures.
+        api_faces, _ = _face_colors(body, component, api_color, opacity, opacities, colors, placements)
+        for entry in api_faces:
+            if has_picture and entry not in faces:
+                faces.append(entry)
+        # A readable picture wins over the material reported by the screen
+        # file. A gray fallback only fills a color that is still unknown.
+        picture_note = body_texture_note(body, component, placements, colors=colors, color=api_color, include_gray=False)
+        if picture_note or color is None:
+            color = api_color
+    note = body_texture_note(body, component, placements, colors=colors, color=color)
     if note:
         notes.append(note)
     return opacity, color, differs, faces, notes, read
@@ -223,12 +235,16 @@ def placed_looks(component, placements, screen):
     """Each solid body's (opacity, color, face colors, whether these are from the screen) as the
     exported assembly shows it, by name, and the names of the bodies whose placed copies show
     different colors."""
-    looks, uneven, opacities, colors = {}, [], {}, {}
+    looks, uneven, opacities = {}, [], {}
+    colors = {PICTURES: getattr(screen, "picture_colors", {})}
     for body in items(getattr(component, "bRepBodies", None)):
         try:
             if getattr(body, "isSolid", True):
                 opacity, color, differs, faces, _, read = _look(body, component, opacities, colors, placements, screen)
                 looks[str(body.name)] = opacity, color, faces, read
+                note = body_texture_note(body, component, placements, colors=colors, color=color)
+                if note:
+                    screen.picture_note(note)
                 if differs:
                     uneven.append(str(body.name))
         except Exception:
@@ -273,7 +289,7 @@ def extract_bodies(design, ctx):
         meshes = MeshVolumes(seconds=0.0)
     for comp in components:
         here = placements.get(component_key(comp)) if placements else None
-        opacities, colors = caches.setdefault(component_key(comp)[0], ({}, {}))
+        opacities, colors = caches.setdefault(component_key(comp)[0], ({}, {PICTURES: getattr(screen, "picture_colors", {})}))
         uneven = []
         for body in items(comp.bRepBodies):
             if not getattr(body, "isSolid", True):

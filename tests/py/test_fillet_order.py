@@ -81,6 +81,57 @@ def test_the_edge_picked_first_is_rounded_first():
         assert all(step["tangent_chain"] is False for step in steps)
 
 
+def finished(*rounds, **kw):
+    """The faces of a finished step: each round touches the face beside the wall along a line."""
+    def border(x, y):
+        ends = [pt(x, y, 0), pt(x, y, LENGTH)]
+        return NS(evaluator=NS(getParameterExtents=lambda: (True, 0, 1), getPointAtParameter=lambda at: (True, ends[0]),
+                               getStrokes=lambda low, high, near: (True, ends)))
+    return [NS(edges=[border(*each) for each in rounds])]
+
+
+def ordered(faces, *sets):
+    fillet = obj("FilletFeature", name="Round", edgeSets=list(sets), faces=faces)
+    model = extract_design(fakes.fake_app(), box_design([fakes.timeline_object(fillet, "Round")])[0])
+    validate(model)
+    assert not any(key.startswith("_") for step in model["timeline"] for key in step)
+    return [points(step) for step in model["timeline"][2:]]
+
+
+def test_the_finished_rounds_show_which_one_was_first():
+    # In its place, the convex round touches the top at x = 5 cm, and the concave one the floor at x = 7 cm.
+    convex, concave = (5, 3.8), (7, 2)
+    given_way = (5.01, 3.8), (7.01, 2)
+    block = Step()
+    as_picked, turned = [[(10, [CONVEX])], [(10, [CONCAVE])]], [[(10, [CONCAVE])], [(10, [CONVEX])]]
+    for rounds, order in (((convex, given_way[1]), as_picked), ((given_way[0], concave), turned),
+                          ((convex, concave), as_picked), (given_way, as_picked), ((), as_picked)):
+        assert ordered(finished(*rounds), constant(1, block.convex, block.concave)) == order
+    # Two sets keep their radii.
+    assert ordered(finished((4.99, 3.8), (6.9, 2)), constant(1.1, block.convex), constant(.9, block.concave)) == [
+        [(9, [CONCAVE])], [(11, [CONVEX])]]
+    # An edge outside the conflict stays in the first step.
+    assert ordered(finished((5.01, 3.8), concave), constant(1, block.convex, block.far, block.concave)) == [
+        [(10, [FAR, CONCAVE])], [(10, [CONVEX])]]
+
+
+def test_a_turned_order_takes_the_other_points_along():
+    block = Step()
+    straight(block.convex), straight(block.concave)
+    fillet = obj("FilletFeature", name="Round", edgeSets=[constant(1, block.convex, block.concave)],
+                 faces=finished((5.01, 3.8), (7, 2)))
+    model = extract_design(fakes.fake_app(), box_design([fakes.timeline_object(fillet, "Round")])[0])
+    first, second = model["timeline"][2:]
+    assert others(first) == [(CONCAVE, [60, 20, 15])] and others(second) == [(CONVEX, [60, 38, 15])]
+
+
+def test_orders_that_run_in_a_circle_have_no_turns():
+    from extract.round_order import turns
+    assert turns(3, [(0, 1), (1, 2)]) == [0, 1, 2]
+    assert turns(3, [(1, 0), (1, 2)]) == [1, 0, 1]
+    assert turns(3, [(0, 1), (1, 2), (2, 0)]) is None
+
+
 def test_the_order_holds_across_sets_of_different_radii():
     block = Step()
     steps = fillets(constant(.9, block.concave), constant(1.1, block.convex))
@@ -213,6 +264,22 @@ def test_an_edge_that_can_not_be_evaluated_has_no_other_point():
     block = Step(3)
     step, = fillets(constant(1, block.far))
     assert "other_points" not in step
+
+
+def test_a_step_says_when_its_edges_go_on_only_into_each_other():
+    def marked(**smooth):
+        block = Step(3)
+        for name in ("far", "convex"):
+            getattr(block, name).tangentiallyConnectedEdges = [getattr(block, other) for other in smooth.get(name, ())]
+        step, = fillets(constant(1, block.far, block.convex))
+        return step.get("whole_chains")
+    assert marked() is True
+    assert marked(far=["convex"], convex=["far"]) is True
+    assert marked(far=["concave"]) is None  # with its chain, the step would round one more edge
+    block = Step(3)
+    del block.far.tangentiallyConnectedEdges  # it doesn't say what it goes on into
+    step, = fillets(constant(1, block.far))
+    assert "whole_chains" not in step
 
 
 @pytest.mark.parametrize("height, corner", [(1.0, False), (1.8, True)])
