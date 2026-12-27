@@ -2105,6 +2105,9 @@ fn emit_revolve(
             p.insert("exact_regions".into(), json!(true));
         }
     }
+    if !arr_of(item, "targets").is_empty() {
+        p.insert("targets".into(), json!(arr_of(item, "targets")));
+    }
     out.push(cmd("solid.revolve", Value::Object(p)));
     Ok(())
 }
@@ -8094,6 +8097,19 @@ mod delete_face_tests {
 #[cfg(test)]
 mod extent_offset_tests {
     use super::*;
+
+    #[test]
+    fn a_turned_cut_names_the_bodies_it_may_cut() {
+        let sketches = HashMap::from([("s1".to_string(), "Profile".to_string())]);
+        let mut item = json!({"name": "Drill", "sketch": "s1", "operation": "cut", "angle_deg": 360.0,
+            "axis": {"type": "sketch_line", "entity": "l1"}, "targets": ["Plate"]});
+        let mut out = Vec::new();
+        emit_revolve(&item, &sketches, &mut out).unwrap();
+        assert_eq!(out[0]["params"]["targets"], json!(["Plate"]));
+        item.as_object_mut().unwrap().remove("targets");
+        emit_revolve(&item, &sketches, &mut out).unwrap();
+        assert!(out[1]["params"].get("targets").is_none());
+    }
 
     #[test]
     fn emits_signed_to_object_offset() {
