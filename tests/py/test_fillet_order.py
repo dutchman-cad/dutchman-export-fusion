@@ -215,6 +215,22 @@ def test_an_edge_that_can_not_be_evaluated_has_no_other_point():
     assert "other_points" not in step
 
 
+def test_a_step_says_when_its_edges_go_on_only_into_each_other():
+    def marked(**smooth):
+        block = Step(3)
+        for name in ("far", "convex"):
+            getattr(block, name).tangentiallyConnectedEdges = [getattr(block, other) for other in smooth.get(name, ())]
+        step, = fillets(constant(1, block.far, block.convex))
+        return step.get("whole_chains")
+    assert marked() is True
+    assert marked(far=["convex"], convex=["far"]) is True
+    assert marked(far=["concave"]) is None  # with its chain, the step would round one more edge
+    block = Step(3)
+    del block.far.tangentiallyConnectedEdges  # it doesn't say what it goes on into
+    step, = fillets(constant(1, block.far))
+    assert "whole_chains" not in step
+
+
 @pytest.mark.parametrize("height, corner", [(1.0, False), (1.8, True)])
 def test_uncertain_overlap_tries_all_edges_before_separate_steps(height, corner):
     from extract.common import Context

@@ -2455,9 +2455,14 @@ def note_other_points(entry, feature):
     A step picks an edge by the point in its middle. SolidCraft's body can have a corner just there,
     where Fusion has one edge, and then refuses the step because two edges meet at the point. The
     converter then takes the other point of that edge. Whatever can't be read has no other point.
+
+    A step whose edges go on smoothly only into each other gets "whole_chains": it means the same with
+    its tangent chain. The converter uses that when the edge that Fusion has in one piece is several in
+    SolidCraft's body, and the step picked only one of them.
     """
     rows = [row for row in (entry, *entry.get("_more_steps", [])) if not row.get("suppressed")]
     wanted = {}  # the points that the steps pick their edges by -> the edge's other point
+    live = {}  # the same points -> Fusion's edge
     for row in rows:
         for point in _picked_points(row):
             wanted[tuple(point)] = None
@@ -2478,6 +2483,7 @@ def note_other_points(entry, feature):
                 try:
                     middle = tuple(units.point3_mm(edge.pointOnEdge))
                     if middle in wanted and wanted[middle] is None:
+                        live[middle] = edge
                         other = _point_along(edge, _OTHER_POINT)
                         if other is not None and not geometry.close(other, middle):
                             wanted[middle] = other
@@ -2486,7 +2492,20 @@ def note_other_points(entry, feature):
     except (AttributeError, RuntimeError, TypeError, ValueError, Unsupported):
         pass  # the points found so far are as good
     for row in rows:
-        name_other_points(row, [(point, wanted[tuple(point)]) for point in _picked_points(row)])
+        points = _picked_points(row)
+        name_other_points(row, [(point, wanted[tuple(point)]) for point in points])
+        if _whole_chains({tuple(point) for point in points}, live):
+            row["whole_chains"] = True
+
+
+def _whole_chains(points, live):
+    """Whether every edge at `points` goes on smoothly only into edges that are at `points` too."""
+    try:
+        return bool(points) and all(
+            tuple(units.point3_mm(other.pointOnEdge)) in points
+            for point in points for other in items(live[point].tangentiallyConnectedEdges))
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        return False  # an edge that can't be read shows nothing
 
 
 def _picked_points(row):
