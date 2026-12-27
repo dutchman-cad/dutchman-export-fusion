@@ -138,4 +138,4 @@ def profile(feature, entry, state, name):
     origin = sketch["plane"]["origin"]
     shift = low - geometry.dot(origin, normal)
     sketch["plane"]["origin"] = [v + shift*n for v, n in zip(origin, normal)]
-    entry.update(profiles=profiles, _path_sketches=[sketch], extent=geometry.extrude_extent("one_side", depth))
+    entry.update(profiles=profiles, _path_sketches=[sketch], extent=geometry.extrude_extent("one_side", depth), _plate=depth)

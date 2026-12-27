@@ -637,6 +637,9 @@ def test_a_broken_plate_cut_keeps_the_warning_in_both_readings(cached, trying):
     if trying:
         assert len(step["profiles"]) == 3
         assert any("most likely reading" in note for note in model["warnings"])
+        # The depth is the plate's, not one that Fusion gave: whoever edits the plate has to know.
+        assert any("its depth of 10 mm are taken from the opening" in note and "no longer goes through" in note
+                   for note in model["warnings"])
         assert not any("agree with the volume" in note for note in model["warnings"])
         assert not any(key.startswith("_") for key in step)
 

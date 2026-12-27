@@ -614,7 +614,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         n -= 1
                         continue
                     shows = entry.pop("_shows", None)
-                    profile_try = entry.pop("_profile_try", False)
+                    profile_try, plate = entry.pop("_profile_try", False), entry.pop("_plate", None)
+                    if plate:
+                        ctx.warn(f"Info: {name}: {lost}; its sketch and its depth of {plate:g} mm are taken from the "
+                                 "opening it left in the plate. If the plate gets thicker, make this cut deeper, or "
+                                 "it no longer goes through")
                     if not profile_try:
                         ctx.warn(f"Info: {name}: {lost}; its sketch is taken from the faces it left, which agree "
                                  "with the volume and the center of its body"
