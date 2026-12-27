@@ -2091,6 +2091,19 @@ def test_an_uncomputed_step_costs_only_the_part_that_it_changes(health, said):
                for note in plate['warnings'])
 
 
+def test_a_trial_moves_the_bodies_that_a_move_in_another_component_changes(monkeypatch):
+    move = lambda body: Late('MoveFeature', inputEntities=lambda: [body('Arm')], isCopy=False, definition=obj(
+        'MoveFeatureFreeMoveDefinition', transform=fakes.matrix([[1, 0, 0, 2], [0, 1, 0, 0], [0, 0, 1, 0]])))
+    design = two_parts(move)
+    plate = exported(design)
+    assert any("Step1" in note and "doesn't list that body" in note for note in plate['warnings']), plate['warnings']
+    monkeypatch.setattr('extract.common.Context.tries', lambda ctx, name, why: True)
+    plate = exported(design)
+    assert kinds(plate) == ['sketch', 'extrude', 'move'], plate['warnings']
+    assert plate['timeline'][-1]['bodies'] == ['Body1']
+    assert plate['timeline'][-1]['matrix'][0][3] == 20
+
+
 def through(body):
     sketch = fakes.box_sketch('sk3')
     sketch.name = 'Sketch3'

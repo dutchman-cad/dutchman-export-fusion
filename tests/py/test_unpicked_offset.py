@@ -1,14 +1,17 @@
 """Offset Face steps whose picked faces Fusion doesn't give, proven from the bodies around them."""
 
+import math
+
 import pytest
 
 import fakes
 from fakes import NS, obj
-from extract import extract_design, face_moves, unpicked_offset
+from extract import extract_design, face_moves, features, unpicked_offset
+from extract.common import Context
 from extract.features import Unsupported, extract_offset_faces
 from test_assembly import occurrence
 from test_extract import box_design, validate
-from test_face_moves import block, rounded
+from test_face_moves import block, body, chamfered, face, plane, rounded
 
 _WHY = "Offset Face: Fusion doesn't give the picked faces, and "
 
@@ -243,3 +246,129 @@ class Gone:
 @pytest.mark.parametrize('feature', [Gone(), NS(faces=[]), NS(), NS(faces=[NS(tempId=1)])])
 def test_a_result_that_fusion_does_not_list_is_not_compared(feature):
     assert unpicked_offset._listed(feature, NS(entityToken='block')) is None
+
+
+def boss_plate(top=.5, root_round=True):
+    """A plate and round boss with a concave foot round in two trims, in cm."""
+    made = block(z1=top)
+    radius, fillet, height = .5, .1, 1.5
+    outer = radius + fillet if root_round else radius
+    foot = .5 + fillet if root_round else top
+    made.faces[1].area -= math.pi * outer ** 2
+    made.faces[1].pointOnFace = fakes.pt(.5, .5, top)
+    sides = [face(6, 'Cylinder', (2 + radius, 1.5, (foot + height) / 2), (1, 0, 0),
+                  2 * math.pi * radius * (height - foot),
+                  (2 - radius, 1.5 - radius, foot), (2 + radius, 1.5 + radius, height),
+                  dict(origin=(2, 1.5, 0), axis=(0, 0, 1), radius=radius)),
+             plane(7, 2, height, 1, (2 - radius, 1.5 - radius, height),
+                   (2 + radius, 1.5 + radius, height), math.pi * radius ** 2)]
+    pairs = [(6, 7)]
+    volume = 12 * top + math.pi * radius ** 2 * (height - top)
+    if root_round:
+        slant = math.sqrt(.5)
+        for number, sign in ((8, 1), (9, -1)):
+            low, high = sorted((2, 2 + sign * outer))
+            sides.append(face(number, 'Torus', (2 + sign * (outer - fillet * slant), 1.5, foot - fillet * slant),
+                              (sign * slant, 0, slant), math.pi * fillet * (outer * math.pi / 2 - fillet),
+                              (low, 1.5 - outer, top), (high, 1.5 + outer, foot),
+                              dict(origin=(2, 1.5, foot), axis=(0, 0, 1),
+                                   majorRadius=outer, minorRadius=fillet)))
+            pairs += [(1, number), (6, number)]
+        pairs.append((8, 9))
+        volume += math.pi * (outer * fillet ** 2 * (2 - math.pi / 2) - fillet ** 3 / 3)
+    else:
+        pairs.append((1, 6))
+    # Rebuild the plate's edge list along with the added boss faces.
+    pairs += [(i, j) for i, one in enumerate(made.faces) for j, other in enumerate(made.faces)
+              if i < j and any(other in edge.faces for edge in one.edges)]
+    for one in made.faces:
+        one.edges = []
+    return body(made.faces + sides, pairs, volume)
+
+
+def picked_offset(before, after, trying, monkeypatch, distance=.3, picked=(1,), tangent=(8, 9), slanted=(), ctx=None):
+    """Read named picks before the step, then settle their neighbors after it."""
+    ctx = ctx or Context()
+    ctx.trying = trying
+    component = NS(bRepBodies=[before])
+    for one in before.faces:
+        one.body = before
+    monkeypatch.setattr(features, '_tangent_faces', lambda faces: [before.faces[i] for i in tangent])
+    monkeypatch.setattr(features, '_slanted_beside',
+                        lambda faces: [('Body1', (0, 0, 0)) for _ in slanted])
+    feature = obj('OffsetFacesFeature', inputFaces=[before.faces[i] for i in picked],
+                  distance=fakes.param(distance), parentComponent=component)
+    entry = extract_offset_faces(feature, 't3', 'Offset1', False, ctx)
+    component.bRepBodies = [after]
+    features.settle_offset_faces(feature, entry, entry.pop('_tangent'), False)
+    return entry, ctx
+
+
+def test_a_used_up_boss_foot_round_keeps_the_first_refusal(monkeypatch):
+    before, after = boss_plate(), boss_plate(top=.8, root_round=False)
+    snapshots = [face_moves.shapes_of([one]) for one in (before, after)]
+    with pytest.raises(Unsupported) as original:
+        face_moves.offset_faces(*snapshots, .3, [('Body1', 1)])
+    assert 'only one gone face can be explained' in str(original.value)
+    _, _, unmatched = features._offset_topology(dict(before=snapshots[0], distance=.3,
+                                                    keys=[('Body1', 1)], tangent_keys=[('Body1', 8), ('Body1', 9)]),
+                                               snapshots[1])
+    suffix = f"; {unmatched} faces couldn't be matched" if unmatched is not None else ''
+    ctx = Context()
+    with pytest.raises(Unsupported) as refused:
+        picked_offset(before, after, False, monkeypatch, ctx=ctx)
+    assert str(refused.value) == f"{features._NO_TANGENT}: {original.value}{suffix}"
+    assert ctx.tried == ['Offset1'] and ctx.warnings == []
+
+
+def test_a_used_up_boss_foot_round_tries_only_the_named_face(monkeypatch):
+    entry, ctx = picked_offset(boss_plate(), boss_plate(top=.8, root_round=False), True, monkeypatch)
+    assert entry['kind'] == 'offset_faces' and entry['distance_mm'] == pytest.approx(3)
+    assert entry['faces'] == [[5, 5, 5]]
+    assert not entry.get('other_ways')
+    assert ctx.tried == ['Offset1']
+    assert 'only one gone face can be explained' in ctx.warnings[0]
+
+
+@pytest.mark.parametrize('chamfer_path', [False, True])
+def test_a_partial_topology_match_is_the_second_reading(monkeypatch, chamfer_path):
+    partial = [('matched tangent neighbors', 'only neighbors with an offset match may have moved',
+                [('Body1', [6, 6, 5]), ('Body1', [25, 15, 10])])]
+    monkeypatch.setattr(features, '_offset_topology', lambda state, after: (None, partial, 1))
+    entry, ctx = picked_offset(boss_plate(), boss_plate(top=.8, root_round=False), True, monkeypatch,
+                               slanted=(1,) if chamfer_path else ())
+    assert entry['faces'] == [[5, 5, 5]] and ctx.tried == ['Offset1']
+    other, = entry['other_ways']
+    assert other['if_shape_differs'] and other['note'] == f'{partial[0][0]}: {partial[0][1]}'
+    assert other['steps'] == [{key: value for key, value in entry.items()
+                               if not key.startswith('_') and key != 'other_ways'}
+                              | {'faces': [[5, 5, 5], [25, 15, 10]]}]
+
+
+@pytest.mark.parametrize('trying', [False, True])
+@pytest.mark.parametrize('distance', [None, float('nan'), float('inf')])
+def test_named_picks_without_a_readable_distance_are_always_refused(monkeypatch, trying, distance):
+    with pytest.raises(Unsupported, match='^OffsetFaces signed distance is unavailable or non-finite$'):
+        picked_offset(boss_plate(), boss_plate(top=.8, root_round=False), trying, monkeypatch,
+                      distance=distance)
+
+
+@pytest.mark.parametrize('trying', [False, True])
+def test_a_used_up_boss_foot_round_without_named_picks_stays_refused(trying):
+    before, after = boss_plate(), boss_plate(top=.8, root_round=False)
+    ctx = Context()
+    ctx.trying = trying
+    component = NS(bRepBodies=[before])
+    feature = obj('OffsetFacesFeature', distance=fakes.param(.3), parentComponent=component)
+    entry = extract_offset_faces(feature, 't3', 'Offset1', False, ctx)
+    component.bRepBodies = [after]
+    with pytest.raises(Unsupported, match='only one gone face can be explained'):
+        unpicked_offset.settle(entry, entry.pop('_unpicked'), feature)
+    assert ctx.tried == []
+
+
+def test_a_complete_topology_match_stays_proven_without_a_trial(monkeypatch):
+    entry, ctx = picked_offset(chamfered(chamfer=.02), block(z1=.5), False, monkeypatch,
+                               distance=-.5, tangent=(), slanted=(1,))
+    assert entry['faces'] == [[19.9, 15, 10]]
+    assert 'other_ways' not in entry and ctx.tried == []

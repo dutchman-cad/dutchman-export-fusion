@@ -254,6 +254,9 @@ def match(before, after, distance, picked, tangent):
                 return points(chosen + known), [], unmatched
             except Unsupported:
                 pass
+        if known and len({name for name, _ in chosen}) == 1:
+            return None, [("matched tangent neighbors", "only neighbors with an offset match may have moved",
+                           points(chosen + known))], unmatched
         return None, [], unmatched
     if len({name for name, _ in chosen}) > 1:
         return None, [], unmatched

@@ -138,8 +138,8 @@ def test_an_ambiguous_chain_has_three_named_trials_in_the_right_order(monkeypatc
         settle(monkeypatch, before, after, trying=False)
     entry, ctx = settle(monkeypatch, before, after, trying=True)
     assert ctx.tried == ['Offset1']
-    assert 'all tangent neighbors' in ctx.warnings[0]
-    assert [len(entry['faces']), *[len(way['steps'][0]['faces']) for way in entry['other_ways']]] == [3, 1, 2]
+    assert 'faces appeared or vanished' in ctx.warnings[0]
+    assert [len(entry['faces']), *[len(way['steps'][0]['faces']) for way in entry['other_ways']]] == [1, 2, 3]
     assert all(way['if_shape_differs'] and way['note'] for way in entry['other_ways'])
 
 
@@ -160,7 +160,10 @@ def test_a_hopeless_change_keeps_the_refusal_and_adds_the_unmatched_count(monkey
     extra.kind = 'Unknown'
     after['Body1'].faces.append(extra)
     with pytest.raises(Unsupported, match="faces appeared or vanished.*1 faces couldn't be matched"):
-        settle(monkeypatch, before, after, trying=True)
+        settle(monkeypatch, before, after, trying=False)
+    entry, ctx = settle(monkeypatch, before, after, trying=True)
+    assert entry['faces'] == [[15, 30, 5]] and not entry.get('other_ways')
+    assert "1 faces couldn't be matched" in ctx.warnings[0]
 
 
 def test_a_linked_design_is_refused_before_reading_bodies():
@@ -177,13 +180,29 @@ def test_wrong_volume_and_remote_changes_are_not_proven():
     before = shapes(rounded())
     after = split(shapes(rounded(width=4.5, depth=3.5, radius=1.5)), 5)
     after['Body1'].volume += 1
-    assert read(before, after)[0:2] == (None, [])
+    found, ways, _ = read(before, after)
+    assert found is None
+    assert len(ways) == 1 and ways[0][0] == 'matched tangent neighbors'
+    assert len(ways[0][2]) == 3
     after = split(shapes(rounded(width=4.5, depth=3.5, radius=1.5)), 5)
     remote = fm._face(plane(77, 2, 0, -1, (8, 0, 0), (9, 1, 0), 1))
     before['Body1'].faces.append(remote)
     after['Body1'].faces.append(deepcopy(remote))
     after['Body1'].faces[-1].area += 1
-    assert read(before, after)[0:2] == (None, [])
+    assert read(before, after)[0] is None
+
+
+def test_partial_surface_matches_are_alternatives_to_the_named_picks(monkeypatch):
+    before = shapes(rounded())
+    after = split(shapes(rounded(width=4.5, depth=3.5, radius=1.5)), 5)
+    after['Body1'].volume += 1
+    with pytest.raises(Unsupported, match='faces appeared or vanished'):
+        settle(monkeypatch, before, after, trying=False)
+    entry, ctx = settle(monkeypatch, before, after, trying=True)
+    assert entry['faces'] == [[15, 30, 5]] and ctx.tried == ['Offset1']
+    other, = entry['other_ways']
+    assert other['if_shape_differs'] and other['note'].startswith('matched tangent neighbors:')
+    assert len(other['steps'][0]['faces']) == 3
 
 
 def test_five_hundred_faces_are_compared_locally(monkeypatch):

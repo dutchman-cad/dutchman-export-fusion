@@ -1361,6 +1361,132 @@ def step_down(high=2.0, low=1.0, wide=4.0, split=1.0, deep=3.0):
                 pairs + [(5, 0), (5, 2), (5, 3), (5, 7), (6, 1), (6, 2), (6, 3), (6, 7), (7, 2), (7, 3)], volume)
 
 
+def meeting_trial(before, after, trying=True):
+    from extract.common import Context
+    ctx = Context()
+    ctx.trying = trying
+    entry = dict(id='t3', name='Step1')
+    state = (NS(bRepBodies=[after]), face_moves.shapes_of([before]), ctx)
+    face_moves.settle_face_move(entry, state)
+    # The timeline rolls back and runs this before publishing the rows.
+    face_moves.inner_points(entry, [before])
+    return entry, ctx
+
+
+@pytest.mark.parametrize('high,low,end_high,end_low,first,volumes', [
+    (.6, .5, 1.1, .8, 5, [6300, 7800, 10500, 9000]),
+    (1.1, 1.0, .8, .5, 6, [12300, 7800, 6900, 11400]),
+])
+def test_parallel_faces_that_pass_an_old_place_have_two_grouped_trial_orders(
+        high, low, end_high, end_low, first, volumes):
+    before, after = step_down(high=high, low=low), step_down(high=end_high, low=end_low)
+    # Widths are 10 and 30 mm, depth 30 mm. For the outward move:
+    # V0 = 10*30*6 + 30*30*5 = 6300; high +5 gives 7800; low +3 gives 10500.
+    # Reversed, low +3 gives 9000, then high +5 gives the same 10500 mm3.
+    # For the inward move: V0 = 10*30*11 + 30*30*10 = 12300;
+    # low -5 gives 7800, high -3 gives 6900. Reversed: 11400, then 6900 mm3.
+    with pytest.raises(Unsupported, match='its faces moved in different ways'):
+        meeting_trial(before, after, trying=False)
+    entry, ctx = meeting_trial(before, after)
+    assert ctx.tried == ['Step1']
+    assert 'its faces moved in different ways' in ctx.warnings[0]
+    primary = [entry, *entry['_more_steps']]
+    alternate, = entry['other_ways']
+    assert alternate['if_shape_differs']
+    assert alternate['note'] == 'the offset groups in the opposite order'
+    changed, _ = face_moves._changes(face_moves.shapes_of([before]), face_moves.shapes_of([after]))
+    by_index = {c.index: c for c in changed}
+    order = [first, 11 - first]  # the high and low faces have indices 5 and 6
+    for rows, indices, middle in ((primary, order, volumes[1]),
+                                  (alternate['steps'], list(reversed(order)), volumes[3])):
+        heights = [high * 10, low * 10]
+        assert len(rows) == 2
+        assert [r['kind'] for r in rows] == ['offset_faces', 'offset_faces']
+        assert [r['id'] for r in rows] == ['t3', 't3_2']
+        assert [r['name'] for r in rows] == ['Step1', 'Step1_2']
+        for n, (row, index) in enumerate(zip(rows, indices)):
+            c = by_index[index]
+            assert row['faces'] == [pytest.approx(face_moves._mm(c.a.point))]
+            assert row['distance_mm'] == pytest.approx(10 * c.motion[1])
+            heights[index - 5] += row['distance_mm']
+            volume = 10 * 30 * heights[0] + 30 * 30 * heights[1]
+            assert volume == pytest.approx(middle if n == 0 else volumes[2])
+        assert heights == pytest.approx([end_high * 10, end_low * 10])
+        assert volume == pytest.approx(after.volume * 1000)
+    design, _ = box_design()
+    model = extract_design(fakes.fake_app(), design)
+    entry.pop('_more_steps')
+    model['timeline'].extend(primary)
+    validate(model)
+
+
+def test_meeting_offsets_keep_equal_distances_together_and_relocate_later_points(monkeypatch):
+    before, after = block(), block(x1=4.5, y1=3.5, z1=1.2)
+    with pytest.raises(Unsupported, match='different distances and meet or pass each other'):
+        meeting_trial(before, after, trying=False)
+    # A recentering on the rolled-back body must not overwrite intermediate selectors.
+    monkeypatch.setattr(face_moves, 'inner_point', lambda face: pytest.fail('old face was used'))
+    entry, _ = meeting_trial(before, after)
+    first, second = entry, entry['_more_steps'][0]
+    assert (first['distance_mm'], second['distance_mm']) == (5, pytest.approx(2))
+    assert first['faces'] == [[20, 30, 5], [40, 15, 5]]
+    assert second['faces'] == [[22.5, 17.5, 10]]
+    alternate, = entry['other_ways']
+    top, sides = alternate['steps']
+    assert top['faces'] == [[20, 15, 10]]
+    assert sides['faces'] == [[20, 30, 6], [40, 15, 6]]
+    # 40*30*10 = 12000 mm3; the grouped sides give 45*35*10 = 15750;
+    # top +2 then gives 45*35*12 = 18900. Reversed: 14400, then 18900.
+    for rows, expected in (([first, second], [15750, 18900]),
+                           (alternate['steps'], [14400, 18900])):
+        size = [40, 30, 10]
+        for row, volume in zip(rows, expected):
+            for point in row['faces']:
+                axis = next(k for k, v in enumerate(point) if v == size[k])
+                size[axis] += row['distance_mm']
+            assert math.prod(size) == pytest.approx(volume)
+        assert math.prod(size) == pytest.approx(after.volume * 1000)
+    assert '_current_face_points' not in entry
+
+
+def test_a_turned_face_with_other_offsets_stays_refused_in_a_trial():
+    before, after = block(), tilted(5)
+    after.faces[5].pointOnFace.x += .3
+    after.faces[5].geometry.origin.x += .3
+    with pytest.raises(Unsupported, match='it turns a face and changes 2 faces'):
+        meeting_trial(before, after)
+    with pytest.raises(Unsupported):
+        face_moves.meeting_offset_orders(face_moves.shapes_of([before]), face_moves.shapes_of([after]))
+
+
+def test_intermediate_face_points_follow_slanted_planes_too():
+    was, now = [face_moves.shapes_of([one]) for one in (block(), block(x1=4.5, y1=3.5, z1=1.2))]
+    angle = math.radians(30)
+
+    def turn(point):
+        x, y, z = point
+        return [math.cos(angle) * x - math.sin(angle) * y,
+                math.sin(angle) * x + math.cos(angle) * y, z]
+
+    for shape in (was['Body1'], now['Body1']):
+        for face in shape.faces:
+            face.point, face.centroid, face.normal = map(turn, (face.point, face.centroid, face.normal))
+            corners = [turn([x, y, z]) for x in (face.box[0][0], face.box[1][0])
+                       for y in (face.box[0][1], face.box[1][1]) for z in (face.box[0][2], face.box[1][2])]
+            face.box = [[min(p[k] for p in corners) for k in range(3)],
+                        [max(p[k] for p in corners) for k in range(3)]]
+    primary, alternate = face_moves.meeting_offset_orders(was, now)
+    assert primary[1][0]['faces'] == [pytest.approx(turn([22.5, 17.5, 10]))]
+    assert alternate[1][0]['faces'] == [pytest.approx(turn([20, 30, 6])), pytest.approx(turn([40, 15, 6]))]
+
+
+def test_intermediate_point_reading_does_not_replace_a_hole_with_a_convex_patch():
+    was, now = [face_moves.shapes_of([one])
+                for one in (block(holes=[(1, 1, .2)]), block(x1=4.5, z1=1.2, holes=[(1, 1, .2)]))]
+    with pytest.raises(Unsupported):
+        face_moves.meeting_offset_orders(was, now)
+
+
 def flush(before, after):
     return face_moves.flush_moves(*(face_moves.shapes_of([one]) for one in (before, after)))
 

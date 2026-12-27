@@ -692,7 +692,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if heights:
                     extrude_ends.check_heights(finished("where its two sides end"), heights)
                 if "_thin_wall" in entry:
-                    thin_walls.settle(finished("where its wall is"), entry, entry.pop("_thin_wall"))
+                    thin_walls.settle(finished("where its wall is"), entry, entry.pop("_thin_wall"), ctx)
                 leaning = entry.pop("_walls", None)
                 if leaning:
                     snapshot = extrude_taper.settle(finished("which way its side faces lean"), entry,
@@ -733,7 +733,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                                before_names, read_only)
                 if "_mirrored_faces" in entry:
                     mirrored = entry.pop("_mirrored_faces")
-                    mirror_proof.settle_faces(finished("the faces it makes"), entry, mirrored)
+                    mirror_proof.settle_faces(finished("the faces it makes"), entry, mirrored, ctx)
                 if "_combined" in entry:
                     finished("the bodies it leaves")
                     combine_across.settle(starts, entry)
@@ -811,7 +811,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_split" in entry:
                     features.settle_split(finished("the pieces it made"), entry, ctx)
                 if "_plane" in entry:
-                    features.settle_plane_split(finished("the pieces it made"), entry)
+                    features.settle_plane_split(finished("the pieces it made"), entry, ctx)
                 if entry.get("kind") == "split":
                     # A face that is written as the tool is on a body that a step has to name.
                     for row in (entry, *entry.get("_more_steps", [])):

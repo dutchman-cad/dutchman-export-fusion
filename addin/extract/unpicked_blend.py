@@ -1001,3 +1001,86 @@ def other_part_rounds(before, bodies, size):
                     {"point": _mm(pick.edge.samples[2])} for _, pick in subset]}])
     row = {"edge_sets": choices[0], "tangent_chain": len(choices[0][0]["edges"]) < len(picks)}
     return row, [[("p" + str(n), choice)] for n, choice in enumerate(choices[1:], 1)]
+
+
+def _same_border(was, old, now, matches):
+    """Whether the sampled outlines of a face and its surviving surface agree."""
+    before = [edge for edge in was.edges if old in edge.faces]
+    after = [edge for edge in now.edges if any(j in matches for j in edge.faces)]
+    return all(any(_to_line(point, other.line) <= _BESIDE for other in right)
+               for left, right in ((before, after), (after, before))
+               for edge in left for point in edge.samples + edge.line)
+
+
+def _likely_blend_edges(was, now, kind, size):
+    """Likely picks and the narrower proof for each. All geometry is from guarded snapshots.
+
+    Unlike the exact reader, allow split faces and an edge that partly survives. Both old sides
+    must have changed, and a new face of the stated size must lie between their surviving surfaces.
+    """
+    before = [next((j for j in range(i) if _same(was.faces[j], face)), i)
+              for i, face in enumerate(was.faces)]
+    after = [next((before[i] for i, old in enumerate(was.faces) if _same(old, face)), None)
+             for face in now.faces]
+    changed = set()
+    for i, face in enumerate(was.faces):
+        matches = [j for j, other in enumerate(now.faces) if _same(face, other)]
+        if matches and (not any(_unchanged(face, now.faces[j]) for j in matches)
+                        or not _same_border(was, i, now, matches)):
+            changed.add(i)
+    picks = []
+    for edge in was.edges:
+        if not all(i in changed for i in edge.faces):
+            continue
+        one, other = (was.faces[i] for i in edge.faces)
+        pair = [before[i] for i in edge.faces]
+        beside = [_gap(face, edge.samples[2]) for face in (one, other)]
+        if pair[0] == pair[1] or None in beside or math.dist(beside[0][1], beside[1][1]) < _SMOOTH:
+            continue  # no sharp edge to cut, including the borders of an earlier round
+        own, proven = [], []
+        for j, surface in enumerate(after):
+            if surface is not None:
+                continue  # an earlier round or flat isn't evidence for this step
+            if kind == "fillet":
+                measured, borders = _round_size(now.faces[j], one, other, edge.samples) or (None, None)
+                fits = measured is not None and abs(measured - size) <= _FIT
+            else:
+                measured = borders = _chamfer_size(now.faces[j], one, other, edge.samples)
+                fits = measured is not None and all(abs(distance - size) <= _FIT for distance in measured)
+            if not fits or not all(_runs_along(now, after, j, side, None, edge) for side in pair):
+                continue
+            own.append(j)
+            if all(_runs_along(now, after, j, side, away, edge) for side, away in zip(pair, borders)):
+                proven.append(j)
+        if own:
+            gone = not any(_to_line(point, edge.line) <= _BESIDE
+                           for remaining in now.edges for point in remaining.samples)
+            unique_sides = all(before.count(i) == after.count(i) == 1 for i in pair)
+            picks.append(SimpleNamespace(edge=edge, new=own,
+                                         sure=gone and unique_sides and len(own) == len(proven) == 1))
+    return picks
+
+
+def other_part_blends(before, bodies, size, kind):
+    """All likely edges first, then only the sure ones, for a trial checked against the whole part."""
+    after = _bodies(SimpleNamespace(bRepBodies=bodies), True, False)
+    if set(before) != set(after):
+        _refuse("bodies appeared or vanished")
+    picks = []
+    for name, was in before.items():
+        own = _likely_blend_edges(was, after[name], kind, size)
+        for pick in own:
+            pick.sure &= not any(other is not pick and set(pick.new) & set(other.new) for other in own)
+        picks.extend(own)
+    if not picks:
+        raise features.NothingHere("no edge of this part's solid bodies is gone after it")
+
+    def row(chosen):
+        points = [_mm(pick.edge.samples[2]) for pick in chosen]
+        if kind == "fillet":
+            return {"edge_sets": [{"radius_mm": units.cm_to_mm(size), "edges": [
+                {"point": point} for point in points]}], "tangent_chain": False}
+        return {"distance_mm": units.cm_to_mm(size), "edges": points}
+
+    sure = [pick for pick in picks if pick.sure]
+    return row(picks), row(sure) if sure and len(sure) < len(picks) else None
