@@ -2184,11 +2184,12 @@ echo '{"bodies":['"$bodies"']}'
         // Built alone, the second part gets as far as a try, and the report accounts for it. The whole
         // design stops before that part. Nothing else may differ.
         let untried = |mut made: Made| {
-            let kept = made
+            let kept: Vec<&str> = made
                 .text
                 .lines()
-                .filter(|line| !line.starts_with("Peg: 1 try: "));
-            made.text = kept.map(|line| format!("{line}\n")).collect();
+                .filter(|line| !line.starts_with("Peg: 1 try: "))
+                .collect();
+            made.text = kept.join("\n") + "\n";
             for part in made.model["assembly"]["documents"]
                 .as_object_mut()
                 .unwrap()
