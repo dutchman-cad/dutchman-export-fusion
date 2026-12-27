@@ -157,7 +157,6 @@ fn unsupported_base_keeps_refusal_without_writing_sidecars() {
 }
 
 /// The files of stored shapes that the script `name` in `folder` reads. Each one has to be there.
-#[cfg(unix)]
 fn stored_files(folder: &std::path::Path, name: &str) -> Vec<String> {
     let text = std::fs::read_to_string(folder.join(name)).unwrap();
     let script: Value = serde_json::from_str(&text).unwrap();
