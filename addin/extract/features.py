@@ -2494,7 +2494,8 @@ def note_other_points(entry, feature):
     for row in rows:
         points = _picked_points(row)
         name_other_points(row, [(point, wanted[tuple(point)]) for point in points])
-        if _whole_chains({tuple(point) for point in points}, live):
+        # A radius that changes along the edge would run along the whole chain.
+        if "fillet_type" not in row and _whole_chains({tuple(point) for point in points}, live):
             row["whole_chains"] = True
 
 
