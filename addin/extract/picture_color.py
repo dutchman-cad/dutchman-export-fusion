@@ -8,6 +8,7 @@ PNG averages include every visible sample. No exception text leaves this module.
 
 from array import array
 import os
+import posixpath
 import stat
 import struct
 import time
@@ -28,12 +29,32 @@ def _size(width, height):
         raise ValueError
 
 
+def _is_local(path, windows=os.name == 'nt'):
+    """Whether `path` is a full path on this computer. The design holds the path, and opening one on
+    another computer would sign in there. So only the forms that can't leave this one are read."""
+    if not isinstance(path, str) or '\0' in path:
+        return False
+    if windows:
+        # Not \\server\share, and none of the other spellings of it, such as \\?\UNC and \??\UNC.
+        return len(path) > 3 and path[0].isascii() and path[0].isalpha() and path[1] == ':' and path[2] in '\\/'
+    if not path.startswith('/') or path.startswith('//'):
+        return False
+    # A Mac mounts a server when a path below these folders is opened.
+    folders = posixpath.normpath(path).lower().split('/')[1:]
+    if folders[:3] == ['system', 'volumes', 'data']:
+        folders = folders[3:]
+    return folders[:1] not in (['net'], ['network'])
+
+
 def average_color(path):
     """An sRGB tuple, or None for an unreadable, unsupported or unsafe file."""
     deadline = time.monotonic() + MAX_SECONDS
     try:
         # A pipe or device must not hold up the export. The descriptor also avoids
         # a stat/open race, and a file that grows is still read only up to the cap.
+        path = os.fspath(path)
+        if not _is_local(path):
+            return None
         fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
         with os.fdopen(fd, 'rb') as file:
             info = os.fstat(file.fileno())
