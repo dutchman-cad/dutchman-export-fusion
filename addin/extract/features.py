@@ -3656,12 +3656,13 @@ def _line_ends(edge):
     return [units.point3_mm(getattr(edge, key).geometry) for key in ("startVertex", "endVertex")]
 
 
-def _low_wall(first, first_radius, second, second_radius):
+def _low_wall(first, first_radius, second, second_radius, sides=False):
     """How high the flat wall between a convex and a concave edge is, and how much of it the round of
     `first` needs (mm), when it is too low for both rounds. Else None.
 
     Both edges are straight and parallel. A round of radius r touches the wall at r tan(t / 2) from its
-    edge, where t is the angle between the normals of the two faces at the edge.
+    edge, where t is the angle between the normals of the two faces at the edge. With `sides`, it also
+    gives whether each edge is convex: (height, first, second).
     """
     if type_name(first) != "BRepEdge" or type_name(second) != "BRepEdge":
         return None
@@ -3708,7 +3709,7 @@ def _low_wall(first, first_radius, second, second_radius):
     middle = [s + (low + high) / 2 * w + height / 2 * u for s, w, u in zip(start, way, up)]
     if not _on_face(wall, middle, _outward(wall, first.pointOnEdge)):
         return None  # the face has a gap there: the edges face each other across it
-    return height, reach[0]
+    return (height, *sticks_out) if sides else (height, reach[0])
 
 
 def _in_pick_order(feature, separate, entry, ctx):
@@ -3716,7 +3717,7 @@ def _in_pick_order(feature, separate, entry, ctx):
 
     Where the rounds of a convex and a concave edge don't both fit on the wall between them, Fusion
     keeps the one picked first in its place, and the other one gives way. SolidCraft favors the convex
-    one within a step, whatever the order of its edges.
+    one within a step, whatever the order of its edges. `round_order` checks the order just after the step.
     """
     picks, problem = [], None  # [number of the set, radius, the edges the pick rounds]
     for number, (es, fields) in enumerate(separate):
@@ -3732,7 +3733,7 @@ def _in_pick_order(feature, separate, entry, ctx):
                     picks.append((number, radius, edges))
         except (AttributeError, RuntimeError, TypeError):
             return None
-    turn, clash, uncertain = [0] * len(picks), set(), False
+    turn, clash, uncertain, pairs = [0] * len(picks), set(), False, []
     for later in range(len(picks)):
         for sooner in range(later):
             for a in picks[sooner][2]:
@@ -3751,6 +3752,7 @@ def _in_pick_order(feature, separate, entry, ctx):
                             raise Unsupported(why)
                         uncertain = True
                     clash |= {sooner, later}
+                    pairs.append((sooner, a, later, b))
                     turn[later] = max(turn[later], turn[sooner] + 1)
     if not clash:
         return None
@@ -3791,7 +3793,10 @@ def _in_pick_order(feature, separate, entry, ctx):
         for way in made.get("other_ways", []):
             way["if_shape_differs"] = True
         return made
-    return _split_steps(entry, steps, ctx)
+    made = _split_steps(entry, steps, ctx)
+    from . import round_order
+    round_order.note(made, picks, pairs)
+    return made
 
 
 def _named_edge(definition):
