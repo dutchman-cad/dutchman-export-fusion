@@ -7823,6 +7823,31 @@ def check_face_bodies(entry, known, ctx, bodies):
             del step["body"]
 
 
+def name_edge_body(entry, feature, known, ctx):
+    """Say which body a round or chamfer is on, when one of its edge points lies on another body too, as
+    where a tool is kept in the pocket that it cut. SolidCraft refuses such a point without the name."""
+    bodies = part_bodies(feature, ctx)
+    if len(bodies) < 2:
+        return
+    try:
+        owner = getattr(feature, "resolvedFeature", None) or feature
+        names = {str(edge.body.name) for es in items(getattr(owner, "edgeSets", None))
+                 for edge in items(getattr(es, "edges", None) or getattr(es, "entities", None))}
+    except (AttributeError, RuntimeError, TypeError):
+        return
+    if len(names) != 1 or not names <= known:
+        return
+    [name] = names
+    others = [body for body in bodies if str(body.name) != name]
+    ways = [step for way in entry.get("other_ways", []) for step in way["steps"]]
+    for step in (entry, *entry.get("_more_steps", []), *ways):
+        if step["kind"] not in ("fillet", "chamfer") or step.get("body"):
+            continue
+        points = [edge["point"] for row in step.get("edge_sets", []) for edge in row["edges"]] + step.get("edges", [])
+        if any(on_body(body, [v / units.CM_TO_MM for v in point]) for point in points for body in others):
+            step["body"] = name
+
+
 def _state_owners(entry, owners):
     """Note the bodies of the picked faces: on the step when it is one body, else for one step each."""
     if owners and len(set(owners)) == 1:

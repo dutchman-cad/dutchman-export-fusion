@@ -7,6 +7,7 @@ All notable changes to this project are listed here.
 - Try a thin extrude whose wall ends inside other material, when all its visible faces fit only one side. Kept only when the rebuilt part matches.
 - Try a mirror of faces whose copy meets other faces of the part and is cut short there. Kept only when the rebuilt part matches.
 - Try a Move that stands in another component and also moves bodies of this part, which Fusion doesn't list. Kept only when the rebuilt part matches.
+- Say which body a round or chamfer is on when another body has an edge at the same place, as where a tool is kept in the pocket that it cut. SolidCraft refused the step.
 - Try a split by a plane that leaves three pieces. A point finds the piece that keeps the name, and the other two are named in both orders. Kept only when the rebuilt part matches.
 - Write a drilled hole around a narrower one also as a turned cut, because its center isn't on a face any more.
 - Try meeting face moves as grouped offsets in two opposite orders, with face points updated between rows. Kept only when the rebuilt part matches.

@@ -643,6 +643,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     features.check_face_bodies(entry, starts.named_bodies(timeline + ([start] if start else [])), ctx,
                                                [] if suppressed or rolled_after
                                                else features.part_bodies(entity, ctx))
+                if entry["kind"] in ("fillet", "chamfer") and not (proven or suppressed or rolled_after):
+                    features.name_edge_body(
+                        entry, entity, starts.named_bodies(timeline + ([start] if start else [])), ctx)
                 if proven:
                     unpicked_blend.check_bodies(
                         entry, starts.named_bodies(timeline + ([start] if start else [])), ctx)
