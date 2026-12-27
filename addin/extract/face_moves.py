@@ -17,6 +17,8 @@ Meeting flat offsets can instead be tried in two group orders, with selectors on
 solid (meeting_offset_orders). Only a rebuild that matches the finished bodies can keep that reading.
 
 A flat face can still go with the chamfers beside it (with_chamfers), when it is wide enough.
+A complete translation of those faces beside straight trimmed walls can also be tried without
+claiming the intermediate offsets are safe (chamfer_along_ways).
 
 An Offset Face states its faces and distance itself, so there a selected face may also be gone, when
 it merged with a face on the surface that it reached.
@@ -1332,14 +1334,8 @@ def likely_moves(before, after):
     return rows
 
 
-def with_chamfers(before, after, distance, picked, point, certain=True):
-    """The rows (fields, body name) of an offset by `distance` cm of one flat face that took the
-    chamfers beside it along. `picked` is its (body name, face key), and `point` a point well inside it.
-
-    A chamfer goes by less than the face, so each distance is an offset of its own. SolidCraft takes
-    no chamfer along. The solid between the offsets has to exist: a face that goes out goes first,
-    and one that goes in goes last, after the chamfers have cut deeper into it. That isn't looked at
-    without `certain`."""
+def _chamfer_move(before, after, distance, picked):
+    """Match the picked flat face and the chamfer surfaces translated beside it."""
     changed, matched = _changes(before, after)
     name, key = picked
     index = before[name].keys.get(key) if name in before else None
@@ -1354,6 +1350,19 @@ def with_chamfers(before, after, distance, picked, point, certain=True):
             raise Unsupported(f"a {c.a.kind} face isn't a chamfer that moved with the face beside it: {_seen(changed)}")
     if not chamfers:
         raise Unsupported("no chamfer moved")
+    return changed, matched, top, chamfers
+
+
+def with_chamfers(before, after, distance, picked, point, certain=True):
+    """The rows (fields, body name) of an offset by `distance` cm of one flat face that took the
+    chamfers beside it along. `picked` is its (body name, face key), and `point` a point well inside it.
+
+    A chamfer goes by less than the face, so each distance is an offset of its own. SolidCraft takes
+    no chamfer along. The solid between the offsets has to exist: a face that goes out goes first,
+    and one that goes in goes last, after the chamfers have cut deeper into it. That isn't looked at
+    without `certain`."""
+    changed, matched, top, chamfers = _chamfer_move(before, after, distance, picked)
+    name, _ = picked
     # The face while the chamfers cut deepest into it: it has to be there, and what else ends on it
     # has to be clear of them.
     was = before[name]
@@ -1375,6 +1384,12 @@ def with_chamfers(before, after, distance, picked, point, certain=True):
                 for cut in cuts for at in corners):
             raise Unsupported(f"a {face.kind} face beside the face it selects is too near to a chamfer that moved")
     _prove(before, after, changed, matched)
+    return _chamfer_offset_rows(top, chamfers, distance, point)
+
+
+def _chamfer_offset_rows(top, chamfers, distance, point):
+    """The measured chamfer offsets, in the same order as with_chamfers."""
+    name = top.body
     groups = []
     for c in chamfers:
         same = next((g for g in groups if abs(g[0].motion[1] - c.motion[1]) <= _LENGTH), None)
@@ -1385,6 +1400,78 @@ def with_chamfers(before, after, distance, picked, point, certain=True):
     rows = [(_offset_row(group[0].motion[1], group), name) for group in groups]
     own = ({"kind": "offset_faces", "distance_mm": units.cm_to_mm(distance), "faces": [_mm(point)]}, name)
     return [own, *rows] if distance > 0 else [*rows, own]
+
+
+def _wall_along(a, b, up, move):
+    """A straight wall with one end translated and the other fixed.
+
+    The box must gain or lose exactly the move at one end, and its area must gain or lose
+    the same strip. Oblique boxes or a cylinder cut across a chamfer can fail this conservative
+    test; they don't get this reading just because their underlying surface stayed put.
+    """
+    from . import moved_end
+    if not moved_end._wall(a, b, up, move):
+        return False
+    low, high = moved_end._span(a, up)
+    below, above = moved_end._span(b, up)
+    distance = geometry.dot(up, move)
+    at_top = abs(low - below) <= _LENGTH and abs(high + distance - above) <= _LENGTH
+    at_bottom = abs(high - above) <= _LENGTH and abs(low + distance - below) <= _LENGTH
+    if not (at_top or at_bottom) or min(high - low, above - below) <= _LENGTH:
+        return False
+    if a.kind == "Plane":
+        across = geometry.normalize(_cross(a.normal, up))
+        left, right = moved_end._span(a, across)
+        strip = right - left
+    else:
+        # Square-ended cylinders (including partial ones) keep their area per unit length.
+        strip = a.area / (high - low)
+    expected = strip * ((above - below) - (high - low))
+    return abs(b.area - a.area - expected) <= max(_SHARE * max(a.area, b.area), 1e-7)
+
+
+def chamfer_along_ways(before, after, distance, picked, point, step, inside):
+    """Trials of a completely accounted-for chamfer translation beside straight walls.
+
+    Every matched face must be unchanged, a rigidly translated picked face or chamfer, or a
+    wall lengthened/shortened by the move. Unlike the intermediate-solid proof in with_chamfers,
+    proximity to a hole, boss, or rounded corner is irrelevant here. Only the finished bodies
+    are explained: the converter must still check the rebuilt part before keeping either trial.
+    A safe cut through the walls adds the existing moved_end reading as the second way.
+    """
+    from . import moved_end
+    _, matched, top, chamfers = _chamfer_move(before, after, distance, picked)
+    move = [distance * n for n in top.a.normal]
+    moving = {c.index for c in [top, *chamfers]}
+    name = top.body
+    for body, was in before.items():
+        now = after[body]
+        for i, j in matched[body].items():
+            a, b = was.faces[i], now.faces[j]
+            if body == name and i in moving:
+                fits = moved_end._equal(a, b, move)
+            elif _same_surface(a, b) and moved_end.unchanged(a, b):
+                continue
+            else:
+                fits = body == name and _wall_along(a, b, top.a.normal, move)
+            if not fits:
+                raise Unsupported(NO_STEP)
+        # The translated faces sweep a constant section; the walls add no swept volume.
+        section = moved_end._facing([c.a for c in [top, *chamfers]], top.a.normal) if body == name else 0.0
+        if section is None or abs(now.volume - was.volume - distance * section) > max(1e-6 * abs(was.volume), 1e-7):
+            raise Unsupported(NO_STEP)
+        shift = move if body == name else [0.0, 0.0, 0.0]
+        if any(abs(x - y) > _LENGTH and abs(x + d - y) > _LENGTH
+               for one, other in zip(was.box, now.box) for x, y, d in zip(one, other, shift)):
+            raise Unsupported(NO_STEP)
+    ways = [_chamfer_offset_rows(top, chamfers, distance, point)]
+    try:
+        found = moved_end.read(before[name], after[name])
+        if _near([found.far * n for n in found.way], move):
+            ways.append([(row, name) for row in moved_end.rows(name, before[name], after[name], step, inside)])
+    except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        pass  # no safe cut: the measured offsets remain a trial
+    return ways
 
 
 def offset_blend_ways(before, after, distance, picked, point):

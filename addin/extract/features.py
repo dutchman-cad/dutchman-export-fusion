@@ -8293,6 +8293,8 @@ def _settle_chamfers(entry, state, bodies):
                 rows = chamfers(True)
             except Unsupported as other:
                 refusal = f"{why}; {other}"
+                if _offset_chamfer_along_trial(entry, state, after, bodies, refusal):
+                    return
                 try:
                     ways = _offset_blend_ways(entry, state, after)
                 except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
@@ -8320,6 +8322,31 @@ def _settle_chamfers(entry, state, bodies):
     entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
     if "_owners" in entry:
         entry["_owners"] = [name for name, _ in found]
+
+
+def _offset_chamfer_along_trial(entry, state, after, bodies, refusal):
+    """Try measured offsets and, when a cut fits, translate the entire chamfered end."""
+    from . import face_moves, moved_end
+    try:
+        name, _ = state["keys"][0]
+        point = [v / units.CM_TO_MM for v in entry["faces"][0]]
+        ways = face_moves.chamfer_along_ways(
+            state["before"], after, state["distance"], state["keys"][0], point,
+            entry["name"], moved_end.within(bodies[name]))
+    except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        return False
+    if not _tries(state["ctx"], entry["name"], refusal):
+        raise Unsupported(refusal)
+    alternatives = []
+    for rows in ways[1:]:
+        made = {"id": entry["id"], "name": entry["name"]}
+        # These rows already name their split, moved, removed, and joined bodies.
+        face_moves.fill_steps(made, rows, False)
+        alternatives.append({"if_shape_differs": True, "steps": [made, *made.pop("_more_steps", [])]})
+    face_moves.fill_steps(entry, ways[0], "body" in entry)
+    if alternatives:
+        entry["other_ways"] = alternatives
+    return True
 
 
 def _offset_blend_ways(entry, state, after):

@@ -1148,12 +1148,12 @@ def test_a_hole_that_the_chamfer_would_cut_into_is_refused():
         lowered(3.5)
 
 
-def blend_trial(before, after, distance=-.5, trying=True):
+def blend_trial(before, after, distance=-.5, trying=True, point=None):
     from extract.common import Context
     ctx = Context()
     ctx.trying = trying
     entry = dict(id='t3', name='Step1', kind='offset_faces', suppressed=False,
-                 distance_mm=10 * distance, faces=[[20, 15, 10]], body='Body1')
+                 distance_mm=10 * distance, faces=[point or [20, 15, 10]], body='Body1')
     state = dict(before=face_moves.shapes_of([before]), keys=[('Body1', 1)],
                  distance=distance, ctx=ctx)
     features._settle_chamfers(entry, state, {'Body1': after})
@@ -1167,16 +1167,17 @@ def test_a_plate_with_a_chamfer_and_a_nearby_hole_has_both_readings():
     entry, ctx = blend_trial(before, after)
     assert ctx.tried == ['Step1']
     assert 'too near to a chamfer that moved' in ctx.warnings[0]
-    # Reintersect the wall first; if that doesn't fit, explicitly move the chamfer.
-    assert (entry['distance_mm'], entry['faces'], entry['body']) == (-5, [[20, 15, 10]], 'Body1')
-    moved = entry['other_ways'][0]
-    assert moved['if_shape_differs']
-    assert [row['distance_mm'] for row in moved['steps']] == [pytest.approx(-5 * math.sqrt(.5)), -5]
-    assert [(row['id'], row['name'], row['body']) for row in moved['steps']] == [
+    # Every trim fits the translation, so the measured offsets are the first trial.
+    steps = [entry, *entry.pop('_more_steps')]
+    assert [row['distance_mm'] for row in steps] == [pytest.approx(-5 * math.sqrt(.5)), -5]
+    assert [(row['id'], row['name'], row['body']) for row in steps] == [
         ('t3', 'Step1', 'Body1'), ('t3_2', 'Step1_2', 'Body1')]
+    moved, = entry['other_ways']
+    assert moved['if_shape_differs']
+    assert [row['kind'] for row in moved['steps']] == ['split', 'split', 'remove', 'move', 'combine']
     design, _ = box_design()
     model = extract_design(fakes.fake_app(), design)
-    model['timeline'].append(entry)
+    model['timeline'] += steps
     validate(model)
 
 
