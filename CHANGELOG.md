@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try nearby straight sweep ends carried to the profile plane, with an optional straight continuation, then a profile moved to the path end. Keep existing readings first and accept trials only when the rebuilt part matches.
 - Give each check of stored shapes a temporary folder of its own. An export could stop with "File exists" when a folder was left behind by an earlier one, or when two checks ran at once.
 - Show a small difference from Fusion with enough decimals. The report said "0.57 mm3, not 0.57".
 - Try face patterns of stepped holes with mouth chamfers and holes trimmed by curved tube walls, and keep their independent cuts available to patterns after a stored start. Kept only when every rebuilt body matches.

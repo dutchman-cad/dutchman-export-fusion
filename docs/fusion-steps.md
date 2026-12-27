@@ -491,6 +491,17 @@ A path of several curves is cut in the curve where the sweep ends, and the other
 sketches. A closed path has no end faces, so a part of one is refused, and a twist around one comes
 over with a warning. So does a twist whose path crosses the profile's plane more than once.
 
+When the path misses the profile plane, existing readings still come first, including the whole-path
+reading for a share of 1. If a straight end is
+square to that plane and no farther away than the path's length, a trial can extend that end to
+the plane and sweep the whole path. Another trial also continues the other straight end by the
+share of the original length that `distanceOne` states beyond 1. A final trial moves an independent
+copy of the profile along the end line to the path end. Shares from 1 to 2 are eligible; twists,
+tapers, guide rails, two sides, and parallel orientation are outside these new readings. A curved
+or slanted start and a gap longer than the path stay refused. An extension that would double back
+is omitted. All these readings need the rebuilt part to match before they can be kept; matching
+the removed volume alone is not proof.
+
 ## Split Body
 
 Fusion's switch for an extended tool decides what cuts:
