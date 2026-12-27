@@ -936,15 +936,21 @@ fn names_with_quotes_and_line_breaks_stay_whole() {
     body["step_text"] = text.into();
     let (code, said) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
     assert_eq!(code, 0, "{said}");
+    // The file holds the body's name, and the script moves the file's step whole.
     let moved = |script: &Value| -> Vec<Value> {
         let commands = script["commands"].as_array().unwrap();
         commands
             .iter()
-            .filter(|command| command["command"] == "component.move_bodies")
-            .map(|command| command["params"]["bodies"].clone())
+            .filter(|command| command["command"] == "component.move_features")
+            .map(|command| command["params"]["features"].clone())
             .collect()
     };
-    assert_eq!(moved(&written(dir.path())), [serde_json::json!([name])]);
+    let import = serde_json::json!(["__base_0_0"]);
+    assert_eq!(moved(&written(dir.path())), [import]);
+    let files = stored_files(dir.path(), "design.json");
+    assert_eq!(files.len(), 1);
+    let file = std::fs::read_to_string(dir.path().join(&files[0])).unwrap();
+    assert!(file.contains(&label));
 
     // In an assembly the part's name follows the body's, and both hold the same signs.
     let model = assembly_of(
@@ -954,7 +960,8 @@ fn names_with_quotes_and_line_breaks_stay_whole() {
     let (code, said) = emit_bytes(dir.path(), model.to_string().as_bytes(), &[]);
     assert_eq!(code, 0, "{said}");
     let body = format!("{name} ({name})");
-    assert_eq!(moved(&written(dir.path())), [serde_json::json!([body])]);
+    let import = serde_json::json!([format!("__base_0_0 ({name}) (document-1)")]);
+    assert_eq!(moved(&written(dir.path())), [import]);
     let file = dir.path().join("design.json.document-1/base-0-0.step");
     let file = std::fs::read_to_string(file).unwrap();
     let label = format!("BREP('{}',", body.replace('\'', "''"));
