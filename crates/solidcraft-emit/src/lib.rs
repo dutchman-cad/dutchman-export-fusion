@@ -8188,7 +8188,11 @@ mod body_name_tests {
         assert!(script.contains("solid.split_body"), "{script}");
         assert!(!script.contains("solid.remove"), "{script}");
         let warnings = emitted.warnings.join("\n");
-        assert!(warnings.contains("\"Body2\" was not named"), "{warnings}");
+        assert!(
+            warnings
+                .contains("no exported step identifies body \"Body2\" as one it made or split off"),
+            "{warnings}"
+        );
     }
 
     #[test]
@@ -8319,7 +8323,7 @@ mod profile_compatibility_tests {
         assert!(validate_region_selection(&json!({"source_region_count":2,
             "profiles":[{"loops":[{"outer":true,"curves":["outer"]}]}]}))
         .unwrap_err()
-        .starts_with("profile_region_selection_mismatch:"));
+        .starts_with("sketch profile: the selected outlines would merge regions or cover a larger area than in Fusion"));
         assert!(
             validate_region_selection(&json!({"profiles":[{"point":[1,1]},
             {"loops":[{"outer":true,"curves":["outer"]}]}]}))
@@ -8504,7 +8508,7 @@ mod assembly_recovery_tests {
             .unwrap()
             .warnings
             .iter()
-            .any(|s| s.contains("metadata")));
+            .any(|s| s.contains("assembly measurements")));
     }
 }
 

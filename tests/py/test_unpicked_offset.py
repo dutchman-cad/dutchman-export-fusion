@@ -348,7 +348,7 @@ def test_a_partial_topology_match_is_the_second_reading(monkeypatch, chamfer_pat
 @pytest.mark.parametrize('trying', [False, True])
 @pytest.mark.parametrize('distance', [None, float('nan'), float('inf')])
 def test_named_picks_without_a_readable_distance_are_always_refused(monkeypatch, trying, distance):
-    with pytest.raises(Unsupported, match='^OffsetFaces signed distance is unavailable or non-finite$'):
+    with pytest.raises(Unsupported, match='^offset faces: Fusion gives no finite signed distance$'):
         picked_offset(boss_plate(), boss_plate(top=.8, root_round=False), trying, monkeypatch,
                       distance=distance)
 
