@@ -17,6 +17,7 @@ from .bodies import _properties
 from .common import component_key, items, native, token, type_name
 from .joints import occurrence_path
 from .surfaces import ON_BODIES
+from .unread import body_faces
 
 # Returned for a step that only moves or removes bodies of other components.
 SKIP = object()
@@ -818,6 +819,10 @@ class StartShapes:
                     raise features.Unsupported(reason)
                 used = [body for body in present or [] if _name(body) in share.changed[self.key]]
                 entry["bodies"] = [_name(body) for body in used]
+                # Its matrix isn't stated in this part's space. Where the faces end up shows in which one it is.
+                lead = "Move/Copy: it stands in another component"
+                entry["_lost_move"] = (lead, body_faces(used, lead),
+                                       features._move_spaces(None, entity, self.ctx, self.component), self.component)
             if not used and _only_uses(entry):
                 return SKIP
             home = self.given.get(id(tobj))
