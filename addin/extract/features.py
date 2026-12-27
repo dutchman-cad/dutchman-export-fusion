@@ -8603,6 +8603,31 @@ def _thread_cylinder(face, name):
     return radius, inside, origin, axis
 
 
+def _resized_in_order(before, faces, name):
+    """The resized cylinder of each selected one. Fusion mostly lists both in the same order, but not
+    always when a thread has several holes. Then each has to be on the axis of just one, or, when some
+    share an axis, clearly nearest to it."""
+    made = [_thread_cylinder(face, name) for face in faces]
+
+    def along(old, new):
+        """How far the new cylinder's point went along the old axis, or None when it left that axis."""
+        apart = [b - a for a, b in zip(old[2], new[2])]
+        run = geometry.dot(apart, old[3])
+        same = (old[1] == new[1] and abs(abs(geometry.dot(old[3], new[3])) - 1) <= 1e-9
+                and math.dist(apart, [run * v for v in old[3]]) <= 1e-4)
+        return abs(run) if same else None
+
+    if all(along(old, new) is not None for old, new in zip(before, made)):
+        return made
+    chosen = []
+    for old in before:
+        fits = sorted((run, i) for i, new in enumerate(made) if (run := along(old, new)) is not None)
+        if not fits or fits[0][1] in chosen or (len(fits) > 1 and fits[1][0] - fits[0][0] <= 1e-4):
+            raise Unsupported(f'ThreadFeature {name}: a resized cylinder is not on the axis of the selected one')
+        chosen.append(fits[0][1])
+    return [made[i] for i in chosen]
+
+
 def settle_thread(feature, entry):
     """Size a cosmetic thread from the cylinders Fusion made, read just after the step. No table of
     classes is needed, so this holds for every standard. Returns the rows it takes, one per amount;
@@ -8610,8 +8635,7 @@ def settle_thread(feature, entry):
     name, before = entry['name'], entry.pop('_thread')
     entry.pop('_label', None)
     owners = entry.pop('_owners', None) or [entry.get('body')] * len(before)
-    # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`,
-    # in the same order.
+    # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`.
     faces = items(getattr(feature, 'faces', None))
     part = entry.pop('_thread_part', None)
     if part is not None:
@@ -8620,13 +8644,7 @@ def settle_thread(feature, entry):
     if len(faces) != len(before) or any(type_name(face.geometry) != 'Cylinder' for face in faces):
         raise Unsupported(f"ThreadFeature {name}: Fusion doesn't give the cylinders it resized")
     amounts = {}
-    for point, old, face, owner in zip(entry['faces'], before, faces, owners):
-        new = _thread_cylinder(face, name)
-        apart = [b - a for a, b in zip(old[2], new[2])]
-        along = geometry.dot(apart, old[3])
-        if (old[1] != new[1] or abs(abs(geometry.dot(old[3], new[3])) - 1) > 1e-9
-                or math.dist(apart, [along * v for v in old[3]]) > 1e-4):
-            raise Unsupported(f'ThreadFeature {name}: a resized cylinder is not on the axis of the selected one')
+    for point, old, new, owner in zip(entry['faces'], before, _resized_in_order(before, faces, name), owners):
         # A face moves outward from the material: a shaft grows, a hole gets smaller.
         amount = old[0] - new[0] if old[1] else new[0] - old[0]
         if abs(amount) > 1e-6:

@@ -263,6 +263,20 @@ def test_holes_of_different_sizes_take_one_step_each():
     assert (two['id'], two['name']) == ('t_2', 'Thread1 (2)')
 
 
+def test_holes_that_come_back_in_another_order_are_found_by_their_axis():
+    before = [face(radius=.3, x=x, inside=True) for x in (0, 3)] + [face(radius=.25, x=6, inside=True)]
+    after = [face(radius=.2517, x=x, inside=True) for x in (6, 0, 3)]
+    one, two = settled(before, after)
+    assert one['distance_mm'] == pytest.approx(.483) and one['faces'] == [[10, 0, 1], [40, 0, 1]]
+    assert two['distance_mm'] == pytest.approx(-.017) and two['faces'] == [[70, 0, 1]]
+
+
+def test_two_selected_holes_never_share_a_resized_one():
+    before = [face(radius=.3, x=x, inside=True) for x in (0, 3)]
+    with pytest.raises(Unsupported, match='not on the axis'):
+        settled(before, [face(radius=.2517, x=3, inside=True)] * 2)
+
+
 def test_a_cylinder_that_has_the_size_already_needs_no_step():
     assert settled([face(radius=.2459, inside=True)], [face(radius=.2459, inside=True)]) == []
 
