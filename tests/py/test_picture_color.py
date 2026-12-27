@@ -10,7 +10,7 @@ import zlib
 
 import pytest
 
-from extract import appearance, picture_color
+from extract import appearance, picture_color, screen_colors
 from extract.bodies import _look, apply_looks
 from fakes import NS
 from test_face_colors import DARK, FACE, face, paint, painted
@@ -447,3 +447,31 @@ def test_only_full_paths_on_this_computer_are_read():
     for path in ('/net/host/x.png', '/Net/host/x.png', '/a/../net/host/x.png', '/Network/Servers/host/x.png',
                  '/System/Volumes/Data/net/host/x.png'):
         assert not picture_color._is_local(path, windows=False)
+
+
+def test_faces_are_not_read_again_on_every_placement_to_look_for_pictures(tmp_path):
+    """In Fusion each such read makes an object for each face."""
+    path = write(tmp_path, png(1, 1, 2, b'\0\x14\x28\x50'))
+    reads = []
+
+    class Faces(list):
+        def __iter__(self):
+            reads.append(1)
+            return super().__iter__()
+
+    faces = Faces([face(), face(texture(path), FACE)])
+    body = NS(name='Panel', appearance=DARK, material=NS(appearance=DARK), faces=faces)
+    body.createForAssemblyContext = lambda occurrence: NS(name='Panel', appearance=DARK, faces=faces)
+    component, placements = NS(appearance=None), [NS(appearance=None, assemblyContext=None) for _ in range(5)]
+    assert len(appearance._placed(body, component, placements)) > 1
+    assert len(appearance._looks_of(body, component, placements)) == 2
+    assert len(reads) == 1
+    assert appearance.body_texture_note(body, component, placements) is not None
+
+
+def test_lights_are_told_without_reading_a_picture(tmp_path, monkeypatch):
+    monkeypatch.setattr(picture_color, 'average_color', lambda path: pytest.fail('read a picture that no body needs'))
+    component = NS(parentDesign=NS(appearances=[texture(tmp_path / 'unused')]))
+    screen = screen_colors.ScreenColors()
+    monkeypatch.setattr(screen_colors, 'component_key', lambda component: ('design', 'part'))
+    assert screen._lights(component) == {}

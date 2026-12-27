@@ -222,6 +222,12 @@ def _picture_color(entry, pictures):
     return color
 
 
+def gives_light(appearance):
+    """Whether the appearance is set to give off light. Reads no picture."""
+    return any(str(_get(entry, "id") or "") == "opaque_emission" and _get(entry, "value") is True
+               for entry in _list(_get(appearance, "appearanceProperties")))
+
+
 def _base_and_shown(appearance, pictures=None):
     """The base color of `appearance` as (red, green, blue), and the one it shows with the light that
     it gives off. Both are None when they can't be told."""
@@ -569,21 +575,44 @@ def body_look(body, component, opacities, colors, placements=None):
     return opacity, color, len(votes) > 1
 
 
+def _looks_of(body, component, placements):
+    """Every appearance that `body` can show, each one once.
+
+    The faces are read on the body itself and not again on each placement: a placement shows a face
+    with that same appearance, or with one that it gives the whole body. Fusion makes a new object for
+    each face of each placement, and a design has thousands of placements."""
+    found, seen = [], set()
+
+    def add(look, overridden=False):
+        if look is None:
+            return
+        key = _look_key(look, overridden)
+        if key is not None:
+            if key in seen:
+                return
+            seen.add(key)
+        found.append(look)
+
+    add(_get(component, "appearance"))
+    add(_get(_get(body, "material"), "appearance"))
+    add(_get(body, "appearance"))
+    for face in _as_placed(_get(body, "faces")):
+        add(_get(face, "appearance"))
+    for view, occurrence in _placed(body, component, placements):
+        overrides = list(_overrides(occurrence))
+        add(_get(view, "appearance"), any(look is not None for look in overrides))
+        for look in overrides:
+            add(look, True)
+    return found
+
+
 def body_texture_note(body, component, placements=None, colors=None, color=None, include_gray=True):
     """Explain a picture average or a gray fallback, without identifying the file."""
     if (colors is not None and color is not None and color != _PLAIN_GRAY
             and not any(value is not None for value in colors.get(PICTURES, {}).values())):
         return None
-    def looks():
-        yield _get(component, "appearance")
-        yield _get(_get(body, "material"), "appearance")
-        for view, occurrence in [(body, None), *_placed(body, component, placements)]:
-            yield _get(view, "appearance")
-            yield from _overrides(occurrence)
-            for face in _as_placed(_get(view, "faces")):
-                yield _get(face, "appearance")
-
-    textured = [look for look in looks() if look is not None and _textured(look)]
+    looks = _looks_of(body, component, placements)
+    textured = [look for look in looks if _textured(look)]
     if colors is not None and color is not None:
         for look in textured:
             chosen, by_id = _chosen(look)
@@ -592,7 +621,7 @@ def body_texture_note(body, component, placements=None, colors=None, color=None,
                 return (f"Info: {_get(body, 'name') or 'body'}: the picture isn't exported; "
                         "the body has its average color")
     if include_gray and textured and (color is None or (color == _PLAIN_GRAY and colors is not None
-                    and all(_appearance_color(look, colors) is None for look in looks() if look is not None))):
+                    and all(_appearance_color(look, colors) is None for look in looks))):
         return (f"Info: {_get(body, 'name') or 'body'}: the picture can't be read; "
                 "the body has plain gray (176, 176, 176)")
     return None

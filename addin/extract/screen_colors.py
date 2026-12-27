@@ -24,7 +24,7 @@ from collections import Counter
 
 from . import progress, units
 from .appearance import (MAX_FACE_COLORS, _ODD_FACES, _PLACEMENTS_READ, _appearance_color, _as_placed,
-                         _base_and_shown, _face_point, _get, _list, _overrides)
+                         _base_and_shown, _face_point, _get, _list, _overrides, gives_light)
 from .common import component_key, items
 
 # No further file is written after this long. One that Fusion has written is always read: for a large
@@ -293,7 +293,7 @@ class ScreenColors:
             shared, lights = self._shared_ids(component), {}
             for look in _list(_get(_get(component, "parentDesign"), "appearances")):
                 name = str(_get(look, "id") or "")
-                if name and name not in shared:
+                if name and name not in shared and gives_light(look):  # the others' pictures aren't needed
                     base, shown = _base_and_shown(look, self.picture_colors)
                     if base != shown:
                         lights[name] = base, shown
