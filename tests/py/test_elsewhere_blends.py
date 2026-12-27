@@ -4,12 +4,12 @@ import math
 
 import pytest
 
-from extract import face_moves, features, unpicked_blend
+from extract import face_moves, features, shared_blends, unpicked_blend
 from extract.common import Context
 from fakes import NS, pt
 from test_fillet_faces import evaluator, xyz
 from test_start_shape import exported, fusion, kinds, rounding, two_parts  # noqa: F401
-from test_unpicked_blend import BOX, cut, edge, finish, prism
+from test_unpicked_blend import BOX, LEDGE, corner, cut, disk, edge, finish, prism, ring
 
 
 def split_blend(made, kind, side):
@@ -69,8 +69,20 @@ def evaluated(made):
     return made
 
 
-def shared(kind, before, after):
-    design = two_parts(rounding(kind, ('Arm', 1)))
+def shared(kind, before, after, size=.25, chain=False):
+    def step(body):
+        feature = rounding(kind, ('Arm', 1))(body)
+        original = feature.late['edgeSets']
+        def sets():
+            found = original()
+            for es in found:
+                value = es.radius if kind == 'fillet' else es.distance
+                value.value, value.expression = size, str(size)
+                es.isTangentChain = chain
+            return found
+        feature.late['edgeSets'] = sets
+        return feature
+    design = two_parts(step)
     live = design.body('Plate', 'Body1')
     live.boundingBox = before.boundingBox
     for made in (before, after):
@@ -211,3 +223,251 @@ def test_an_exact_first_reading_keeps_its_original_edge_point(kind):
     assert kinds(part) == ['sketch', 'extrude', kind]
     assert points(part['timeline'][-1]) == [[16, 30, 10]]  # Fusion's pointOnEdge, as before
     assert 'trial' not in part
+
+
+def additional(before, after, kind='fillet', size=.25, listed=((), False)):
+    old = unpicked_blend._bodies(NS(bRepBodies=[before]), True, True)
+    return shared_blends.readings(old, [after], size, kind, listed)
+
+
+@pytest.mark.parametrize('kind', ['fillet', 'chamfer'])
+def test_additional_reader_names_each_straight_edge_from_its_new_face(kind):
+    after = prism(*cut(BOX, {2: (.25, .25), 3: (.25, .25)}, rounded=kind == 'fillet'))
+    (row, certain), = additional(prism(BOX), after, kind)
+    assert points(dict(kind=kind, **row)) == [[20, 30, 10], [20, 0, 10]]
+    assert certain
+    # Both components keep their original readings when those already prove the step.
+    part = exported(shared(kind, prism(BOX), evaluated(after)))
+    assert kinds(part) == ['sketch', 'extrude', kind]
+    assert 'trial' not in part
+
+
+@pytest.mark.parametrize('kind, surface', [('fillet', 'Torus'), ('chamfer', 'Cone')])
+def test_additional_reader_measures_a_round_rim(kind, surface):
+    (row, certain), = additional(disk(), disk(surface, .25), kind)
+    assert points(dict(kind=kind, **row))[0] == pytest.approx([-10, 0, 10])
+    assert certain
+    part = exported(shared(kind, disk(), evaluated(disk(surface, .25))))
+    assert kind in kinds(part.get('trial', part))
+
+
+def hole_rim(surface=None, size=.25):
+    """An inward cylindrical wall, with a conical or toroidal opening on top."""
+    from test_face_moves import body, face, plane
+    height, opening = (1, 1) if surface is None else (1 - size, 1 + size)
+    faces = [plane(0, 2, 0, -1, (-2, -2, 0), (2, 2, 0), 16 - math.pi),
+             plane(1, 2, 1, 1, (-2, -2, 1), (2, 2, 1), 16 - math.pi * opening ** 2),
+             face(2, 'Cylinder', (1, 0, height / 2), (-1, 0, 0), 2 * math.pi * height,
+                  (-1, -1, 0), (1, 1, height), dict(origin=(0, 0, 0), axis=(0, 0, 1), radius=1))]
+    edges = [ring([faces[0], faces[2]], 1, 0)]
+    if surface is None:
+        edges.append(ring([faces[1], faces[2]], 1, 1))
+    else:
+        slant = math.sqrt(.5)
+        middle = ((1 + size / 2, 0, 1 - size / 2) if surface == 'Cone' else
+                  (opening - size * slant, 0, height + size * slant))
+        shape = (dict(origin=(0, 0, 0), axis=(0, 0, 1)) if surface == 'Cone' else
+                 dict(origin=(0, 0, height), axis=(0, 0, 1), majorRadius=opening, minorRadius=size))
+        faces.append(face(3, surface, middle, (-slant, 0, slant), 1,
+                          (-opening, -opening, height), (opening, opening, 1), shape))
+        edges += [ring([faces[1], faces[3]], opening, 1), ring([faces[2], faces[3]], 1, height)]
+    return finish(body(faces, [], 16 - math.pi), edges)
+
+
+@pytest.mark.parametrize('kind, surface', [('fillet', 'Torus'), ('chamfer', 'Cone')])
+def test_a_shared_hole_rim_uses_the_inward_wall(kind, surface):
+    (row, certain), = additional(hole_rim(), hole_rim(surface), kind)
+    assert certain and points(dict(kind=kind, **row))[0] == pytest.approx([-10, 0, 10])
+    part = exported(shared(kind, hole_rim(), evaluated(hole_rim(surface))))
+    assert kind in kinds(part.get('trial', part))
+
+
+def test_a_straight_round_between_a_plane_and_a_cylinder():
+    # A horizontal plane cuts a cylindrical wall at a sharp longitudinal edge.
+    before = prism([(0, 0), (2, 0), (2, .6), (.2, .6)], {3: ([1, 0], 1, True)})
+    cy, cz = 1 - math.sqrt(.8 ** 2 - .4 ** 2), .4
+    wall = (1 + (cy - 1) / .8, cz / .8)
+    after = prism([(0, 0), (2, 0), (2, .6), (cy, .6), wall],
+                  {3: ([cy, cz], .2, True), 4: ([1, 0], 1, True)})
+    (row, certain), = additional(before, after, size=.2)
+    assert certain and points(dict(kind='fillet', **row)) == [[20, 2, 6]]
+    part = exported(shared('fillet', before, evaluated(after), size=.2))
+    assert 'fillet' in kinds(part.get('trial', part))
+
+
+def test_meeting_rounds_name_all_edges_and_their_common_corner():
+    (row, certain), = additional(corner(), corner(.25))
+    assert sorted(points(dict(kind='fillet', **row))) == [[20, 30, 10], [40, 15, 10], [40, 30, 5]]
+    assert not row['tangent_chain'] and certain
+    part = exported(shared('fillet', corner(), evaluated(corner(.25))))
+    assert len(points(part.get('trial', part)['timeline'][-1])) == 3
+
+
+def test_consumed_small_face_is_explained_by_its_surviving_neighbors():
+    # A short ledge is consumed by a chamfer; its adjacent wall and both caps remain.
+    before = prism(LEDGE)
+    after = prism([(0, 0), (3, 0), (3, .8), (2.8, 1), (2.8, 1.5), (0, 1.5)])
+    (row, certain), = additional(before, after, 'chamfer', .2)
+    assert row['edges'] == [[20, 30, 10]] and not certain
+    feature = rounding_feature('chamfer')
+    feature.edgeSets[0].distance.value = .2
+    ctx = Context()
+    entry = features.find_rounding(feature, 't5', 'Step1', 'chamfer', [before])
+    with pytest.raises(features.Unsupported):
+        features.settle_rounding(entry, [evaluated(after)], ctx)
+    ctx.trying = True
+    entry = features.find_rounding(feature, 't5', 'Step1', 'chamfer', [before])
+    features.settle_rounding(entry, [after], ctx)
+    assert 'Step1' in ctx.tried
+    part = exported(shared('chamfer', before, evaluated(after), size=.2))
+    assert kinds(part) == ['base_step']
+    assert kinds(part['trial']) == ['sketch', 'extrude', 'chamfer']
+    candidates = [part['trial']['timeline'][-1]]
+    candidates += [way['steps'][0] for way in candidates[0].get('other_ways', [])]
+    assert any(points(row) == [[20, 30, 10]] for row in candidates)
+
+
+def test_an_unexplained_new_face_is_refused_with_its_number_kind_and_place():
+    from test_face_moves import plane
+    before, after = prism(BOX), prism(BOX)
+    after.faces.append(plane(30, 2, 2, 1, (0, 0, 2), (4, 3, 2), 1))
+    with pytest.raises(features.Unsupported, match=r'face 7 \(Plane\).*at .*no old edge'):
+        additional(before, after)
+    part = exported(shared('fillet', before, evaluated(after)))
+    assert kinds(part) == ['base_step'] and 'trial' not in part
+    assert any('face 7 (Plane)' in note for note in part['warnings'])
+
+
+def test_a_consumed_face_without_a_surviving_neighbor_is_not_explained():
+    before = prism(LEDGE)
+    after = prism([(0, 0), (3, 0), (3, .8), (2.7, 1), (2.7, 1.5), (0, 1.5)])
+    with pytest.raises(features.Unsupported, match=r'face .*\(Plane\).*disappeared without neighboring blends'):
+        additional(before, after, 'chamfer', .2)
+
+
+@pytest.mark.parametrize('chain', [False, True])
+def test_placed_picks_on_a_tangent_chain_are_only_hints(chain):
+    before = prism(BOX, mirrored=True)
+    # Its placement is translated and mirrored; matching must cover whole edges.
+    source = prism(BOX)
+    seed = unpicked_blend._bodies(NS(bRepBodies=[source]), True, True)['Body1'].edges[6]
+    target = unpicked_blend._bodies(NS(bRepBodies=[before]), True, True)['Body1'].edges[6]
+    curves = [NS(**vars(seed))]
+    curves[0].line = [[v + d for v, d in zip(p, (6, 7, 8))] for p in seed.line]
+    curves[0].samples = [[v + d for v, d in zip(p, (6, 7, 8))] for p in seed.samples]
+    placed = shared_blends._placed(curves, unpicked_blend._bodies(NS(bRepBodies=[before]), True, True)['Body1'])
+    assert [target.samples[2]] in placed
+    rows = additional(before, prism(*cut(BOX, {2: (.25, .25)}, rounded=True), mirrored=True),
+                      listed=(curves, chain))
+    assert any(not certain and row['tangent_chain'] is chain for row, certain in rows[1:])
+
+
+def test_each_edge_of_a_tangent_chain_keeps_its_own_interior_pick():
+    before = prism(BOX)
+    old = next(e for e in before.edges if e.pointOnEdge.y == 3 and e.pointOnEdge.z == 1
+               and e.startVertex.geometry.x != e.endVertex.geometry.x)
+    middle = NS(geometry=pt(2, 3, 1), faces=[])
+    halves = []
+    for low, high, ends in ((0, 2, [old.startVertex, middle]), (2, 4, [middle, old.endVertex])):
+        halves.append(edge(old.faces, lambda t, low=low, high=high: (low + t * (high - low), 3, 1), ends))
+    edges = [e for e in before.edges if e is not old] + halves
+    for f in before.faces:
+        f.edges = []
+    finish(before, edges)
+    after = prism(*cut(BOX, {2: (.25, .25)}, rounded=True))
+    (row, certain), = additional(before, after)
+    assert points(dict(kind='fillet', **row)) == [[10, 30, 10], [30, 30, 10]]
+    assert not certain and not row['tangent_chain']
+    part = exported(shared('fillet', before, evaluated(after), chain=True))
+    row = part['trial']['timeline'][-1]
+    assert row['tangent_chain']
+    assert any(len(points(way['steps'][0])) == 2 for way in row['other_ways'])
+
+
+def test_a_bad_listed_edge_property_does_not_stop_the_old_proof():
+    class Broken:
+        @property
+        def edgeSets(self):
+            raise RuntimeError('unavailable')
+    assert shared_blends.hints(Broken()) == ([], False)
+
+
+@pytest.mark.parametrize('chain', [False, True])
+def test_listed_edges_are_offered_as_trials_when_the_new_surface_is_unexplained(monkeypatch, chain):
+    from fakes import obj
+    before = prism(BOX)
+    source = prism(BOX, mirrored=True)
+    picked = next(e for e in source.edges if e.pointOnEdge.y == -3 and e.pointOnEdge.z == 1
+                  and e.startVertex.geometry.x != e.endVertex.geometry.x)
+    feature = rounding_feature('fillet')
+    feature.edgeSets[0].edges = [picked]
+    feature.edgeSets[0].isTangentChain = chain
+    after = evaluated(prism(*cut(BOX, {2: (.25, .25)}, rounded=True)))
+    made = next(f for f in after.faces if f.geometry.objectType.endswith('Cylinder'))
+    made.geometry = obj('NurbsSurface')
+    def refused(entry, bodies, ctx):
+        entry.pop('_derived')
+        entry.pop('_round_before')
+        raise features.Unsupported('earlier reading refused')
+    monkeypatch.setattr(features, '_rounding_readings', refused)
+    for trying in (False, True):
+        ctx = Context()
+        ctx.trying = trying
+        entry = features.find_rounding(feature, 't5', 'Step1', 'fillet', [before])
+        if not trying:
+            with pytest.raises(features.Unsupported, match='earlier reading refused'):
+                features.settle_rounding(entry, [after], ctx)
+            continue
+        features.settle_rounding(entry, [after], ctx)
+        assert 'Step1' in ctx.tried
+        candidates = [entry] + [way['steps'][0] for way in entry.get('other_ways', [])]
+        assert all(row['tangent_chain'] is chain for row in candidates)
+        assert any(points(row) == [[20, 30, 10]] for row in candidates)
+
+
+def test_new_readings_follow_all_older_readings(monkeypatch):
+    # Order and row identity matter: the converter tries readings in this order.
+    before, after = prism(BOX), evaluated(prism(*cut(BOX, {2: (.25, .25)}, rounded=True)))
+    first = {'edge_sets': [{'radius_mm': 2.5, 'edges': [{'point': [20, 30, 10]}]}], 'tangent_chain': False}
+    last = {'edge_sets': [{'radius_mm': 2.5, 'edges': [{'point': [12, 30, 10]}]}], 'tangent_chain': False}
+    def older(entry, bodies, ctx):
+        entry.pop('_derived')
+        entry.pop('_round_before')
+        entry.update(first)
+        entry['other_ways'] = [{'steps': [{**entry, **first, 'id': 'older'}]}]
+        return False
+    monkeypatch.setattr(features, '_rounding_readings', older)
+    monkeypatch.setattr(shared_blends, 'readings', lambda *args: [(last, False)])
+    entry = features.find_rounding(rounding_feature('fillet'), 't5', 'Step1', 'fillet', [before])
+    features.settle_rounding(entry, [after], Context())
+    assert points(entry) == [[20, 30, 10]]
+    assert entry['other_ways'][0]['steps'][0]['id'] == 'older'
+    assert points(entry['other_ways'][1]['steps'][0]) == [[12, 30, 10]]
+
+
+def test_a_complete_additional_proof_needs_no_trial(monkeypatch):
+    before = prism(BOX)
+    after = evaluated(prism(*cut(BOX, {2: (.25, .25)}, rounded=True)))
+    def refused(entry, bodies, ctx):
+        entry.pop('_derived')
+        entry.pop('_round_before')
+        raise features.Unsupported('earlier reading refused')
+    monkeypatch.setattr(features, '_rounding_readings', refused)
+    ctx = Context()
+    entry = features.find_rounding(rounding_feature('fillet'), 't5', 'Step1', 'fillet', [before])
+    features.settle_rounding(entry, [after], ctx)
+    assert points(entry) == [[20, 30, 10]]
+    assert ctx.tried == [] and 'other_ways' not in entry
+
+
+def test_listed_edges_find_their_place_on_a_part_with_hundreds_of_edges():
+    def straight(start, end):
+        line = [[a + (b - a) * k / 4 for a, b in zip(start, end)] for k in range(5)]
+        return NS(line=line, samples=line)
+    listed = [straight((0, 0, 0), (0, 0, 2)), straight((3, 0, 0), (3, 0, 1.5))]
+    others = [straight((k, 50, 0), (k + .5 + k / 1000, 50, 0)) for k in range(900)]
+    mirrored = [straight((20, 7, 4), (20, 7, 6)), straight((17, 7, 4), (17, 7, 5.5))]
+    placed = shared_blends._placed(listed, NS(edges=others + mirrored))
+    assert placed == [[e.samples[2] for e in mirrored]]
+    # One listed edge without a like on this part: there is no such placement.
+    assert shared_blends._placed(listed + [straight((9, 0, 0), (9, 0, 7))], NS(edges=others + mirrored)) == []

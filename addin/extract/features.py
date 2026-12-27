@@ -2856,15 +2856,66 @@ def find_rounding(feature, tid, name, kind, bodies):
         entry["_round_before"] = unpicked_blend._bodies(SimpleNamespace(bRepBodies=bodies), True, True)
     except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
         pass  # The existing proof can still work when the fuller snapshot cannot be read.
+    from . import shared_blends
+    entry["_round_hints"] = shared_blends.hints(feature)
     return entry
 
 
 def settle_rounding(entry, bodies, ctx=None):
+    """Keep all earlier readings first; append the additional shared-edge readings."""
+    from . import shared_blends
+    before, derived = entry.get("_round_before"), entry["_derived"]
+    listed = entry.pop("_round_hints", ((), False))
+    refused = None
+    try:
+        certain = _rounding_readings(entry, bodies, ctx)
+    except Unsupported as why:
+        refused, certain = why, False
+    if entry.pop("_round_trial_refused", False):
+        # An earlier reading is available, but this pass does not allow trials.
+        # Leave its refusal intact; the trial pass will append the new readings.
+        raise refused
+    if certain or before is None or derived[2]:
+        if refused is not None:
+            raise refused
+        return
+    try:
+        readings = shared_blends.readings(before, bodies, derived[0], entry["kind"], listed)
+    except shared_blends._FAILED as why:
+        if refused is not None:
+            if isinstance(refused, NothingHere):
+                # Keep the specific no-change result only when the added reader
+                # also found no changed edge, rather than an unexplained face.
+                if str(why) == "no edge of this part's solid bodies is gone after it":
+                    raise refused
+            raise Unsupported(f"{refused}; {why}") from None
+        return  # No new reading must disturb an existing trial.
+    if refused is not None:
+        row, proven = readings.pop(0)
+        if not proven and not _tries(ctx, entry["name"], str(refused)):
+            raise refused
+        entry.update(row)
+    own = {k: v for k, v in entry.items() if not k.startswith("_") and k != "other_ways"}
+    fields = ("edge_sets", "edges", "distance_mm", "tangent_chain")
+    known = [own] + [step for way in entry.get("other_ways", []) for step in way["steps"]]
+    for row, _ in readings:
+        candidate = {**own, **row}
+        if any(all(candidate.get(k) == old.get(k) for k in fields) for old in known):
+            continue
+        entry.setdefault("other_ways", []).append({
+            "if_shape_differs": True,
+            "note": "shared edges placed on this part are tried only when the rebuilt body matches",
+            "steps": [candidate]})
+        known.append(candidate)
+
+
+def _rounding_readings(entry, bodies, ctx=None):
     """Keep the original proof, or offer a reading from new rounds for a checked trial."""
     before = entry.pop("_round_before", None)
     derived = entry["_derived"]
     if before is None:
-        return _settle_rounding(entry, bodies, ctx)
+        _settle_rounding(entry, bodies, ctx)
+        return True
     try:
         _settle_rounding(entry, bodies, ctx, trying=False)
     except Unsupported as refused:
@@ -2881,8 +2932,10 @@ def settle_rounding(entry, bodies, ctx=None):
                 if isinstance(why, NothingHere):
                     raise why from None
                 entry["_derived"] = derived
-                return _settle_rounding(entry, bodies, ctx)  # the edges that are gone can still be tried
+                _settle_rounding(entry, bodies, ctx)  # the edges that are gone can still be tried
+                return False
             if not _tries(ctx, entry["name"], str(refused)):
+                entry["_round_trial_refused"] = True
                 raise refused
             entry.update(row)
             if certain is not None:
@@ -2890,8 +2943,9 @@ def settle_rounding(entry, bodies, ctx=None):
                     "if_shape_differs": True,
                     "note": "only the edges whose new faces and borders prove them are tried",
                     "steps": [{**entry, **certain}]}]
-            return None
+            return False
         if not _tries(ctx, entry["name"], str(refused)):
+            entry["_round_trial_refused"] = True
             raise refused
         entry.update(row)
         _name_ways(entry, ways)
@@ -2902,6 +2956,8 @@ def settle_rounding(entry, bodies, ctx=None):
             for way in alternatives:
                 for step in way["steps"]:
                     step["tangent_chain"] = len(step["edge_sets"][0]["edges"]) < most
+        return False
+    return True
 
 
 def _settle_rounding(entry, bodies, ctx=None, trying=True):
