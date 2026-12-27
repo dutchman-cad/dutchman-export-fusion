@@ -316,16 +316,24 @@ pub fn surface_files(bodies: &[Value]) -> Vec<SurfaceFile> {
         .collect()
 }
 
-/// Move the bodies of each file of several surface bodies with the import that made them. Moving a body
+/// Move a file's single solid or several surface bodies with the import that made them. Moving a body
 /// adds a step to SolidCraft's timeline, each step keeps a list of all bodies, and so the memory of
-/// thousands of surfaces grew with the square of their number. Moving the import adds none. A file with
-/// solids keeps its moves, because they also say which lumps are one body. The import is found by its
-/// name, so in an assembly it gets that of the part's folder too: another part has a `__base_0_0` as well.
-fn move_surface_files(commands: &mut Vec<Value>, sidecars: &[Sidecar]) {
+/// thousands of bodies grew with the square of their number. Moving the import adds none. A file with
+/// several solids keeps its moves, because they also say which lumps are one body. This runs after
+/// body names are tracked, colors assigned, files shared, and assembly names qualified: those still
+/// use the body moves. The import is found by its name, so in an assembly it gets that of the part's
+/// folder too: another part has a `__base_0_0` as well.
+fn move_whole_files(commands: &mut Vec<Value>, sidecars: &[Sidecar]) {
     let whole: HashSet<&str> = sidecars
         .iter()
-        .filter(|file| file.pieces.len() > 1 && file.path.ends_with(".step"))
-        .filter(|file| shape_labels(&file.text).is_empty())
+        .filter(|file| file.path.ends_with(".step"))
+        .filter(|file| {
+            if file.pieces.len() == 1 {
+                file.text.contains("MANIFOLD_SOLID_BREP(") || file.text.contains("BREP_WITH_VOIDS(")
+            } else {
+                file.pieces.len() > 1 && shape_labels(&file.text).is_empty()
+            }
+        })
         .map(|file| file.path.as_str())
         .collect();
     if whole.is_empty() {
@@ -3977,7 +3985,7 @@ fn emit_assembly(
                             }
                         }
                         // Before anything counts the commands.
-                        move_surface_files(&mut commands, &self.sidecars[first_file..]);
+                        move_whole_files(&mut commands, &self.sidecars[first_file..]);
                         // A sketch belongs to the component, which its copies share, so
                         // one command hides it in every placement. A part that shows in no
                         // placement shows none of its sketches either.
@@ -4895,7 +4903,7 @@ pub fn emit_with(model: &Value, forced: &BTreeMap<String, String>) -> Result<Emi
         });
     }
     if let Some(commands) = emitted.script["commands"].as_array_mut() {
-        move_surface_files(commands, &emitted.sidecars);
+        move_whole_files(commands, &emitted.sidecars);
     }
     Ok(emitted)
 }
@@ -6429,24 +6437,25 @@ mod refusal_tests {
         assert!(result.warnings[0].contains("first: unsupported Unreadable feature"));
         let commands = arr_of(&result.script, "commands");
         for sidecar in &result.sidecars {
-            assert!(
-                commands
-                    .iter()
-                    .any(|c| c["command"] == "file.insert_step"
-                        && c["params"]["path"] == sidecar.path)
-            );
+            let imported = commands
+                .iter()
+                .position(|c| {
+                    c["command"] == "file.insert_step" && c["params"]["path"] == sidecar.path
+                })
+                .unwrap();
             assert!(sidecar
                 .text
                 .contains(&format!("MANIFOLD_SOLID_BREP('{}',", sidecar.body_name)));
-            assert!(commands
-                .iter()
-                .any(|c| c["command"] == "component.move_bodies"
-                    && c["params"]["bodies"] == json!([sidecar.body_name])
-                    && c["params"]["component"] != "root"));
+            assert_eq!(commands[imported + 1]["command"], "component.move_features");
+            assert_eq!(
+                commands[imported + 1]["params"]["features"],
+                json!([commands[imported]["params"]["name"]])
+            );
+            assert_ne!(commands[imported + 1]["params"]["component"], "root");
         }
         let source = arr_of(&model["assembly"]["documents"]["second"], "timeline");
         assert_eq!(source.len(), 1);
-        let standalone = emit(&model["assembly"]["documents"]["second"]).unwrap();
+        let (standalone, _) = emit_steps(&model["assembly"]["documents"]["second"]).unwrap();
         let component = commands
             .iter()
             .filter(|c| c["command"] == "component.create")
@@ -6469,6 +6478,7 @@ mod refusal_tests {
                 _ => {}
             }
         }
+        move_whole_files(&mut expected, &result.sidecars[1..]);
         assert!(commands
             .windows(expected.len())
             .any(|window| window == expected));

@@ -549,6 +549,11 @@ fn a_stored_solid_with_a_void_is_kept_and_two_solids_are_not() {
     let emitted = emit(&hollow).unwrap();
     assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
     assert_eq!(emitted.sidecars.len(), 1);
+    assert!(commands_named(&emitted.script, "component.move_bodies").is_empty());
+    assert_eq!(
+        commands_named(&emitted.script, "component.move_features"),
+        [json!({"features": ["__base_0_0"], "component": "root"})]
+    );
 
     let mut two = hollow.clone();
     let text = hollow["timeline"][0]["step_bodies"][0]["step_text"]
@@ -707,14 +712,24 @@ fn a_stored_body_of_separate_lumps_and_a_surface_body_keep_their_neighbors() {
                     sidecar.text
                 );
             }
-            assert!(emitted.script["commands"]
-                .as_array()
-                .unwrap()
+            let commands = emitted.script["commands"].as_array().unwrap();
+            let at = commands
                 .iter()
-                .any(|c| {
-                    c["command"] == "component.move_bodies"
-                        && c["params"]["bodies"] == json!(sidecar.pieces)
-                }));
+                .position(|c| {
+                    c["command"] == "file.insert_step" && c["params"]["path"] == sidecar.path
+                })
+                .unwrap();
+            let moved = &commands[at + 1];
+            if sidecar.body_name == format!("Pin{end}") {
+                assert_eq!(moved["command"], "component.move_features");
+                assert_eq!(
+                    moved["params"]["features"],
+                    json!([commands[at]["params"]["name"]])
+                );
+            } else {
+                assert_eq!(moved["command"], "component.move_bodies");
+                assert_eq!(moved["params"]["bodies"], json!(sidecar.pieces));
+            }
         }
     }
 }
@@ -754,20 +769,17 @@ fn stored_bodies_that_differ_only_in_shape_and_color_share_a_file() {
             let label = format!("MANIFOLD_SOLID_BREP('{solid}',");
             assert!(emitted.sidecars[0].text.contains(&label));
         }
-        // Each Fusion body has a move of its own: names in one move are the lumps of one body.
+        // A shared solid file keeps one move per Fusion body; the lone solid moves with its import.
         let moved: Vec<_> = commands_named(&emitted.script, "component.move_bodies")
             .iter()
             .map(|params| params["bodies"].clone())
             .collect();
-        assert_eq!(
-            moved,
-            [
-                json!([name("Case")]),
-                json!([name("Pin")]),
-                json!([name("Window")])
-            ]
-        );
-        assert_eq!(commands_named(&emitted.script, "file.insert_step").len(), 2);
+        assert_eq!(moved, [json!([name("Case")]), json!([name("Pin")])]);
+        let read = commands_named(&emitted.script, "file.insert_step");
+        assert_eq!(read.len(), 2);
+        let moved = commands_named(&emitted.script, "component.move_features");
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0]["features"], json!([read[1]["name"]]));
         let painted = commands_named(&emitted.script, "appearance.assign");
         assert_eq!(painted.len(), 1);
         assert_eq!(painted[0]["bodies"], json!([name("Window")]));
@@ -852,6 +864,186 @@ fn imports_of_two_parts_that_are_moved_whole_have_different_names() {
     assert_ne!(read[0]["name"], read[1]["name"]);
     for (read, moved) in read.iter().zip(&moved) {
         assert_eq!(moved["features"], json!([read["name"]]));
+    }
+}
+
+/// Three stored 10 x 10 x 10 mm blocks, each keeping its own file.
+fn stored_blocks(with_lumps: bool) -> Value {
+    let mut part = read(repo_root().join("tests/models/base_step.json"));
+    let seed = part["timeline"][0]["step_bodies"][0].clone();
+    let mut stored = Vec::new();
+    let mut bodies = Vec::new();
+    for at in 0..3 {
+        let name = format!("Block{at}");
+        let mut body = seed.clone();
+        body["step_text"] = json!(seed["step_text"].as_str().unwrap().replace(
+            "MANIFOLD_SOLID_BREP('Seed',",
+            &format!("MANIFOLD_SOLID_BREP('{name}',")
+        ));
+        body["name"] = json!(name);
+        body[solidcraft_emit::OWN_FILE] = json!(true);
+        stored.push(body);
+        bodies.push(json!({"name": name}));
+    }
+    if with_lumps {
+        // Only the shape labels matter to the emitter: these stand in for two separate lumps.
+        stored.push(json!({"name": "Pair", "step_text":
+            "#1=MANIFOLD_SOLID_BREP('Pair',#2);\n#3=BREP_WITH_VOIDS('Pair',#4,(#5));",
+            "own_file": true}));
+        bodies.push(json!({"name": "Pair"}));
+    }
+    part["source"]["document"] = json!("Blocks");
+    part["timeline"][0]["step_bodies"] = json!(stored);
+    part["bodies"] = json!(bodies);
+    part
+}
+
+fn two_block_parts(part: &Value) -> Value {
+    let mut other = part.clone();
+    other["source"]["document"] = json!("Other blocks");
+    let placed = |key: &str| {
+        json!({"name": key, "document": key,
+            "matrix_mm": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+            "visible": true, "grounded": false})
+    };
+    json!({"schema": solidcraft_emit::MODEL_SCHEMA, "assembly": {
+        "documents": {"first": part, "second": other},
+        "occurrences": [placed("first"), placed("second")]}})
+}
+
+#[test]
+fn stored_single_solids_move_with_their_imports_but_lumps_stay_grouped() {
+    for with_lumps in [false, true] {
+        let emitted = emit(&stored_blocks(with_lumps)).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let count = if with_lumps { 4 } else { 3 };
+        assert_eq!(emitted.sidecars.len(), count);
+        let mut expected = Vec::new();
+        for at in 0..count {
+            let name = format!("__base_0_{at}");
+            expected.push(json!({"command": "file.insert_step", "params": {
+                "path": format!("base-0-{at}.step"), "name": name,
+                "link": false, "names": "solid", "up": "z"}}));
+            expected.push(if at == 3 {
+                json!({"command": "component.move_bodies", "params": {
+                    "bodies": ["Pair", "Pair (2)"], "component": "root"}})
+            } else {
+                assert_eq!(emitted.sidecars[at].pieces, [format!("Block{at}")]);
+                json!({"command": "component.move_features", "params": {
+                    "features": [name], "component": "root"}})
+            });
+            expected
+                .push(json!({"command": "component.activate", "params": {"component": "root"}}));
+        }
+        assert_eq!(emitted.script, json!({"commands": expected}));
+    }
+}
+
+#[test]
+fn stored_single_solid_imports_find_their_own_part_in_an_assembly() {
+    for with_lumps in [false, true] {
+        let emitted = emit(&two_block_parts(&stored_blocks(with_lumps))).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let count = if with_lumps { 4 } else { 3 };
+        assert_eq!(emitted.sidecars.len(), 2 * count);
+        let commands = emitted.script["commands"].as_array().unwrap();
+        let mut imports = std::collections::HashSet::new();
+        for (part, component) in [(1, "Blocks"), (2, "Other blocks")] {
+            for at in 0..count {
+                let path = format!("document-{part}/base-0-{at}.step");
+                let imported = commands
+                    .iter()
+                    .position(|c| c["command"] == "file.insert_step" && c["params"]["path"] == path)
+                    .unwrap();
+                let name = &commands[imported]["params"]["name"];
+                assert!(imports.insert(name.as_str().unwrap()));
+                let moved = &commands[imported + 1];
+                assert_eq!(moved["params"]["component"], component);
+                if at == 3 {
+                    assert_eq!(moved["command"], "component.move_bodies");
+                    assert_eq!(
+                        moved["params"]["bodies"],
+                        json!([
+                            format!("Pair ({component})"),
+                            format!("Pair (2) ({component})")
+                        ])
+                    );
+                } else {
+                    assert_eq!(
+                        name,
+                        &json!(format!("__base_0_{at} ({component}) (document-{part})"))
+                    );
+                    assert_eq!(moved["command"], "component.move_features");
+                    assert_eq!(moved["params"]["features"], json!([name]));
+                }
+                assert_eq!(
+                    commands[imported + 2],
+                    json!({"command": "component.activate", "params": {"component": component}})
+                );
+            }
+        }
+        assert_eq!(
+            commands_named(&emitted.script, "component.move_features").len(),
+            6
+        );
+        assert_eq!(
+            commands_named(&emitted.script, "component.move_bodies").len(),
+            if with_lumps { 2 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn a_stored_combine_tool_keeps_its_name_and_color_after_an_import_move() {
+    let mut part = stored_blocks(false);
+    part["timeline"].as_array_mut().unwrap().extend([
+        json!({"kind": "rename_body", "name": "Rename", "body": "Block0", "body_name": "Blank"}),
+        json!({"kind": "combine", "name": "Cut", "operation": "cut",
+            "target": "Blank", "tools": ["Block1"], "keep_tools": true}),
+    ]);
+    part["bodies"][0]["name"] = json!("Blank");
+    part["bodies"][1]["color"] = json!([0, 0, 255]);
+    for (model, components) in [
+        (part.clone(), vec![""]),
+        (two_block_parts(&part), vec![" (Blocks)", " (Other blocks)"]),
+    ] {
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        if components.len() == 1 {
+            assert!(emitted.all_bodies_named);
+            assert_eq!(emitted.named_bodies, ["Blank", "Block1", "Block2"]);
+        }
+        assert!(commands_named(&emitted.script, "component.move_bodies").is_empty());
+        assert_eq!(
+            commands_named(&emitted.script, "component.move_features").len(),
+            3 * components.len()
+        );
+        let renamed = commands_named(&emitted.script, "body.rename");
+        let combined = commands_named(&emitted.script, "solid.combine");
+        let painted = commands_named(&emitted.script, "appearance.assign");
+        assert_eq!(
+            (renamed.len(), combined.len(), painted.len()),
+            (components.len(), components.len(), components.len())
+        );
+        for (at, end) in components.iter().enumerate() {
+            assert_eq!(
+                renamed[at],
+                json!({"body": format!("Block0{end}"), "name": format!("Blank{end}")})
+            );
+            assert_eq!(combined[at]["target"], format!("Blank{end}"));
+            assert_eq!(combined[at]["tools"], json!([format!("Block1{end}")]));
+            assert_eq!(
+                painted[at],
+                json!({"bodies": [format!("Block1{end}")], "color": [0.0, 0.0, 255.0]})
+            );
+            assert_eq!(
+                emitted.sidecars[at * 3 + 1].pieces,
+                [format!("Block1{end}")]
+            );
+            assert!(emitted.sidecars[at * 3 + 1]
+                .text
+                .contains(&format!("MANIFOLD_SOLID_BREP('Block1{end}',")));
+        }
     }
 }
 
@@ -991,9 +1183,14 @@ fn old_and_new_internal_body_names_still_read() {
         let emitted = emit(&base).unwrap();
         assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
         assert_eq!(emitted.sidecars[0].body_name, base_name);
+        assert_eq!(emitted.sidecars[0].pieces, [base_name]);
         assert_eq!(
-            emitted.script["commands"][1]["params"]["bodies"],
-            json!([base_name])
+            emitted.script["commands"][1]["command"],
+            "component.move_features"
+        );
+        assert_eq!(
+            emitted.script["commands"][1]["params"]["features"],
+            json!([emitted.script["commands"][0]["params"]["name"]])
         );
 
         // The new spelling is the split replay's own temporary name, so a model may only
