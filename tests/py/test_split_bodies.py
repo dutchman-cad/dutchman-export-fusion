@@ -710,3 +710,155 @@ def test_a_face_that_is_not_extended_and_cannot_be_written_is_refused(case, word
     if case == "three pieces":
         after.append(placed("Body3", 1.0, (3.5, 3, 0), (5, 4, 1)))
     refused(tool_model(face, False, cutter=cutter, before=[u_body()], after=after), words)
+
+
+# A 40 x 20 x 10 mm plate with a 10 mm slot across its middle, then split at x = 5.
+def loose_pieces():
+    return [placed("Plate", 2, (.5, 0, 0), (1.5, 2, 1)),
+            placed("B", 1, (0, 0, 0), (.5, 2, 1)),
+            placed("C", 3, (2.5, 0, 0), (4, 2, 1))]
+
+
+def loose_split(volumes=(3000, 3000)):
+    return {"id": "t4", "name": "Split1", "kind": "split", "suppressed": False, "body": "Plate",
+            "plane": {"origin": [5, 0, 0], "normal": [1, 0, 0]},
+            "_plane": {"flat": None, **({"lump_volumes_mm3": list(volumes)} if volumes else {})}}
+
+
+def preceding_cut(**kw):
+    return {"id": "t3", "name": "Cut1", "kind": "combine", "suppressed": False,
+            "target": "Plate", "tools": ["Tool"], "keep_tools": False, "operation": "cut", "lump_count": 2, **kw}
+
+
+@pytest.mark.parametrize("volumes, ambiguous, ways", [((3000, 3000), False, 2), (None, False, 2), (None, True, 4)])
+def test_a_split_after_a_cut_tries_the_untouched_piece_and_both_naming_orders(volumes, ambiguous, ways):
+    row, ctx = loose_split(volumes), Ctx(True)
+    pieces = loose_pieces()
+    if ambiguous:
+        # Both newly named bodies are below the plane; boxes alone cannot choose between them.
+        pieces[2] = placed("C", 3, (-2, 0, 0), (-.5, 2, 1))
+    features.settle_plane_split(obj("SplitBodyFeature", bodies=pieces), row, ctx, preceding_cut())
+    rows = [row, *(way["steps"][0] for way in row["other_ways"])]
+    assert len(rows) == ways
+    expected = "B" if ambiguous else "C"
+    assert [(r["uncut_body"], r["uncut_first"]) for r in rows[:2]] == [(expected, True), (expected, False)]
+    assert all(r["keep_name_at"] == rows[0]["keep_name_at"] for r in rows)
+    assert all(way["if_shape_differs"] and way["note"] for way in row["other_ways"])
+    assert features.named_bodies([preceding_cut(), row]) == {"Plate", "B", "C"}
+
+
+@pytest.mark.parametrize("edit", [{"target": "Elsewhere"}, {"lump_count": 3}, {"operation": "join"},
+                                  {"suppressed": True}, {"lump_count": None}])
+def test_an_unrelated_combine_keeps_the_existing_three_piece_translation(edit):
+    row, legacy = loose_split(), loose_split()
+    after = obj("SplitBodyFeature", bodies=loose_pieces())
+    features.settle_plane_split(after, row, Ctx(True), preceding_cut(**edit))
+    features.settle_plane_split(after, legacy, Ctx(True))
+    assert row == legacy
+
+
+def test_a_separate_piece_is_not_guessed_outside_a_trial():
+    row = loose_split()
+    features.settle_plane_split(obj("SplitBodyFeature", bodies=loose_pieces()), row, Ctx(False), preceding_cut())
+    assert "uncut_body" not in row and "other_ways" not in row
+
+
+def test_missing_face_points_keep_the_existing_translation():
+    from test_unread import Refusing
+    after = loose_pieces()
+    after[0].faces = [Refusing(NS(), "pointOnFace")]
+    row, legacy = loose_split(), loose_split()
+    feature = obj("SplitBodyFeature", bodies=after)
+    features.settle_plane_split(feature, row, Ctx(True), preceding_cut())
+    features.settle_plane_split(feature, legacy, Ctx(True))
+    assert row == legacy
+
+
+def test_two_lump_volumes_are_read_before_the_plane_split():
+    class Lumps:
+        count = 2
+
+        def item(self, i):
+            return NS(volume=3)
+    before = NS(name="Plate", lumps=Lumps())
+    feature = obj("SplitBodyFeature", splitBody=before,
+                  splittingTool=obj("ConstructionPlane", geometry=obj("Plane", origin=pt(.5, 0, 0), normal=pt(1, 0, 0))))
+    row = features.extract_split(feature, "t4", "Split1", False, NS())
+    assert row["_plane"]["lump_volumes_mm3"] == [3000, 3000]
+
+
+@pytest.mark.parametrize("refuses", ["lumps", "count", "volume"])
+def test_unreadable_lumps_leave_the_split_row_unchanged(refuses):
+    from test_unread import Refusing
+    lump = Refusing(NS(), "volume") if refuses == "volume" else NS(volume=3)
+    lumps = NS(count=2, item=lambda i: lump)
+    if refuses == "count":
+        lumps = Refusing(lumps, "count")
+    before = NS(name="Plate", lumps=lumps)
+    if refuses == "lumps":
+        before = Refusing(before, "lumps")
+    feature = obj("SplitBodyFeature", splitBody=before,
+                  splittingTool=obj("ConstructionPlane", geometry=obj("Plane", origin=pt(.5, 0, 0), normal=pt(1, 0, 0))))
+    row = features.extract_split(feature, "t4", "Split1", False, NS())
+    assert row["_plane"] == {"flat": None}
+
+
+@pytest.mark.parametrize("operation", [1, 2])
+def test_the_timeline_carries_a_two_piece_combine_into_the_following_split(operation):
+    from extract import versions
+    from extract.model import _extract_part
+    after = loose_pieces()
+    after[0].name = "Body1"
+    before = placed("Body1", 8, (0, 0, 0), (4, 2, 1))
+    whole = placed("Body1", 6, (0, 0, 0), (4, 2, 1))
+    whole.lumps = NS(count=2, item=lambda i: NS(volume=3))
+    tool = placed("Tool", 6, (1.5, -.5, -.5), (2.5, 2.5, 1.5))
+    for body in (before, whole, tool):
+        body.objectType = "adsk::fusion::BRepBody"
+    plane = obj("ConstructionPlane", geometry=obj("Plane", origin=pt(.5, 0, 0), normal=pt(1, 0, 0)))
+    split = ToolSplit(splittingTool=plane, before=[whole], after=after, at=4)
+    cut = obj("CombineFeature", targetBody=whole, bodies=[whole], toolBodies=[tool],
+              operation=operation, isKeepToolBodies=False)
+    extrude = obj("ExtrudeFeature", profile=fakes.profile_for(fakes.box_sketch()), operation=3,
+                  hasTwoExtents=False, extentDefinition=obj("DistanceExtentDefinition", distance=fakes.param(1)),
+                  taperAngle=fakes.param(0), bodies=[tool])
+    design, _ = box_design([fakes.timeline_object(extrude, "Extrude2"), fakes.timeline_object(cut, "Cut1"),
+                            fakes.timeline_object(split, "Split1")])
+    design.timeline.item(1).entity.bodies = [before]
+
+    class Component:
+        name = "Part"
+
+        @property
+        def bRepBodies(self):
+            marker = design.timeline.markerPosition
+            if marker > 4:
+                return after
+            if marker > 3:
+                return [whole]
+            if marker > 2:
+                return [before, tool]
+            return [before] if marker > 1 else []
+    part = Component()
+    for body in (before, whole, tool, *after):
+        body.parentComponent = part
+    split.design, split.parentComponent, cut.parentComponent = design, part, part
+    extrude.parentComponent = part
+    design.allComponents = [part]
+    model = _extract_part(fakes.fake_app(), design, reading=versions.Reading(trying=True))
+    combine_row, split_row = model["timeline"][-2:]
+    assert combine_row["kind"] == "combine" and combine_row["lump_count"] == 2, combine_row.get("reason")
+    assert split_row["kind"] == "split" and split_row["uncut_body"] == "C", split_row.get("reason")
+    assert split_row["other_ways"][0]["steps"][0]["uncut_first"] is False
+    validate(model)
+
+
+def test_oblique_boxes_can_straddle_the_plane_while_the_lump_volumes_identify_the_untouched_piece():
+    # Two triangular prisms in a 10 mm cube, either side of x + y = 10, and a separate cube.
+    after = [placed("Plate", .5, (0, 0, 0), (1, 1, 1), center=(2 / 3, 2 / 3, .5)),
+             placed("B", .5, (0, 0, 0), (1, 1, 1), center=(1 / 3, 1 / 3, .5)),
+             placed("C", 1, (-2, 0, 0), (-1, 1, 1))]
+    row = loose_split((1000, 1000))
+    row["plane"] = {"origin": [10, 0, 0], "normal": [1, 1, 0]}
+    features.settle_plane_split(obj("SplitBodyFeature", bodies=after), row, Ctx(True), preceding_cut())
+    assert row["uncut_body"] == "C" and len(row["other_ways"]) == 1

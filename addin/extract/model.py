@@ -740,6 +740,11 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_combined" in entry:
                     finished("the bodies it leaves")
                     combine_across.settle(starts, entry)
+                if entry.pop("_combine_pieces", False):
+                    try:
+                        features.settle_combine(finished("the pieces of its target"), entry)
+                    except (features.Unsupported, AttributeError, RuntimeError):
+                        pass  # This optional reading must leave older rows unchanged when unavailable.
                 if "_merge" in entry:
                     snapshot = features.settle_merge(finished("whether its face merged"), entry, entry.pop("_merge"))
                     if snapshot:
@@ -814,7 +819,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_split" in entry:
                     features.settle_split(finished("the pieces it made"), entry, ctx)
                 if "_plane" in entry:
-                    features.settle_plane_split(finished("the pieces it made"), entry, ctx)
+                    features.settle_plane_split(finished("the pieces it made"), entry, ctx,
+                                                previous=timeline[-1] if timeline else None)
                 if entry.get("kind") == "split":
                     # A face that is written as the tool is on a body that a step has to name.
                     for row in (entry, *entry.get("_more_steps", [])):
