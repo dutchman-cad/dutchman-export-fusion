@@ -5696,17 +5696,27 @@ def _fill_box(pieces, low, high):
 
 
 def _point_only_on(keep, *others):
-    """A point of `keep`, in mm, that Fusion finds outside all `others`, or None."""
+    """A point of `keep`, in mm, that lies outside all `others`, or None. Fusion is asked first. For some
+    bodies it can't tell, but a point outside a body's box is outside the body too."""
     import adsk.core
     outside = 2
-    try:
-        for face in items(getattr(keep, "faces", None)):
-            point = face.pointOnFace
-            if all(int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside
-                   for other in others):
-                return units.point3_mm(point)
-    except (AttributeError, RuntimeError, TypeError, ValueError):
-        pass
+
+    def as_fusion_says(other, point):
+        return int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside
+
+    def beside_its_box(other, point):
+        box = other.boundingBox
+        return any(getattr(point, a) < getattr(box.minPoint, a) - 1e-5
+                   or getattr(point, a) > getattr(box.maxPoint, a) + 1e-5 for a in "xyz")
+
+    for apart in (as_fusion_says, beside_its_box):
+        try:
+            for face in items(getattr(keep, "faces", None)):
+                point = face.pointOnFace
+                if all(apart(other, point) for other in others):
+                    return units.point3_mm(point)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
     return None
 
 

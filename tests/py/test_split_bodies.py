@@ -253,7 +253,7 @@ def cut_piece(name, volume, low=(0, 0, 0), high=(4, 3, 1), seen=OUTSIDE):
     body = fakes.fake_body(name, volume, 25.0, (1, 1.5, .5))
     body.boundingBox = NS(minPoint=pt(*low), maxPoint=pt(*high))
     shared, own = pt(2, 1, .5), pt(float(len(name)), volume, .25)
-    body.faces = [NS(pointOnFace=shared), NS(pointOnFace=own)]
+    body.faces = [NS(pointOnFace=shared), NS(pointOnFace=own if seen == OUTSIDE else shared)]
     body.pointContainment = lambda point: ON if point == (2, 1, .5) else seen
     return body
 
@@ -642,6 +642,22 @@ def test_a_plane_that_leaves_three_pieces_is_tried_with_both_orders_of_the_other
         assert way["if_shape_differs"] and way["steps"][0]["keep_name_at"] == row["keep_name_at"]
 
 
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_point_beside_the_other_boxes_names_a_piece_when_fusion_cannot_tell(raises):
+    def cannot(point):
+        if raises:
+            raise RuntimeError("3 : InternalValidationError")
+        return 3
+
+    after = three_pieces()
+    for piece, at in zip(after, ((2, 1, .5), (1, 3.5, .5), (4, 3.5, .5))):
+        piece.pointContainment, piece.faces = cannot, [NS(pointOnFace=pt(1, 3, .5)), NS(pointOnFace=pt(*at))]
+    row = {"id": "t1", "name": "Split1", "kind": "split", "suppressed": False, "body": "Body1",
+           "plane": {"origin": [0, 30, 0], "normal": [0, 1, 0]}, "_plane": {"flat": None}}
+    features.settle_plane_split(obj("SplitBodyFeature", bodies=after), row, Ctx(True))
+    assert row["keep_name_at"] == [20, 10, 5] and row["other_ways"]
+
+
 def test_three_pieces_of_which_two_share_a_name_are_not_tried():
     after = three_pieces()
     after[2].name = "Body2"
@@ -706,7 +722,7 @@ def test_a_face_that_is_not_extended_and_cannot_be_written_is_refused(case, word
     face, after = flat_face(None if case == "no body" else cutter), arm_tip_and_rest()
     if case == "no point":
         for piece in after:
-            piece.pointContainment = lambda point: ON
+            piece.pointContainment, piece.faces = lambda point: ON, [NS(pointOnFace=pt(1, 3.5, .5))]
     if case == "three pieces":
         after.append(placed("Body3", 1.0, (3.5, 3, 0), (5, 4, 1)))
     refused(tool_model(face, False, cutter=cutter, before=[u_body()], after=after), words)

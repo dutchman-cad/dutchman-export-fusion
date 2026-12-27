@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Name the pieces of a split also when Fusion can't tell which points lie outside a piece, by a point beside the other pieces' boxes. The split was refused, and the steps around it became a stored shape.
 - Find each hole that a thread resized by its axis. When Fusion listed several holes in another order after the step, the thread was refused, and the steps before it became a stored shape.
 - Try nearby straight sweep ends carried to the profile plane, with an optional straight continuation, then a profile moved to the path end. Keep existing readings first and accept trials only when the rebuilt part matches.
 - Read shared rounds and equal-distance chamfers from their new faces and surviving neighbors, and try listed edges translated or mirrored onto another part after existing readings; identify unexplained faces and edges in refusals.
