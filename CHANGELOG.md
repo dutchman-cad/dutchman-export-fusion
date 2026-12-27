@@ -4,6 +4,12 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try a step that moved a flat face until it is flush with another face. The faces between them are gone after it, so it was refused before. Kept only when the rebuilt part matches.
+- Try a sweep whose profile stands a bit before the start of its path. Fusion goes straight back to the profile and measures the length from there, which the plane of the end face shows. Kept only when the rebuilt part matches.
+- Measure shared bodies afresh around the steps of a part, each in the space of its own component. A name or a revision mark that Fusion uses twice can no longer hide a change.
+- Account for every attempted reading in the saved model, check JSON, and part summary. That covers refused and unreached readings too.
+- Follow a path in a 3D sketch in a design with several parts. SolidCraft stopped at such a sweep, because the path still named the sketch as it was called in its own part.
+- Read what a Move did from its own step when a pattern repeats it, because Fusion no longer gives that behind the step.
 - Export 3D sketches as editable 3D sketches when SolidCraft can hold their curves exactly, and with them the sweeps and lofts that follow them. A flat outline in such a sketch stays usable as a profile. Curves that can't be exact are named. Constraints and dimensions of a 3D sketch don't come over yet.
 - Recover a new body's missing name when a later step uses it, including an unambiguous rename, so consumed bodies keep their editable steps.
 - When a second reading of a part's uncertain steps can't be used, the report names the step that stopped it, and why.

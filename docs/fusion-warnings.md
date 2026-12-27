@@ -459,3 +459,32 @@ An uncomputed extrude can be tried with several profiles from one sketch, includ
 | `a partial 3D spline path can't be written exactly with the available 3D sketch commands` | Trimming a uniform spatial spline usually needs a nonuniform knot vector. No fit of another curve is substituted. | Sweep the whole spline, or keep this step as finished shape. |
 | `LoftFeature rails/centerline: a spline cannot be held exactly in one 3D chain` | Combining rows for one loft guide would require a spatial spline form the target cannot hold. | Keep the guide in a supported sketch, or keep this loft as finished shape. |
 | `…: 3D curve ids must follow command order`<br>`…: 3D point ids must follow command order`<br>`…: invalid 3D control point count` | The neutral spatial sketch does not match the command contract: ids are assigned in order, lines take two points, and control splines take three to 500. | Export again with a reader that writes this contract. |
+## Tried readings
+
+Each planned or attempted reading has one result in `check.tries`. The part summary counts these results; existing notes give the earlier context. A kept reading needs no reason.
+
+| What it says | What it means | What you can do |
+|---|---|---|
+| `panic: part build stopped` | An internal error stopped a reading while checking a part or the whole design. Its try is refused, and the export attempts its earlier result. | Keep the model and report the error. |
+| `cannot save try outcomes: …` | The converter could not save the attempt ledger before falling back to plain emission. | Check the output folder's permissions and free space, then export again. |
+| `a newer reading took its place` | This reading was not judged: time, cancellation, another reading, or a version limit prevented it. | Read the outcome and reason in `check.tries`; keep the earlier result. |
+| `a newer reading took its place or the version limit was reached` | This reading was not judged: time, cancellation, another reading, or a version limit prevented it. | Read the outcome and reason in `check.tries`; keep the earlier result. |
+| `an earlier step can't be exported` | The reading cannot keep more editable steps. A blocking step, when known, is named in the try record. | Read the step and its reason; the earlier result is kept. |
+| `another edge point`<br>`the whole tangent chain`<br>`a finer accuracy of the shape` | This names what was tried for the step in the saved try record. | Read its outcome and reason in `check.tries`. |
+| `another reading has the same steps` | This reading was not judged: time, cancellation, another reading, or a version limit prevented it. | Read the outcome and reason in `check.tries`; keep the earlier result. |
+| `another way to write the step` | This names what was tried for the step in the saved try record. | Read its outcome and reason in `check.tries`. |
+| `cannot be exported` | The reading cannot keep more editable steps. A blocking step, when known, is named in the try record. | Read the step and its reason; the earlier result is kept. |
+| `checking this design once more would take too long` | This reading was not judged: time, cancellation, another reading, or a version limit prevented it. | Read the outcome and reason in `check.tries`; keep the earlier result. |
+| `it was canceled` | This reading was not judged: time, cancellation, another reading, or a version limit prevented it. | Read the outcome and reason in `check.tries`; keep the earlier result. |
+| `missing trial part` | Building this reading stopped with an internal error. Its try is refused, and the export continues. | Keep the model and report the error. |
+| `most likely reading` | This names what was tried for the step in the saved try record. | Read its outcome and reason in `check.tries`. |
+| `no SolidCraft comparison confirmed this reading` | The reading did not earn a place in the delivered result, because its bodies could not be confirmed. | Compare the part yourself or check it again with SolidCraft. |
+| `no SolidCraft to check with` | This reading was not judged: time, cancellation, another reading, or a version limit prevented it. | Read the outcome and reason in `check.tries`; keep the earlier result. |
+| `panic: trial build stopped` | Building this reading stopped with an internal error. Its try is refused, and the export continues. | Keep the model and report the error. |
+| `read from behind this step` | This names what was tried for the step in the saved try record. | Read its outcome and reason in `check.tries`. |
+| `read without refused steps` | This names what was tried for the step in the saved try record. | Read its outcome and reason in `check.tries`. |
+| `the delivered part could not be confirmed` | The reading did not earn a place in the delivered result, because its bodies could not be confirmed. | Compare the part yourself or check it again with SolidCraft. |
+| `the reading keeps no more steps editable` | The reading cannot keep more editable steps. A blocking step, when known, is named in the try record. | Read the step and its reason; the earlier result is kept. |
+| `the reading time limit` | This reading was not judged: time, cancellation, another reading, or a version limit prevented it. | Read the outcome and reason in `check.tries`; keep the earlier result. |
+| `the rebuilt bodies could not be confirmed` | The reading did not earn a place in the delivered result, because its bodies could not be confirmed. | Compare the part yourself or check it again with SolidCraft. |
+| `the rebuilt part could not be confirmed` | The reading did not earn a place in the delivered result, because its bodies could not be confirmed. | Compare the part yourself or check it again with SolidCraft. |

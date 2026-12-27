@@ -75,14 +75,14 @@ def _has_bodies(component):
 
 def _read(component, known):
     """(signatures by body name, signatures by (name, mark)) of the component's bodies, or None when
-    they can't be read. A body with a mark in `known` isn't measured again."""
+    they can't be read. Names and revision marks need not identify a unique body, so
+    measure each body at this marker, including replacements with the same mark."""
     found, marked = {}, {}
     try:
-        for body in items(component.bRepBodies):
+        for raw in items(component.bRepBodies):
+            body = native(raw)
             name, mark = str(body.name), _mark(body)
-            signature = known.get((name, mark)) if mark else None
-            if signature is None:
-                signature = _signature(body)
+            signature = _signature(body)
             if mark:
                 marked[name, mark] = signature
             found.setdefault(name, []).append(signature)

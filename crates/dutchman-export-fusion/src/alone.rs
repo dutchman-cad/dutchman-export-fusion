@@ -240,7 +240,7 @@ fn build(
     let nothing = BTreeMap::new();
     let plain = emit_parts(
         &model,
-        &mut versions::Versions::default(),
+        &mut versions::Versions::probe(),
         &nothing,
         &BTreeSet::new(),
         &nothing,
@@ -266,30 +266,70 @@ fn build(
     std::fs::create_dir(&output).ok()?;
     let output = output.join(name);
     let mut found = Found::default();
-    let done = run_rounds(
-        &Job {
-            model: &model,
-            model_path: &model_path,
-            output: &output,
-            cli: Some(cli),
-            keep: None,
-            only: Some(key),
-            labels: &[],
-            stopped: RefCell::new(None),
-        },
-        &mut found,
-        &mut Vec::new(),
-    )
-    .ok()?;
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_rounds(
+            &Job {
+                model: &model,
+                model_path: &model_path,
+                output: &output,
+                cli: Some(cli),
+                keep: None,
+                only: Some(key),
+                labels: &[],
+                stopped: RefCell::new(None),
+            },
+            &mut found,
+            &mut Vec::new(),
+        )
+    }));
+    let done = match ran {
+        Ok(Ok(done)) => done,
+        failed => {
+            let why = match failed {
+                Ok(Err(why)) => format!("build error: {why}"),
+                _ => "panic: part build stopped".to_string(),
+            };
+            let mut logged = model.clone();
+            found.versions.abort_tries(&mut logged, &why);
+            // Keep only the ledger; the whole design starts again from its own steps.
+            found = Found::default();
+            found.versions.import_tries(&logged);
+            return Some(Part {
+                key: key.to_string(),
+                found,
+                labels: Labels {
+                    key: key.to_string(),
+                    commands: Vec::new(),
+                    refused: Vec::new(),
+                    removed: 0,
+                },
+            });
+        }
+    };
     if done.report.json["compared"] != json!(true) {
-        return None;
+        let previous = std::mem::take(&mut found.versions);
+        found = Found::default();
+        found
+            .versions
+            .carry_tries(previous, crate::last_problem(&done.report.json));
+        return Some(Part {
+            key: key.to_string(),
+            found,
+            labels: Labels {
+                key: key.to_string(),
+                commands: Vec::new(),
+                refused: Vec::new(),
+                removed: 0,
+            },
+        });
     }
     let removed = done
         .written
         .len()
         .saturating_sub(commands_of(&done.emitted.script).len());
     let commands = blocks(&done.written, &done.emitted.part_of_component)
-        .remove(key)?
+        .remove(key)
+        .unwrap_or_default()
         .into_iter()
         .map(|(_, command)| command.clone())
         .collect();
@@ -346,7 +386,11 @@ pub fn build_parts(
                     while let Some(at) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let (key, expected) = &candidates[*at];
                         let wanted = (*key, expected.as_slice());
-                        if let Some(part) = build(model, &names, wanted, name, &cli) {
+                        if let Ok(Some(part)) =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                build(model, &names, wanted, name, &cli)
+                            }))
+                        {
                             done.push((*at, part));
                         }
                     }

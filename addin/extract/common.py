@@ -239,9 +239,13 @@ class Context:
         self.tried = []
         # A proven ridge cut may rescue a refused fillet without adding a timeline step.
         self.narrow_round_ways = False
+        self.try_failures = {}
         # The place in the timeline of the step being read, and the place of each step by its id.
         self.place = None
         self.step_places = {}
+        # What a Move did, by its token. Fusion gives its bodies only with the marker just before it, and
+        # a pattern of it is read later.
+        self.moves_read = {}
         # (where, place, body name) -> the stored shape of a body at that position of the timeline.
         # Every reading of one part shares them, so each is written once.
         self.shapes = {}

@@ -466,3 +466,45 @@ def test_carried_tangent_sides_are_only_a_trial(monkeypatch, caps, flipped):
     surfaces[1].radius = .4
     with pytest.raises(Unsupported, match="end faces don't show"):
         reader._carried_path(feature, entry, check, ctx)
+
+
+@pytest.mark.parametrize("share, flipped", [(1.03, False), (1.03, True), (1, False), (.5, False)])
+def test_a_profile_before_the_path_starts_the_sweep_there(monkeypatch, share, flipped):
+    from extract import sweep_kinds as reader
+    # 10 mm straight up, a quarter circle of 10 mm, and 5 mm straight on. The profile is 0.4 mm below.
+    rows = {"id": "way", "plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]},
+            "lines": [{"id": "a", "start": [0, 0], "end": [0, 10]}, {"id": "b", "start": [10, 20], "end": [15, 20]}],
+            "arcs": [{"id": "c", "start": [0, 10], "end": [10, 20], "center": [10, 10],
+                      "radius_mm": 10, "sweep_deg": -90}]}
+    names = ("b", "c", "a") if flipped else ("a", "c", "b")
+    path = Path([{"sketch": "way", "curve": c} for c in names], {"way": rows})
+    total = 15 + 5 * math.pi
+    assert path.length == pytest.approx(total)
+    left = total * share - .4 - total  # past the path's end when it is above 0
+    if share == .5:
+        turn = (total * .5 - .4 - 10) / 10  # it ends in the arc
+        end = [10 - 10 * math.cos(turn), 0, 10 + 10 * math.sin(turn)]
+        square = [math.sin(turn), 0, math.cos(turn)]
+    else:
+        end, square = [15 + left, 0, 20], [1, 0, 0]
+    # A corner of the body takes a part of the end face away, so its middle is somewhere else.
+    face = lambda at, normal: NS(geometry=obj("Plane", origin=pt(*(v / 10 for v in at)), normal=pt(*normal)))
+    cap = face([end[0] - square[2], 3, end[2] + square[0]], square)
+    feature = NS(startFaces=[], endFaces=[], faces=[face([0, 1, 0], [0, 1, 0]), cap], profile=[NS()])
+    monkeypatch.setattr(reader.object_end, "_of_the_step", lambda *args: True)
+    asked = NS(one=min(share, 1), shares=(share, None), two=None, twist=0, taper=0, rail=[])
+    check = NS(path=path, sketches={"way": rows}, plane={"origin": [7, 7, -.4], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]},
+               asked=asked, reason="its path doesn't meet the plane of its profile", own={})
+    entry = {"id": "s", "name": "Sweep", "operation": "cut", "sketch": "profile", "path": path.refs()}
+    with pytest.raises(Unsupported, match="doesn't meet the plane"):
+        reader._carried_path(feature, entry, check, NS(tries=lambda *args: False))
+    made = reader._carried_path(feature, entry, check, NS(tries=lambda *args: True))
+    built = Path(entry["path"], {"way": rows, **{row["id"]: row for row in made}})
+    assert built.length == pytest.approx(total * share)
+    assert built.point(0) == pytest.approx([0, 0, -.4])
+    assert built.point(built.length) == pytest.approx(end)
+    # The plain reading, measured from the path's own start, isn't taken for this one.
+    cap.geometry.origin = pt(*((v + .4 * n) / 10 for v, n in zip(end, square)))
+    entry["path"] = path.refs()
+    with pytest.raises(Unsupported, match="end faces don't show"):
+        reader._carried_path(feature, entry, check, NS(tries=lambda *args: True))

@@ -20,7 +20,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from . import describe, progress, versions
+from . import describe, progress, versions, try_log
 from .start_shape import _changes_body, _makes_only
 
 # How often the converter runs on a model in all, the first time included.
@@ -244,12 +244,20 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
     best = latest = first = SimpleNamespace(validated=result["validated"], messages=result["messages"],
                                             model=model, check=model.get("check"))
     known, notes, said, parts, trials = {}, [], [], set(), set()
+    try_log.merge(source, model)
+    active = []
     try:
         for _ in range(RUNS - 1):
             asks = _plan(source, latest.check, known, trials) if latest.check else {}
             if not asks:
                 break
+            active = [try_log.start(_part_of(source, key), ask["without"][-1]["name"],
+                                    "read without refused steps") for key, ask in asks.items()]
+            for (key, ask), record in zip(asks.items(), active):
+                record["part"] = key
+                ask["try_ids"] = [record["id"]]
             if clock() - began + took > SECONDS:
+                try_log.finish(active, "not reached", "checking this design once more would take too long")
                 notes.append("Info: parts weren't read again without the steps that SolidCraft refused, because "
                              "checking this design once more would take too long")
                 break
@@ -260,16 +268,27 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 told.again(None)
             notes += found["warnings"]
             if found.get("error"):
+                try_log.finish(active, "refused", found["error"])
                 said.append(found["error"])
                 break
             for key, why in found["failed"].items():
+                reason = found.get("try_reasons", {}).get(key, why)
+                try_log.finish([record for record in active if record["part"] == key], "refused", reason)
                 names = ", ".join(ref["name"] for ref in asks[key]["without"])
                 notes.append(f"Info: {asks[key]['document']}: it couldn't be read again without {names}: {why}")
             if not found["versions"]:
                 continue  # another step may be left to try
+            for key, version in found["versions"].items():
+                version["try_ids"] = asks[key]["try_ids"]
             more = [_try(_part_of(source, key), version) if key in trials
                     else _add(_part_of(source, key), version, known[key])
                     for key, version in found["versions"].items()]
+            for (key, version), added in zip(found["versions"].items(), more):
+                if added and key in trials:
+                    _part_of(source, key)["trial"]["try_ids"] = version["try_ids"]
+                elif not added:
+                    try_log.finish([record for record in active if record["part"] == key], "refused",
+                                   "the reading keeps no more steps editable")
             if not any(more):
                 continue
             if aside is not None:
@@ -278,7 +297,11 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
             start = clock()
             tried = complete(source, os.path.join(aside, os.path.basename(script)))
             took = max(took, clock() - start)
+            if tried is not None:
+                try_log.merge(source, tried.model)
             if _spoils(best, tried):
+                try_log.finish([record for record in active if record.get("pending") or record["outcome"] == "kept"], "refused",
+                               "the rebuilt bodies could not be confirmed")
                 notes.append("Info: parts were read again without the steps that SolidCraft refused, but not every "
                              "body that was right before is right then. The result from before that is kept")
                 break
@@ -288,12 +311,18 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 _swap_in(aside, script)
                 best = tried
                 parts.update(found["versions"])
+            else:
+                try_log.finish([record for record in active if record["outcome"] == "kept"], "refused",
+                               "the reading keeps no more steps editable")
         told.check()
     except progress.Canceled as canceled:
+        try_log.finish([record for record in active if record.get("pending")], "not reached", "it was canceled")
         told.resume()
         notes += canceled.notes
         said.append("Reading the parts again was canceled. The result from before that is kept.")
     except Exception as exc:
+        try_log.finish([record for record in active if record.get("pending")], "refused",
+                       f"{type(exc).__name__}: {_why(exc)}")
         said.append("Reading the parts again without the steps that SolidCraft refused stopped, so the result from "
                     f"before that is kept: {_why(exc)}")
     finally:
@@ -307,9 +336,11 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
         model.update(best.model)
         result["validated"] = best.validated
     result["messages"] = [*best.messages, *said]
+    try_log.merge(model, source)
+    try_log.sync(model)
     warnings = model.setdefault("warnings", [])
     new = [note for note in dict.fromkeys([*notes, *said]) if note not in warnings]
     if new:
         warnings.extend(new)
-        from .runner import save_model
-        save_model(model, result["model_path"])
+    from .runner import save_model
+    save_model(model, result["model_path"])

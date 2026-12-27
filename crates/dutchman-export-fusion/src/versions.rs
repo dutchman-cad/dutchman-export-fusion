@@ -419,6 +419,9 @@ pub enum Turn {
 /// Which version of each part is in use, by document key.
 #[derive(Clone, Default)]
 pub struct Versions {
+    probe_only: bool,
+    try_records: BTreeMap<String, Vec<Value>>,
+    active_tries: BTreeMap<String, Vec<usize>>,
     using: BTreeMap<String, usize>,
     tried: BTreeMap<String, BTreeSet<usize>>,
     failures: BTreeMap<String, Vec<Failure>>,
@@ -451,6 +454,32 @@ fn timeline_of(document: &Value, at: Option<usize>) -> &Value {
 }
 
 impl Versions {
+    pub fn import_tries(&mut self, model: &Value) {
+        for (key, part) in solidcraft_emit::parts(model) {
+            self.try_records
+                .insert(key.to_string(), crate::try_log::records(part));
+        }
+    }
+    /// Command-position probes do not build or judge a reading.
+    pub fn probe() -> Self {
+        Self {
+            probe_only: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn mute_probe(&mut self) {
+        self.probe_only = true;
+    }
+
+    pub fn carry_tries(&mut self, mut previous: Self, why: &str) {
+        let keys: Vec<String> = previous.active_tries.keys().cloned().collect();
+        for key in keys {
+            previous.end_tries(&key, "not reached", why);
+        }
+        self.try_records.extend(previous.try_records);
+    }
+
     /// Whether a part has other steps than its own: a version, or a step written in another way. Another
     /// point for an edge leaves the step what it is.
     pub fn in_use(&self, key: &str) -> bool {
@@ -467,6 +496,8 @@ impl Versions {
 
     /// Take over what `other` found out about parts that nothing is known of here.
     pub fn add(&mut self, other: Versions) {
+        self.try_records.extend(other.try_records);
+        self.active_tries.extend(other.active_tries);
         self.using.extend(other.using);
         self.tried.extend(other.tried);
         self.failures.extend(other.failures);
@@ -483,6 +514,11 @@ impl Versions {
 
     /// Change the words about every failure.
     pub fn reword(&mut self, change: impl Fn(&str) -> String) {
+        for record in self.try_records.values_mut().flatten() {
+            if let Some(reason) = record["reason"].as_str() {
+                record["reason"] = json!(change(reason));
+            }
+        }
         let failures = self.failures.values_mut().flatten();
         let ways = self.ways.values_mut().flatten();
         let points = self.points.values_mut().flatten();
@@ -503,6 +539,21 @@ impl Versions {
     /// Take back every step that is written in another way, and every other point. Gives the keys of
     /// their parts.
     pub fn drop_ways(&mut self) -> BTreeSet<String> {
+        let keys: Vec<String> = self
+            .ways
+            .keys()
+            .chain(self.points.keys())
+            .chain(self.chains.keys())
+            .chain(self.finer.keys())
+            .cloned()
+            .collect();
+        for key in keys {
+            self.end_tries(
+                &key,
+                "not reached",
+                "no SolidCraft comparison confirmed this reading",
+            );
+        }
         let points = std::mem::take(&mut self.points).into_keys();
         let chains = std::mem::take(&mut self.chains).into_keys();
         let finer = std::mem::take(&mut self.finer).into_keys();
@@ -541,10 +592,11 @@ impl Versions {
         }
         self.points.entry(key.to_string()).or_default().push(Moved {
             why: failure.said(Some(&step)),
-            step,
+            step: step.clone(),
             from,
             to,
         });
+        self.begin_try(document, key, &step, "another edge point", &[]);
         true
     }
 
@@ -571,6 +623,7 @@ impl Versions {
             .entry(key.to_string())
             .or_default()
             .push((step.to_string(), failure.said(Some(step))));
+        self.begin_try(document, key, step, "the whole tangent chain", &[]);
         true
     }
 
@@ -606,6 +659,7 @@ impl Versions {
             key.to_string(),
             (step.to_string(), failure.said(Some(step))),
         );
+        self.begin_try(document, key, step, "a finer accuracy of the shape", &[]);
         true
     }
 
@@ -659,12 +713,20 @@ impl Versions {
                 at: *tried,
             };
             *tried += 1;
+            let tried_step = way.step.clone();
             let used = self.ways.entry(key.to_string()).or_default();
             match used.iter_mut().find(|known| known.step == way.step) {
                 // The reason stays the one why the step itself wasn't kept.
                 Some(known) => known.at = way.at,
                 None => used.push(way),
             }
+            self.begin_try(
+                document,
+                key,
+                &tried_step,
+                "another way to write the step",
+                &[],
+            );
             return true;
         }
         false
@@ -753,6 +815,7 @@ impl Versions {
         let step = self.step_at(document, key, stopped_at, problem);
         let why = if step.is_some() { problem } else { why }.to_string();
         let failure = Failure { step, why };
+        self.end_tries(key, "refused", &failure.said(None));
         // The step itself isn't refused yet, so nothing is noted against it.
         if self.next_point(document, key, &failure)
             || self.next_chain(document, key, &failure)
@@ -782,6 +845,18 @@ impl Versions {
             .map(|(at, _)| at);
         if let Some(at) = next {
             tried.insert(at);
+            let version = versions[at];
+            let step = list(version, "without")
+                .last()
+                .and_then(Value::as_str)
+                .unwrap_or("Step");
+            self.begin_try(
+                document,
+                key,
+                step,
+                "read from behind this step",
+                list(version, "try_ids"),
+            );
             self.using.insert(key.to_string(), at);
             self.ways.remove(key);
             return Turn::Version;
@@ -925,6 +1000,140 @@ impl Versions {
             }
         }
         model
+    }
+
+    fn begin_try(&mut self, document: &Value, key: &str, step: &str, tried: &str, ids: &[Value]) {
+        if self.probe_only {
+            return;
+        }
+        let all = self.try_records.entry(key.to_string()).or_default();
+        let existing = crate::try_log::records(document);
+        let mut records: Vec<Value> = existing
+            .iter()
+            .filter(|record| {
+                ids.contains(&record["id"])
+                    && record["pending"] == json!(true)
+                    && !all.iter().any(|known| known["id"] == record["id"])
+            })
+            .cloned()
+            .collect();
+        if records.is_empty() {
+            let mut number = all.len() + 1;
+            while existing
+                .iter()
+                .chain(all.iter())
+                .any(|record| record["id"] == format!("build{number}"))
+            {
+                number += 1;
+            }
+            records.push(json!({"id": format!("build{number}"), "part": key, "step": step, "tried": tried,
+                "outcome": "not reached", "reason": "no SolidCraft to check with", "pending": true}));
+        }
+        for record in records {
+            self.active_tries
+                .entry(key.to_string())
+                .or_default()
+                .push(all.len());
+            all.push(record);
+        }
+    }
+
+    fn end_tries(&mut self, key: &str, outcome: &str, why: &str) {
+        for at in self.active_tries.remove(key).unwrap_or_default() {
+            if let Some(record) = self
+                .try_records
+                .get_mut(key)
+                .and_then(|all| all.get_mut(at))
+            {
+                crate::try_log::finish(record, outcome, why);
+            }
+        }
+    }
+
+    pub fn not_reached(&mut self, key: &str, why: &str) {
+        self.end_tries(key, "not reached", why);
+    }
+
+    pub fn abort_tries(&self, model: &mut Value, why: &str) {
+        let mut failed = self.clone();
+        let keys: Vec<String> = failed.active_tries.keys().cloned().collect();
+        for key in keys {
+            failed.end_tries(&key, "refused", why);
+        }
+        for (key, records) in failed.try_records {
+            if let Some(part) = document_mut(model, &key) {
+                crate::try_log::merge(part, records);
+            }
+        }
+    }
+
+    pub fn finish_tries(
+        &self,
+        model: &mut Value,
+        emitted: &Emitted,
+        report: &Value,
+        forced: &BTreeMap<String, String>,
+    ) {
+        let mut settled = self.clone();
+        let keys: Vec<String> = settled.active_tries.keys().cloned().collect();
+        for key in keys {
+            let stored = emitted.stored.iter().find(|part| part.key == key);
+            let wrong = crate::is_wrong(&key, emitted, forced, report);
+            let reason = forced
+                .get(&key)
+                .map(String::as_str)
+                .or_else(|| stored.map(|part| part.reason.as_str()))
+                .unwrap_or_else(|| crate::last_problem(report));
+            let (outcome, reason) =
+                if report["compared"] != json!(true) && report.get("failed_step").is_none() {
+                    ("not reached", reason)
+                } else if stored.is_some() || wrong || forced.contains_key(&key) {
+                    ("refused", reason)
+                } else {
+                    ("kept", "")
+                };
+            settled.end_tries(
+                &key,
+                outcome,
+                if outcome != "kept" && reason.is_empty() {
+                    "the rebuilt part could not be confirmed"
+                } else {
+                    reason
+                },
+            );
+        }
+        for (key, records) in settled.try_records {
+            if let Some(part) = document_mut(model, &key) {
+                crate::try_log::merge(part, records);
+            }
+        }
+        let snapshot = model.clone();
+        for (key, document) in solidcraft_emit::parts(&snapshot) {
+            let failures = self.failures.get(key).map_or(&[][..], Vec::as_slice);
+            for version in of(document) {
+                let reason = failures
+                    .iter()
+                    .find(|failure| has_refused(version, std::slice::from_ref(failure)))
+                    .map_or_else(
+                        || {
+                            "a newer reading took its place or the version limit was reached"
+                                .to_string()
+                        },
+                        |failure| failure.said(None),
+                    );
+                if let Some(part) = document_mut(model, key) {
+                    let mut records = crate::try_log::records(part);
+                    for record in &mut records {
+                        if list(version, "try_ids").contains(&record["id"])
+                            && record["pending"] == json!(true)
+                        {
+                            crate::try_log::finish(record, "not reached", &reason);
+                        }
+                    }
+                    crate::try_log::merge(part, records);
+                }
+            }
+        }
     }
 }
 
@@ -1608,5 +1817,105 @@ mod tests {
             notes[1],
             "Block: SolidCraft refused Offset1: no; that step is part of the stored geometry"
         );
+    }
+    #[test]
+    fn every_started_way_ends_once_in_the_check() {
+        for ending in ["kept", "refused", "not reached", "exception"] {
+            let document = two_ways();
+            let mut versions = Versions::default();
+            assert_eq!(
+                versions.next(&document, "part", Some("Round1"), "no solid", "no solid"),
+                Turn::Version
+            );
+            if ending == "refused" {
+                versions.next(&document, "part", Some("Round1_convex"), "gap", "gap");
+            } else if ending == "not reached" {
+                versions.drop_ways();
+            }
+            let started: usize = versions.ways_tried.values().sum();
+            let mut model = versions.applied(&document);
+            if ending == "exception" {
+                versions.abort_tries(&mut model, "ValueError: no point");
+            } else {
+                versions.finish_tries(
+                    &mut model,
+                    &solidcraft_emit::emit(
+                        &json!({"schema": "dutchman-export.model/1", "parameters": [], "timeline": [], "bodies": [], "warnings": []}),
+                    )
+                    .unwrap(),
+                    &json!({"ok": true, "compared": true}),
+                    &BTreeMap::new(),
+                );
+            }
+            let all = crate::try_log::collect(&model);
+            assert_eq!(started, all.len());
+            assert!(all.iter().all(|record| record["outcome"] == "kept"
+                || record["reason"].as_str().is_some_and(|why| !why.is_empty())));
+            let expected = if ending == "exception" {
+                "refused"
+            } else {
+                ending
+            };
+            assert!(all.iter().any(|record| record["outcome"] == expected));
+        }
+    }
+
+    #[test]
+    fn every_started_version_survives_being_taken_back() {
+        let document = part();
+        let mut versions = Versions::default();
+        versions.next(&document, "part", Some("Offset1"), "gap", "gap");
+        versions.next(&document, "part", Some("Offset2"), "gap", "gap");
+        versions.next(&document, "part", Some("Round2"), "gap", "gap");
+        let started: usize = versions.tried.values().map(BTreeSet::len).sum();
+        let mut model = versions.applied(&document);
+        versions.finish_tries(
+            &mut model,
+            &solidcraft_emit::emit(
+                &json!({"schema": "dutchman-export.model/1", "parameters": [], "timeline": [], "bodies": [], "warnings": []}),
+            )
+            .unwrap(),
+            &json!({"ok": true, "compared": true}),
+            &BTreeMap::new(),
+        );
+        let records = crate::try_log::collect(&model);
+        assert_eq!(started, records.len());
+        assert!(records.iter().all(|record| record["outcome"] == "refused"
+            && record["reason"]
+                .as_str()
+                .unwrap()
+                .contains("SolidCraft refused")));
+    }
+    #[test]
+    fn points_and_discarded_runs_never_lose_their_records() {
+        let document = with_points();
+        let mut versions = Versions::default();
+        assert_eq!(
+            versions.next(
+                &document,
+                "part",
+                Some("Round1"),
+                &corner("the point (60, 38.5, 25)"),
+                "x"
+            ),
+            Turn::Point
+        );
+        let started = versions.points_tried.len();
+        let mut restarted = Versions::default();
+        restarted.carry_tries(versions, "no SolidCraft to check with");
+        let mut model = document;
+        restarted.finish_tries(
+            &mut model,
+            &solidcraft_emit::emit(
+                &json!({"schema": "dutchman-export.model/1", "parameters": [], "timeline": []}),
+            )
+            .unwrap(),
+            &json!({"compared": false}),
+            &BTreeMap::new(),
+        );
+        let records = crate::try_log::collect(&model);
+        assert_eq!(records.len(), started);
+        assert_eq!(records[0]["outcome"], "not reached");
+        assert_eq!(records[0]["reason"], "no SolidCraft to check with");
     }
 }

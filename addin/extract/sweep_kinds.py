@@ -135,7 +135,7 @@ def _check(feature, entry, asked, ctx, made, known, faces):
     except Unsupported as why:
         if "doesn't meet" not in str(why):
             raise
-        return SimpleNamespace(displaced=True, path=path, plane=plane, asked=asked,
+        return SimpleNamespace(displaced=True, path=path, plane=plane, asked=asked, own=own,
                                sketches=sketches, reason=str(why))
     if at > path.length - JOINT:
         path.reverse()
@@ -532,6 +532,9 @@ def _carried_path(feature, entry, check, ctx):
         path, asked = check.path, check.asked
         if asked.twist or asked.taper or asked.rail or asked.two is not None:
             raise Unsupported(reason)
+        rows = _from_before(feature, entry, check, ctx)
+        if rows is not None:
+            return rows
         if path.length * asked.one <= JOINT:
             raise Unsupported(reason)
         planes = [piece.plane for piece in path.pieces]
@@ -592,6 +595,73 @@ def _carried_path(feature, entry, check, ctx):
         return snapshots
     except (AttributeError, RuntimeError, TypeError, ValueError, KeyError, ZeroDivisionError):
         raise Unsupported(reason) from None
+
+
+def _starts_before(feature, check):
+    """(path, gap before it, where it ends, direction at its start, direction at its end) when the
+    planes of the finished faces show one such reading, or None."""
+    path, asked = check.path, check.asked
+    square = geometry.normalize(geometry.cross(check.plane["x_dir"], check.plane["y_dir"]))
+    share = asked.shares[0] if getattr(asked, "shares", None) else asked.one
+    faces = [native(face) for key in ("faces", "startFaces", "endFaces") for face in items(getattr(feature, key, None))]
+    flat = [face for face in faces if type_name(face.geometry) == "Plane" and object_end._of_the_step(face, feature)]
+    readings = []
+    for turned_round in (False, True):
+        way = Path(path.refs(), check.sketches)
+        if turned_round:
+            way.reverse()
+        start, along = way.point(0.0), way.direction(0.0)
+        gap = geometry.dot(sub(start, check.plane["origin"]), along)
+        end = way.length * share - gap
+        # A gap as small as the measuring would fit the plain reading as well.
+        if abs(abs(geometry.dot(square, along)) - 1) > _SQUARE or gap <= 4 * _NEAR or end <= JOINT:
+            continue
+        ahead = way.direction(way.length if end >= way.length else end)
+        stop = add(way.point(min(end, way.length)), ahead, max(0.0, end - way.length))
+        for face in flat:
+            normal = geometry.normalize(units.vector3(face.geometry.normal))
+            if (abs(abs(geometry.dot(normal, ahead)) - 1) <= _SQUARE
+                    and abs(geometry.dot(sub(units.point3_mm(face.geometry.origin), stop), ahead)) <= _NEAR / 10):
+                readings.append((way, gap, end, along, ahead))
+                break
+    return readings[0] if len(readings) == 1 else None
+
+
+def _from_before(feature, entry, check, ctx):
+    """The sketches of a path that starts at its profile, a bit before the path's own start, or None.
+
+    Fusion then goes straight on from the path's start back to the profile, and measures the stated
+    share of the path's length from the profile. So the sweep ends short of where the path does, or
+    goes straight on past it. The plane of its end face shows that; the cut can take a part of the
+    face away, so its middle isn't compared. It is only a trial all the same.
+    """
+    try:
+        found = _starts_before(feature, check)
+    except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, KeyError, ZeroDivisionError):
+        found = None  # the other readings are still tried
+    if found is None:
+        return None
+    if not ctx.tries(entry["name"], check.reason):
+        raise Unsupported("sweep: " + check.reason)
+    way, gap, end, along, ahead = found
+
+    def straight(which, start, direction, length):
+        side = [1.0, 0.0, 0.0] if abs(direction[0]) < .9 else [0.0, 1.0, 0.0]
+        across = geometry.normalize(geometry.cross(direction, side))
+        return {"id": f"{entry['id']}_{which}", "name": f"{entry['name']} path {which}", "kind": "sketch",
+                "suppressed": False, "plane": {"origin": start, "x_dir": direction, "y_dir": across},
+                "lines": [{"id": "line", "start": [0, 0], "end": [length, 0]}],
+                "arcs": [], "circles": [], "points": [], "constraints": [], "dimensions": []}
+
+    refs, rows = way.cut(0.0, min(end, way.length), entry["id"], entry["name"], check.own)
+    first = straight("before", add(way.point(0.0), along, -gap), along, gap)
+    rows, refs = [first, *rows], [{"sketch": first["id"], "curve": "line"}, *refs]
+    if end - way.length > JOINT:
+        last = straight("after", way.point(way.length), ahead, end - way.length)
+        rows.append(last)
+        refs.append({"sketch": last["id"], "curve": "line"})
+    entry["path"] = refs
+    return rows
 
 
 def _carried_sides(feature, entry, check, ctx, reason):

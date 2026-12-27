@@ -14,6 +14,7 @@ import fakes
 from fakes import NS, obj, pt
 from extract import formulas
 from extract.common import Context
+from extract.features import extract_move
 from extract.model import extract_timeline
 
 SCHEMA = json.loads((Path(__file__).parents[2] / 'model-schema' / 'model.schema.json').read_text(encoding='utf-8'))
@@ -1158,6 +1159,23 @@ def test_a_rectangular_pattern_repeats_a_translation_only_in_a_trial(translation
                        matrix=[[1, 0, 0, further[0]], [0, 1, 0, further[1]], [0, 0, 1, further[2]], [0, 0, 0, 1]])
     assert trial.tried == ['Copies']
     assert any('most likely reading is used' in warning for warning in trial.warnings)
+
+
+def test_a_repeated_move_is_known_from_its_own_step():
+    # With the marker behind a Move, Fusion gives the bodies it moved, but not what it took.
+    values = dict(quantityOne=fakes.param(3), quantityTwo=fakes.param(3), distanceOne=fakes.param(2),
+                  distanceTwo=fakes.param(0), directionTwoEntity=None)
+    move = translating_move(fakes.shift(0.5))
+    ctx = Context()
+    ctx.trying = True
+    read = extract_move(move, 't0', 'Move1', False, ctx)
+    move.bodies, move.inputEntities = move.inputEntities, None
+    row = moves_row([], move, ctx=ctx, **values)
+    assert row['kind'] == 'move' and row['bodies'] == ['Pan'] and row['matrix'][0] == [1, 0, 0, 40]
+    assert read['matrix'][0] == [1, 0, 0, 5]  # the Move's own step stays as it is
+    fresh = Context()
+    fresh.trying = True
+    assert moves_row([], move, ctx=fresh, **values)['kind'] == 'unsupported'
 
 
 @pytest.mark.parametrize('transform', [QUARTER, Refused(), fakes.matrix([[2, 0, 0, 0.5], [0, 1, 0, 0], [0, 0, 1, 0]])],

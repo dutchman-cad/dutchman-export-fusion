@@ -967,6 +967,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
             else:
                 ctx.warn(f"{name}: {ftype} skipped: {reason}")
         except Exception as exc:  # one bad feature must not lose the rest
+            if ctx.trying:
+                ctx.try_failures[name] = f"{type(exc).__name__}: {exc}"
             entry = _unsupported(tid, name, suppressed, ftype)
             problem = _fusion_problem(tobj)
             entry["reason"] = (f"{ftype}: {problem}. Repair it in Fusion and export again to keep this step" if problem
@@ -1032,6 +1034,7 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
             ctx.warn(note)
         timeline += [dict(row) for row in reading.part["timeline"] if row.get("kind") == "base_mesh"]
         mark_hidden_sketches(timeline, ctx.sketch_owners, items(design.allComponents))
+        # The enclosing version owns this reading's record; it must not start a second ledger.
         return {"timeline": formulas.state(timeline, ctx.still_sketches), "warnings": ctx.warnings}
     try:
         parameters = [] if is_direct(design) else extract_parameters(design, ctx.warn)
@@ -1120,7 +1123,10 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
         document = str(app.activeDocument.name)
     except Exception:
         document = ""
+    from .try_log import from_context
+    tries = from_context(ctx)
     return {
+        **({"tries": tries} if tries else {}),
         "schema": MODEL_SCHEMA,
         "source": {"app": "fusion", "app_version": str(app.version), "document": document},
         "units": "mm",
@@ -1206,6 +1212,7 @@ def _extract_design(app, design, open_linked, later, again=None):
                     documents[versions.ALONE] = _extract_part(app, design, without=again[versions.ALONE]["without"])
                 except Exception as exc:
                     found["failed"][versions.ALONE] = str(exc) or type(exc).__name__
+                    found.setdefault("try_reasons", {})[versions.ALONE] = f"{type(exc).__name__}: {exc}"
             versions.collect(found, documents, again)
             return found
         reading = versions.Reading()
