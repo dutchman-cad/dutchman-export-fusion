@@ -2804,7 +2804,7 @@ def test_variable_and_constant_fillet_sets_become_one_step_each():
         _variable_set(_straight_edge((4, 3, 1), (0, 3, 1)), .4, .25)])
     assert model['timeline'][2:] == [
         {'id': 't3', 'name': 'Round_s1', 'kind': 'fillet', 'suppressed': False, 'tangent_chain': False,
-         'edge_sets': [{'radius_mm': 3, 'edges': [{'point': [0, 0, 5]}]}]},
+         'whole_chains': True, 'edge_sets': [{'radius_mm': 3, 'edges': [{'point': [0, 0, 5]}]}]},
         {'id': 't3_s2', 'name': 'Round_s2', 'kind': 'fillet', 'suppressed': False, 'tangent_chain': False,
          'fillet_type': 'variable', 'radius2_mm': 2, 'start': [40, 0, 0],
          'edge_sets': [{'radius_mm': 1, 'edges': [{'point': [40, 0, 5]}]}]},
