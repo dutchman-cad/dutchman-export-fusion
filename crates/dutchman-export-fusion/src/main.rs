@@ -2018,9 +2018,19 @@ echo '{"bodies":['"$bodies"']}'
 
     /// Check that parts built alone, one or four at a time, change nothing but the number of builds.
     fn same_as_whole(model: &Value, names: &[&str], refused: &[&str]) -> Made {
-        let whole = made(model, names, refused, "none", 0);
+        same_after(model, names, refused, |made| made)
+    }
+
+    /// The same, with `change` applied to each result before they are compared.
+    fn same_after(
+        model: &Value,
+        names: &[&str],
+        refused: &[&str],
+        change: impl Fn(Made) -> Made,
+    ) -> Made {
+        let whole = change(made(model, names, refused, "none", 0));
         assert!(whole.alone().is_empty());
-        let [one, four] = [1, 4].map(|runs| made(model, names, refused, "none", runs));
+        let [one, four] = [1, 4].map(|runs| change(made(model, names, refused, "none", runs)));
         for made in [&one, &four] {
             assert!(made.outcome == whole.outcome);
             assert_eq!(made.text, whole.text);
@@ -2171,7 +2181,29 @@ echo '{"bodies":['"$bodies"']}'
         }
         let names = ["Block", "Peg"];
         let model = assembly(&[("Block", bare), ("Peg", offset_block())]);
-        let made = same_as_whole(&model, &names, &["Round1 (Block)", "Offset1 (Peg)"]);
+        // Built alone, the second part gets as far as a try, and the report accounts for it. The whole
+        // design stops before that part. Nothing else may differ.
+        let untried = |mut made: Made| {
+            let kept = made
+                .text
+                .lines()
+                .filter(|line| !line.starts_with("Peg: 1 try: "));
+            made.text = kept.map(|line| format!("{line}\n")).collect();
+            for part in made.model["assembly"]["documents"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                part.as_object_mut().unwrap().remove("tries");
+            }
+            made
+        };
+        let made = same_after(
+            &model,
+            &names,
+            &["Round1 (Block)", "Offset1 (Peg)"],
+            untried,
+        );
         assert!(made.outcome == Outcome::NotChecked);
     }
 }
