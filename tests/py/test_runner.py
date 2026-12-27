@@ -1289,3 +1289,14 @@ def test_the_button_starts_no_second_export(button):
     with progress.reporting(progress.Dialog(None)):
         button._export(NS(), NS(messageBox=said.append))
     assert said == ["An export is running already."]
+
+
+def test_without_a_converter_every_try_is_in_the_saved_check_and_report(tmp_path):
+    from extract import try_log
+    model = {'source': {'document': 'Block'}, 'warnings': []}
+    try_log.start(model, 'Round1', 'most likely reading')
+    result = runner.export_files(model, str(tmp_path / 'part.solidcraft.json'), environ={}, which=lambda _: None)
+    record, = json.load(open(result['model_path']))['check']['tries']
+    assert record['step'] == 'Round1'
+    assert (record['outcome'], record['reason']) == ('not reached', 'no SolidCraft to check with')
+    assert result['messages'].count('Block: 1 try: 1 not reached (Round1: no SolidCraft to check with)') == 1

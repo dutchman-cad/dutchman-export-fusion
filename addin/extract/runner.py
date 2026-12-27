@@ -344,7 +344,7 @@ def _complete(program, cli, model, script_path, keep, runner):
                            check=saved.get("check"))
 
 
-def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which, again=None,
+def _export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which, again=None,
                  describing=None):
     """Write model.json, then make the script. With solidcraft-cli, `complete` also compares each
     part with Fusion and brings the parts that differ, or that SolidCraft stops at, over as their
@@ -426,6 +426,23 @@ def export_files(model, script_path, runner=subprocess.run, environ=None, which=
     result["messages"].append(unchecked)
     # Without a check these are the steps that the exporter itself refused.
     write_steps(result, model, describing)
+    return result
+
+
+def export_files(model, script_path, runner=subprocess.run, environ=None, which=shutil.which, again=None,
+                 describing=None):
+    from . import try_log
+    for key, part in try_log.parts(model).items():
+        for record in part.get("tries", []):
+            record["part"] = key
+    result = _export_files(model, script_path, runner, environ, which, again, describing)
+    for part in try_log.parts(model).values():
+        try_log.finish([record for record in part.get("tries", []) if record.get("pending")],
+                       "not reached", "no SolidCraft to check with" if result["validated"] is None
+                       else "a newer reading took its place")
+    try_log.sync(model)
+    result["messages"].extend(try_log.summaries(model))
+    save_model(model, result["model_path"])
     return result
 
 

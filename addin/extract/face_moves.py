@@ -1005,6 +1005,72 @@ def _pushed(c, offsets, was, now):
     return _slid(c, offsets) or _slid_by_cylinder(c, offsets)
 
 
+def flush_moves(before, after):
+    """The ways, each the row and body of one flat face that moved until it is flush with another face of
+    its body, which makes one face of both, or NO_STEP. The faces between the two planes are gone then, however many.
+
+    The volume shows it: it changes by the face's area times its way, and the faces on the plane it
+    reached grow by that area. It is only a trial all the same, and stated as a move of the face, because
+    SolidCraft's offset refuses some faces that end flush with a corner of the body. Raising a step and
+    pulling out its side can give the same body. The shorter way comes first then.
+    """
+    if set(before) != set(after):
+        raise Unsupported(NO_STEP)
+    found = []
+    for name in before:
+        was, now = before[name], after[name]
+        grown = now.volume - was.volume
+        if len(now.faces) >= len(was.faces) or abs(grown) <= 1e-7 * abs(was.volume) + 1e-6:
+            if (len(now.faces) != len(was.faces) or abs(grown) > 1e-7 * abs(was.volume) + 1e-6
+                    or not _near(was.box[0], now.box[0]) or not _near(was.box[1], now.box[1])):
+                raise Unsupported(NO_STEP)  # another body changed as well
+            continue
+        flat = lambda faces, normal, level: [f for f in faces if f.kind == "Plane"
+                                             and geometry.dot(f.normal, normal) > 1 - _TURN
+                                             and abs(geometry.dot(normal, f.point) - level) <= _LENGTH]
+        for face in was.faces:
+            if face.kind != "Plane":
+                continue
+            levels = []
+            for other in was.faces:
+                if other is face or other.kind != "Plane" or geometry.dot(face.normal, other.normal) <= 1 - _TURN:
+                    continue
+                level = geometry.dot(face.normal, other.point)
+                if abs(level - face.level) > _LENGTH and all(abs(level - one) > _LENGTH for one in levels):
+                    levels.append(level)
+            for level in levels:
+                way = level - face.level
+                there = [sum(f.area for f in flat(side.faces, face.normal, level)) for side in (was, now)]
+                left = [sum(f.area for f in flat(side.faces, face.normal, face.level)) for side in (was, now)]
+                if (abs(face.area * way - grown) <= 1e-5 * abs(grown)
+                        and abs(there[1] - there[0] - face.area) <= 1e-5 * face.area
+                        and abs(left[0] - left[1] - face.area) <= 1e-5 * face.area):
+                    found.append((abs(way), name, {"kind": "move_face", "face": _mm(face.point),
+                                                   "translate": _mm([v * way for v in face.normal])}))
+    if not found or len({name for _, name, _ in found}) != 1:
+        raise Unsupported(NO_STEP)
+    return [[(row, name)] for _, name, row in sorted(found, key=lambda way: way[0])[:3]]
+
+
+def flat_move_orders(before, after):
+    """Trial orders of matched flat offsets; trimmed neighbors are not moved surfaces.
+
+    Positive offsets grow the solid, so the outermost reading puts those first.
+    No intermediate solid is proven here: the whole trial must be compared.
+    """
+    changed, _ = _changes(before, after)
+    if len(changed) < 2 or any(c.a.kind != "Plane" or c.motion[0] != "offset" for c in changed):
+        raise Unsupported(NO_STEP)
+    orders = [sorted(changed, key=lambda c: -c.motion[1]),
+              sorted(changed, key=lambda c: abs(c.motion[1])), changed]
+    ways = []
+    for order in orders:
+        rows = [(_offset_row(c.motion[1], [c]), c.body) for c in order]
+        if rows not in ways:
+            ways.append(rows)
+    return ways
+
+
 def likely_moves(before, after):
     """The rows (fields, body name) of the most likely move of faces, without a proof that they give what
     Fusion made: the faces that grow the body go first, all that go equally far in one step. A flat face that
@@ -1198,12 +1264,37 @@ def settle_face_move(entry, state, feature=None):
             ctx.warn(f"Info: {entry['name']}: this step moves a whole end of the body, and SolidCraft moves one face "
                      "at a time, so it is exported as steps that cut the end off, move it, and join it again")
             return fill_steps(entry, rows, False)
+        ways = []
         try:
-            rows = likely_moves(before, after)
+            try:
+                ways = flush_moves(before, after)
+            except Unsupported:
+                ways = flat_move_orders(before, after)
+            rows = ways[0]
         except Unsupported:
-            rows = None
+            try:
+                try:
+                    changes, _ = _changes(before, after)
+                except Unsupported:
+                    changes = []  # the existing loose blend reading may handle vanished faces
+                if any(c.motion[0] == "turn" or (c.a.kind in ("Cylinder", "Sphere", "Torus")
+                                                and c.motion[0] == "offset") for c in changes):
+                    rows = None
+                else:
+                    rows = likely_moves(before, after)
+            except Unsupported:
+                rows = None
         if rows is None or not ctx.tries(entry["name"], refusal):
             raise Unsupported(refusal) from why
+        alternatives = []
+        for alternate in ways[1:]:
+            made = {"id": entry["id"], "name": entry["name"]}
+            fill_steps(made, alternate, len(before) > 1)
+            alternatives.append({"steps": [made, *made.pop("_more_steps", [])], "if_shape_differs": True})
+        bodies = fill_steps(entry, rows, len(before) > 1)
+        if alternatives:
+            entry["other_ways"] = alternatives
+        return bodies
     return fill_steps(entry, rows, len(before) > 1)
 
 

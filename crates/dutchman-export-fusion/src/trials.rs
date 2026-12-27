@@ -11,7 +11,7 @@
 //! had. What it refused goes back to the add-in, which reads the trial again from behind that step.
 
 use crate::runs::Folder;
-use crate::{alone, overlay, run_rounds, validate, versions, Found, Job};
+use crate::{alone, overlay, run_rounds, try_log, validate, versions, Found, Job};
 use serde_json::{json, Value};
 use solidcraft_emit::ParameterNames;
 use std::cell::RefCell;
@@ -32,6 +32,15 @@ pub fn settle(
     forced: &BTreeMap<String, String>,
     runs: usize,
 ) -> Option<Vec<Value>> {
+    let all_keys: Vec<String> = solidcraft_emit::parts(model)
+        .into_iter()
+        .map(|(key, _)| key.into())
+        .collect();
+    for key in all_keys {
+        if let Some(part) = crate::document_mut(model, &key) {
+            try_log::prepare(part);
+        }
+    }
     let keys: Vec<String> = solidcraft_emit::parts(model)
         .into_iter()
         .filter(|(_, document)| document.get(TRIAL).is_some())
@@ -61,7 +70,8 @@ pub fn settle(
                     let mut came = Vec::new();
                     while let Some(key) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let name = output.file_name().unwrap_or(OsStr::new("trial.json"));
-                        let mut one = build(whole, &names, key, name, &cli);
+                        let mut one = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(whole, &names, key, name, &cli)))
+                            .unwrap_or_else(|_| Came::Lost(json!({"part": key, "refused": [], "why": "panic: trial build stopped"})));
                         if let Came::Lost(said) = &mut one {
                             said["tries"] = tries[*key].clone();
                         }
@@ -80,14 +90,54 @@ pub fn settle(
         if let Some(document) = crate::document_mut(model, key) {
             let right = came
                 .iter()
-                .any(|(of, one)| of == key && matches!(one, Came::Right));
+                .any(|(of, one)| of == key && matches!(one, Came::Right(_)));
+            let ids = document[TRIAL]["try_ids"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let came = came.iter().find(|(of, _)| of == key).map(|(_, one)| one);
+            let (outcome, why) = match came {
+                Some(Came::Right(_)) => ("kept", String::new()),
+                Some(Came::Lost(said)) => (
+                    said["outcome"].as_str().unwrap_or("refused"),
+                    try_log::reason(said),
+                ),
+                None => (
+                    "not reached",
+                    forced.get(key).cloned().unwrap_or_else(|| {
+                        "the part comes as finished shape for another reason".into()
+                    }),
+                ),
+            };
+            let mut records = try_log::records(document);
+            for record in &mut records {
+                if ids.contains(&record["id"]) {
+                    try_log::finish(record, outcome, &why);
+                }
+            }
+            let nested = match came {
+                Some(Came::Right(records)) => records.clone(),
+                Some(Came::Lost(said)) => {
+                    said["try_records"].as_array().cloned().unwrap_or_default()
+                }
+                None => Vec::new(),
+            };
             take(document, right);
+            try_log::merge(document, records);
+            try_log::merge(document, nested);
         }
     }
     let lost = |key: &String| {
         let why = match came.iter().find(|(of, _)| of == key) {
-            Some((_, Came::Right)) => return None,
-            Some((_, Came::Lost(said))) => return Some(said.clone()),
+            Some((_, Came::Right(_))) => return None,
+            Some((_, Came::Lost(said))) => {
+                let mut said = said.clone();
+                if let Some(fields) = said.as_object_mut() {
+                    fields.remove("try_records");
+                    fields.remove("outcome");
+                }
+                return Some(said);
+            }
             None => "the part comes as finished shape for another reason",
         };
         Some(json!({"part": key, "tries": tries[key], "refused": [], "why": why}))
@@ -98,7 +148,7 @@ pub fn settle(
 /// What came of building a trial.
 enum Came {
     /// Its bodies are exactly Fusion's.
-    Right,
+    Right(Vec<Value>),
     /// What SolidCraft refused in it, as [`versions::Versions::fell_back`] says it, or `why` alone.
     Lost(Value),
 }
@@ -173,9 +223,8 @@ fn with_trial(document: &Value, keep: bool) -> Value {
 
 /// Build the trial of the part `key` alone.
 fn build(model: &Value, names: &ParameterNames, key: &str, name: &OsStr, cli: &Path) -> Came {
-    build_alone(model, names, key, name, cli).unwrap_or_else(|| {
-        Came::Lost(json!({"part": key, "refused": [], "why": "it couldn't be built or compared"}))
-    })
+    build_alone(model, names, key, name, cli)
+        .unwrap_or_else(|why| Came::Lost(json!({"part": key, "refused": [], "why": why})))
 }
 
 /// `model` with the part `key` placed once, where its own origin is. Its finished shapes are stated
@@ -194,49 +243,95 @@ fn build_alone(
     key: &str,
     name: &OsStr,
     cli: &Path,
-) -> Option<Came> {
+) -> Result<Came, String> {
     let single = model.get("assembly").is_none();
     let mut model = if single {
         model.clone()
     } else {
         at_home(alone::model_of(model, names, key), key)
     };
-    let document = crate::document_mut(&mut model, key)?;
+    let document = crate::document_mut(&mut model, key).ok_or("missing trial part")?;
     let whole = document.clone();
     *document = with_trial(document, false);
-    let folder = Folder::new("trial").ok()?;
+    let folder = Folder::new("trial").map_err(|why| format!("I/O error: {why}"))?;
     let model_path = folder.path().join("model.json");
-    std::fs::write(&model_path, model.to_string()).ok()?;
+    std::fs::write(&model_path, model.to_string()).map_err(|why| format!("I/O error: {why}"))?;
     let output = folder.path().join("script");
-    std::fs::create_dir(&output).ok()?;
+    std::fs::create_dir(&output).map_err(|why| format!("I/O error: {why}"))?;
     let mut found = Found::default();
-    let done = run_rounds(
-        &Job {
-            model: &model,
-            model_path: &model_path,
-            output: &output.join(name),
-            cli: Some(cli),
-            keep: None,
-            only: (!single).then_some(key),
-            labels: &[],
-            stopped: RefCell::new(None),
-        },
-        &mut found,
-        &mut Vec::new(),
-    )
-    .ok()?;
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_rounds(
+            &Job {
+                model: &model,
+                model_path: &model_path,
+                output: &output.join(name),
+                cli: Some(cli),
+                keep: None,
+                only: (!single).then_some(key),
+                labels: &[],
+                stopped: RefCell::new(None),
+            },
+            &mut found,
+            &mut Vec::new(),
+        )
+    }));
+    let done = match ran {
+        Ok(Ok(done)) => done,
+        failed => {
+            let why = match failed {
+                Ok(Err(why)) => format!("build error: {why}"),
+                _ => "panic: trial build stopped".to_string(),
+            };
+            found.versions.abort_tries(&mut model, &why);
+            let ids = whole["trial"]["try_ids"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let nested: Vec<Value> = try_log::collect(&model)
+                .into_iter()
+                .filter(|record| !ids.contains(&record["id"]))
+                .collect();
+            return Ok(Came::Lost(
+                json!({"part": key, "refused": [], "why": why, "try_records": nested}),
+            ));
+        }
+    };
+    found
+        .versions
+        .finish_tries(&mut model, &done.emitted, &done.report.json, &found.forced);
+    let trial_ids = whole["trial"]["try_ids"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let nested: Vec<Value> = solidcraft_emit::parts(&model)
+        .into_iter()
+        .flat_map(|(_, part)| try_log::records(part))
+        .filter(|record| !trial_ids.contains(&record["id"]) && record["pending"] == json!(false))
+        .collect();
+    let outcome = if done.report.json["compared"] != json!(true)
+        && done.report.json.get("failed_step").is_none()
+    {
+        "not reached"
+    } else {
+        "refused"
+    };
+    let lost = |mut said: Value| {
+        said["try_records"] = json!(nested);
+        said["outcome"] = json!(outcome);
+        Came::Lost(said)
+    };
     // A part that went back to a stored shape matches too, and proves nothing about the steps.
     let from_steps = found.forced.is_empty()
         && found.history.is_empty()
         && !done.emitted.stored.iter().any(|part| part.key == key);
     if done.report.ok && done.report.json["compared"] == json!(true) && from_steps {
-        return Some(match overlay::differs(&output.join(name), &whole, cli) {
-            None => Came::Right,
-            Some(why) => Came::Lost(json!({"part": key, "refused": [], "why": why})),
+        return Ok(match overlay::differs(&output.join(name), &whole, cli) {
+            None => Came::Right(nested.clone()),
+            Some(why) => lost(json!({"part": key, "refused": [], "why": why})),
         });
     }
     if let Some(said) = found.versions.fell_back(key) {
-        return Some(Came::Lost(said));
+        return Ok(lost(said));
     }
     let stored = || done.emitted.stored.iter().find(|part| part.key == key);
     let problem = crate::last_problem(&done.report.json);
@@ -245,8 +340,9 @@ fn build_alone(
         .get(key)
         .cloned()
         .or_else(|| stored().map(|part| part.reason.clone()))
-        .or_else(|| (!problem.is_empty()).then(|| problem.to_string()))?;
-    Some(Came::Lost(json!({"part": key, "refused": [], "why": why})))
+        .or_else(|| (!problem.is_empty()).then(|| problem.to_string()))
+        .unwrap_or_else(|| "it couldn't be built or compared".into());
+    Ok(lost(json!({"part": key, "refused": [], "why": why})))
 }
 
 #[cfg(test)]
@@ -319,6 +415,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lost.len(), 1);
+        let records = try_log::collect(&model);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["outcome"], "not reached");
+        assert_eq!(records[0]["reason"], "no solid");
         assert!(model.get(TRIAL).is_none());
         assert_eq!(
             note(&model, &lost[0]).unwrap(),
@@ -334,6 +434,11 @@ mod tests {
             1,
         );
         let lost = lost.unwrap();
+        let records = try_log::collect(&model);
+        assert_eq!(records.len(), 1);
+        assert!(records[0]["reason"]
+            .as_str()
+            .is_some_and(|why| !why.is_empty()));
         let said = note(&model, &lost[0]).unwrap();
         assert!(said.contains("Move1 wasn't used, because"), "{said}");
         // Without a trial there is nothing to say.

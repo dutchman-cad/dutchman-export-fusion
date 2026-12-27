@@ -1298,3 +1298,103 @@ def test_a_split_tangent_face_is_proven_in_the_first_timeline_reading(monkeypatc
     entry = pressed(before, after)
     assert (entry['kind'], entry['distance_mm'], len(entry['faces'])) == ('offset_faces', 5, 3)
     assert 'other_ways' not in entry
+
+
+@pytest.mark.parametrize('after,holes', [
+    (dict(x0=-.2, x1=4.5), ()),  # opposite walls, different distances
+    (dict(x1=4.5, z1=1.2), ()),  # neighbors moving in different directions
+    (dict(x1=4.5, z1=1.2), ((1, 1, .2),)),  # the top surrounds a through hole
+    (dict(x1=3.5, z1=.8), ()),  # unchanged surfaces only shrink
+])
+def test_matched_flat_trial_orders_leave_trimmed_surfaces_alone(after, holes):
+    was, now = [face_moves.shapes_of([b]) for b in (block(holes=holes), block(holes=holes, **after))]
+    ways = face_moves.flat_move_orders(was, now)
+    assert 1 <= len(ways) <= 3
+    changed, _ = face_moves._changes(was, now)
+    expected = sorted((c.motion[1] * 10, face_moves._mm(c.a.point)) for c in changed)
+    assert len(expected) == 2
+    for rows in ways:
+        assert sorted((r['distance_mm'], r['faces'][0]) for r, _ in rows) == expected
+        assert all(len(r['faces']) == 1 for r, _ in rows)
+
+
+def test_flat_orders_refuse_a_turn_and_a_changed_hole_radius():
+    for before, after in ((block(), tilted(5)),
+                          (block(holes=[(1, 1, .2)]), block(z1=1.5, holes=[(1, 1, .3)]))):
+        with pytest.raises(Unsupported):
+            face_moves.flat_move_orders(face_moves.shapes_of([before]), face_moves.shapes_of([after]))
+
+
+def test_sequential_orders_are_only_attached_to_the_trial():
+    from extract.common import Context
+    before, after = block(), block(x1=4.5, z1=1.2)
+    ctx = Context()
+    state = (NS(bRepBodies=[after]), face_moves.shapes_of([before]), ctx)
+    with pytest.raises(Unsupported, match='different distances'):
+        face_moves.settle_face_move(dict(id='t3', name='Step1'), state)
+    ctx.trying = True
+    entry = dict(id='t3', name='Step1')
+    face_moves.settle_face_move(entry, state)
+    assert ctx.tried == ['Step1']
+    assert len(entry['_more_steps']) == 1
+    assert 1 <= len(entry['other_ways']) <= 2
+    assert all(way['if_shape_differs'] for way in entry['other_ways'])
+
+
+
+
+def step_down(high=2.0, low=1.0, wide=4.0, split=1.0, deep=3.0):
+    """A block whose top is `high` up to x = split and `low` beyond it, or one flat top when both are alike."""
+    faces = [plane(0, 0, 0.0, -1, (0, 0, 0), (0, deep, high), deep * high),
+             plane(1, 0, wide, 1, (wide, 0, 0), (wide, deep, low), deep * low),
+             plane(2, 1, 0.0, -1, (0, 0, 0), (wide, 0, high), split * high + (wide - split) * low),
+             plane(3, 1, deep, 1, (0, deep, 0), (wide, deep, high), split * high + (wide - split) * low),
+             plane(4, 2, 0.0, -1, (0, 0, 0), (wide, deep, 0), wide * deep)]
+    volume = deep * (split * high + (wide - split) * low)
+    pairs = [(i, j) for i in (0, 1) for j in (2, 3, 4)] + [(2, 4), (3, 4)]
+    if high == low:
+        return body([*faces, plane(5, 2, low, 1, (0, 0, low), (wide, deep, low), wide * deep)],
+                    pairs + [(5, i) for i in range(4)], volume)
+    return body([*faces, plane(5, 2, high, 1, (0, 0, high), (split, deep, high), split * deep),
+                 plane(6, 2, low, 1, (split, 0, low), (wide, deep, low), (wide - split) * deep),
+                 plane(7, 0, split, 1, (split, 0, low), (split, deep, high), deep * (high - low))],
+                pairs + [(5, 0), (5, 2), (5, 3), (5, 7), (6, 1), (6, 2), (6, 3), (6, 7), (7, 2), (7, 3)], volume)
+
+
+def flush(before, after):
+    return face_moves.flush_moves(*(face_moves.shapes_of([one]) for one in (before, after)))
+
+
+def test_a_face_moved_flush_with_another_one_is_a_move_of_that_face():
+    ((row, name),), = flush(step_down(), step_down(high=1.0))
+    assert name == 'Body1' and row["kind"] == "move_face"
+    assert row["translate"] == pytest.approx([0, 0, -10])
+    assert row["face"][2] == pytest.approx(20)
+
+
+def test_a_low_face_raised_flush_or_its_side_pulled_out_are_both_named():
+    ((row, _),), ((other, _),) = flush(step_down(), step_down(high=2.0, low=2.0))
+    assert other["translate"] == pytest.approx([30, 0, 0])
+    assert row["translate"] == pytest.approx([0, 0, 10])
+    assert row["face"][2] == pytest.approx(10)
+
+
+@pytest.mark.parametrize("after", [step_down(high=1.5), step_down(high=1.0, wide=4.1), step_down(high=1.0, low=1.0, deep=2.9)])
+def test_a_face_that_is_not_flush_or_not_alone_is_no_flush_move(after):
+    with pytest.raises(Unsupported):
+        flush(step_down(), after)
+
+
+def test_a_plain_step_that_ends_flush_is_only_tried():
+    before, after = step_down(), step_down(high=1.0)
+    component = NS(bRepBodies=[after])
+    for trying in (False, True):
+        ctx = NS(tries=lambda name, why: trying)
+        entry = {"id": "t5", "name": "Move1"}
+        state = (component, face_moves.shapes_of([before]), ctx)
+        if not trying:
+            with pytest.raises(Unsupported, match="so faces appeared or vanished"):
+                face_moves.settle_face_move(entry, state)
+            continue
+        assert face_moves.settle_face_move(entry, state) == ['Body1']
+        assert entry["kind"] == "move_face" and "other_ways" not in entry

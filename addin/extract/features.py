@@ -4928,6 +4928,8 @@ def extract_move(feature, tid, name, suppressed, ctx):
     if lost:
         from .unread import body_faces
         entry["_lost_move"] = lost, body_faces(entities, lost), spaces, home or feature.parentComponent
+    elif not suppressed and hasattr(ctx, "moves_read"):
+        ctx.moves_read[token(feature)] = dict(entry)
     return entry
 
 
@@ -6526,7 +6528,9 @@ def _rectangular_move(feature, tid, name, suppressed, ctx, seeds):
                 or getattr(moves[0], 'isSuppressed', False) or _suppressed_count(feature)):
             return check
         # Reuse the Move reader's rigid matrix and its conversion from cm to mm.
-        move = extract_move(Reads(moves[0]), tid, name, suppressed, ctx)
+        known = ctx.resolve(getattr(ctx, 'moves_read', {}), moves[0])
+        move = ({**known, 'id': tid, 'name': name} if known
+                else extract_move(Reads(moves[0]), tid, name, suppressed, ctx))
         if move['kind'] != 'move' or '_lost_move' in move:
             return check
         matrix = move['matrix']

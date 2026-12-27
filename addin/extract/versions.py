@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from .common import type_name
 from .features import Unsupported
 from .start_shape import _changes_body
+from . import try_log
 
 # The kinds of rows that SolidCraft refuses, and how likely it is for one of them against the others.
 # These are judgments, not measurements: moved and offset faces were refused most often, and in printer
@@ -72,7 +73,7 @@ class Reading:
 
 # What a version doesn't take over from the first reading: it has its own, or it's set for each step.
 _OWN = {"design", "host_design", "read_only", "warnings", "shapes", "starts", "step_files", "marks", "until", "place",
-        "trying", "tried", "home", "own_part", "cut_bodies", "offset_part", "later_steps", "checked_sketches"}
+        "trying", "tried", "try_failures", "home", "own_part", "cut_bodies", "offset_part", "later_steps", "checked_sketches"}
 
 
 def _copied(value):
@@ -120,6 +121,9 @@ def collect(found, documents, again):
             why = "another part stands in its place now"
         elif any(row.get("kind") == "unsupported" and not row.get("suppressed") for row in rows):
             why = "one of the later steps can't be exported"
+            stop = next(row for row in rows if row.get("kind") == "unsupported" and not row.get("suppressed"))
+            found.setdefault("try_reasons", {})[key] = (
+                f"{stop.get('name', stop.get('id', 'Step'))}: {stop.get('reason', 'cannot be exported')}")
         elif not any(re.match(r"t\d+", str(row.get("id", ""))) and _changes_body(row) for row in rows):
             why = "no step after it can be kept"
         if why:
@@ -321,28 +325,57 @@ def _read_trial(each, budget):
     """Read a part once more with the most likely reading of the steps that Fusion doesn't prove, and put
     that under "trial" when it has more steps. Whatever goes wrong here costs only the trial."""
     part, first = each.part, each.first
+    records = [record for record in part.get("tries", []) if record.get("pending")]
+    if not records:
+        records = [try_log.start(part, name, "most likely reading") for name in first.ctx.tried]
+    reading = None
     began = now()
     until = began + _trial_time(first.took)
     try:
         reading = Reading(shapes=first.shapes, until=until, trying=True)
         trial = each.read(reading)
+        for name in reading.ctx.tried:
+            if not any(record["step"] == name for record in records):
+                records.append(try_log.start(part, name, "most likely reading"))
+        failures = getattr(reading.ctx, "try_failures", {})
+        for record in records:
+            if failures:
+                step = record["step"] if record["step"] in failures else next(iter(failures))
+                try_log.finish([record], "refused", f"{step}: {failures[step]}")
         count = lambda rows, ctx: len({place for place, _ in _step_places(rows, ctx.step_places)})
-        if (reading.ctx.tried and not any(row.get("kind") == "unsupported" and not row.get("suppressed")
+        if (any(record.get("pending") for record in records) and reading.ctx.tried
+                and not any(row.get("kind") == "unsupported" and not row.get("suppressed")
                                           for row in trial["timeline"])
                 and (count(trial["timeline"], reading.ctx) > count(part["timeline"], first.ctx)
                      or (getattr(reading.ctx, "narrow_round_ways", False)
                          and count(trial["timeline"], reading.ctx) == count(part["timeline"], first.ctx)))):
             own = [note for note in part["warnings"] if note not in first.said and note not in trial["warnings"]]
             part["trial"] = {"timeline": trial["timeline"], "warnings": trial["warnings"] + own,
-                             "tries": list(reading.ctx.tried)}
+                             "tries": list(reading.ctx.tried), "try_ids": [record["id"] for record in records
+                                                                         if record["step"] in reading.ctx.tried
+                                                                         and record.get("pending")]}
+            try_log.finish([record for record in records if record["step"] not in reading.ctx.tried],
+                           "not reached", "an earlier step can't be exported")
         elif reading.ctx.tried:
+            stop = next((row for row in trial["timeline"]
+                         if row.get("kind") == "unsupported" and not row.get("suppressed")), None)
+            reason = (f"{stop.get('name', stop.get('id', 'Step'))}: {stop.get('reason', 'cannot be exported')}"
+                      if stop else "the reading keeps no more steps editable")
+            try_log.finish([record for record in records if record.get("pending")], "refused", reason)
             part["warnings"].append(f"Info: {each.name}: trying the most likely reading of "
                                     f"{', '.join(reading.ctx.tried)} keeps no more steps editable, because a step "
                                     f"after it can't be exported{_what_stopped(reading.ctx)}")
         else:
+            try_log.finish(records, "not reached", "an earlier step can't be exported")
             part["warnings"].append(f"Info: {each.name}: its steps that Fusion doesn't prove couldn't be tried: "
                                     "an earlier step can't be exported")
     except Exception as exc:
+        if reading is not None and reading.ctx is not None:
+            for name in reading.ctx.tried:
+                if not any(record["step"] == name for record in records):
+                    records.append(try_log.start(part, name, "most likely reading"))
+        try_log.finish(records, "not reached" if isinstance(exc, OutOfTime) else "refused",
+                       "it would take too long" if isinstance(exc, OutOfTime) else f"{type(exc).__name__}: {exc}")
         why = "it would take too long" if isinstance(exc, OutOfTime) else str(exc) or type(exc).__name__
         part["warnings"].append(f"Info: {each.name}: its steps that Fusion doesn't prove couldn't be tried: {why}")
     budget.used += now() - began
@@ -355,31 +388,44 @@ def _read_versions(each, budget):
     part, first, lead = each.part, each.first, f"Info: {each.name}: "
     left = min(TIMES * first.took, LONGEST)
     chosen = choose(each.cuts, left)
+    records = {cut.place: try_log.start(part, cut.name, "read from behind this step") for cut in each.cuts}
+    try_log.finish(records.values(), "not reached", "the reading time limit")
     began, moves, files, tried, late = now(), _roll.moves, 0, 0, not chosen
     found = []
     # The last cut comes first. It takes the least time, and is enough for any refusal.
     for cut in reversed(chosen):
         started = now()
-        reading = Reading(first.marks.at[cut.place], part, first.shapes, started + left)
+        reading = None
+        record = records[cut.place]
+        stop = None
         tried += 1
         try:
+            reading = Reading(first.marks.at[cut.place], part, first.shapes, started + left)
             version = each.read(reading)
             rows = version["timeline"]
-            if any(row.get("kind") == "unsupported" and not row.get("suppressed") for row in rows):
+            stop = next((row for row in rows if row.get("kind") == "unsupported" and not row.get("suppressed")), None)
+            if stop:
                 raise Unsupported("one of the later steps can't be exported")
             saved = len({place for place, _ in _step_places(rows, reading.ctx.step_places)})
             if not saved:
                 raise Unsupported("no step after it can be kept")
             if all(rows != other["timeline"] for _, other in found):
                 names = [other.name for other in each.cuts if other.place <= cut.place]
-                found.append((saved, {"timeline": rows, "warnings": version["warnings"], "without": names}))
+                record.update(pending=True, reason="no SolidCraft to check with")
+                found.append((saved, {"timeline": rows, "warnings": version["warnings"], "without": names,
+                                      "try_ids": [record["id"]]}))
+            else:
+                try_log.finish([record], "not reached", "another reading has the same steps")
         except OutOfTime:
             late = True
         except Exception as exc:
+            reason = (f"{stop.get('name', stop.get('id', 'Step'))}: {stop.get('reason', 'cannot be exported')}"
+                      if stop else f"{type(exc).__name__}: {exc}")
+            try_log.finish([record], "refused", reason)
             part["warnings"].append(f"{lead}it has no version without {cut.name}: {str(exc) or type(exc).__name__}")
         budget.used += now() - started
         left = max(0.0, left - (now() - started))
-        if reading.ctx is not None:
+        if reading is not None and reading.ctx is not None:
             files += reading.ctx.step_files
         if late:
             break

@@ -3264,6 +3264,14 @@ fn qualify_commands(
                     // have a parameter that is called M6, scale, or inside. A flange's position is such a
                     // word too, and a hole's is a point.
                     let word = key == "position" && value.is_string();
+                    // A path is a file or curve ids, but each curve of a 3D path names its own sketch.
+                    if key == "path" {
+                        for curve in value.as_array_mut().into_iter().flatten() {
+                            if let Some(sketch) = curve.get_mut("sketch") {
+                                rewrite(sketch, false, to);
+                            }
+                        }
+                    }
                     if !word
                         && ![
                             "command",
@@ -6265,6 +6273,26 @@ mod refusal_tests {
         assert_eq!(got[2]["params"]["bodies"], json!(["Block (Part) (1)"]));
         assert_eq!(got[3]["params"]["body_name"], "Block (1) (Part)");
         assert_eq!(got[4]["params"]["bodies"], json!(["Block (1) (Part)"]));
+    }
+
+    #[test]
+    fn a_path_through_a_renamed_sketch_follows_its_new_name() {
+        let commands = [
+            cmd("sketch.create3d", json!({"name": "Rail"})),
+            cmd(
+                "solid.sweep",
+                json!({"name": "Sweep1", "path": [{"curve": "Rail", "sketch": "Rail"}]}),
+            ),
+            cmd("file.insert_step", json!({"name": "Other", "path": "Rail"})),
+        ];
+        let got = qualify_commands(&commands, 2, "Part", &BTreeMap::new());
+        assert_eq!(got[0]["params"]["name"], "Rail (Part)");
+        // Curve ids and files keep their names.
+        assert_eq!(
+            got[1]["params"]["path"],
+            json!([{"curve": "Rail", "sketch": "Rail (Part)"}])
+        );
+        assert_eq!(got[2]["params"]["path"], "Rail");
     }
 
     #[test]

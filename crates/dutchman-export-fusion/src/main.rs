@@ -11,6 +11,7 @@ mod overlay;
 mod runs;
 mod surfaces;
 mod trials;
+mod try_log;
 mod validate;
 mod versions;
 
@@ -141,6 +142,15 @@ fn run_emit(
         print!("{text}");
         return Ok(());
     }
+    let keys: Vec<String> = solidcraft_emit::parts(&model)
+        .into_iter()
+        .map(|(key, _)| key.into())
+        .collect();
+    for key in keys {
+        if let Some(part) = document_mut(&mut model, &key) {
+            try_log::prepare(part);
+        }
+    }
     let mut versions = Versions::default();
     let mut emitted = emit_parts(
         &model,
@@ -150,9 +160,22 @@ fn run_emit(
         &forced,
         None,
     )?;
+    let report = validate::not_run("no SolidCraft to check with");
+    versions.finish_tries(&mut model, &emitted, &report.json, &forced);
     model = versions.applied(&model);
+    try_log::complete(&mut model, &emitted, &report.json, &versions);
+    let check = check_of(&model, &emitted, &report.json, &forced, &versions, None);
+    let has_tries = !try_log::collect(&model).is_empty();
+    if let Some(check) = check {
+        model[CHECK] = check;
+    }
     write_script(&mut emitted, output)?;
-    save_notes(model_path, &mut model, &emitted, versions.any_in_use())?;
+    save_notes(
+        model_path,
+        &mut model,
+        &emitted,
+        versions.any_in_use() || has_tries,
+    )?;
     // Not saved in the model: a later check would leave it standing there.
     if has_steps(&model, &emitted) {
         eprintln!("warning: {NOT_CHECKED}, because no SolidCraft was given.");
@@ -426,7 +449,7 @@ fn complete_with(
     let mut labels = Vec::new();
     let mut built_alone = false;
     if runs > 0 && model.get("assembly").is_some() {
-        let mut versions = Versions::default();
+        let mut versions = Versions::probe();
         let whole = emit_parts(
             &model,
             &mut versions,
@@ -444,6 +467,7 @@ fn complete_with(
             settled.loose.extend(part.found.loose.clone());
             settled.versions.add(part.found.versions.clone());
         }
+        settled.versions.mute_probe();
         let whole = emit_parts(
             &model,
             &mut settled.versions,
@@ -471,12 +495,16 @@ fn complete_with(
         labels: &labels,
         stopped: RefCell::new(None),
     };
-    let mut done = run_rounds(&job, &mut found, &mut files)?;
+    let mut done = run_accounted(&job, &mut found, &mut files)?;
     if built_alone && done.report.json["compared"] == json!(false) {
         // The whole design can't be compared, so nothing confirms what the parts gave alone.
+        let previous = found.versions;
         found = start();
+        found
+            .versions
+            .carry_tries(previous, last_problem(&done.report.json));
         job.labels = &[];
-        done = run_rounds(&job, &mut found, &mut files)?;
+        done = run_accounted(&job, &mut found, &mut files)?;
     }
     let Done {
         mut emitted,
@@ -508,7 +536,9 @@ fn complete_with(
         Outcome::Differs
     };
     // From here on a version is like the part itself, also in the saved model.
+    versions.finish_tries(&mut model, &emitted, &report.json, &found.forced);
     model = versions.applied(&model);
+    try_log::complete(&mut model, &emitted, &report.json, &versions);
     let notes = verdict(&model, &emitted, &report.json, outcome);
     emitted.warnings.extend(notes);
     let text = summary(&model, &emitted, &report.json);
@@ -557,7 +587,8 @@ fn check_of(
             lost.then_some(said)
         })
         .collect();
-    if fell_back.is_empty() && trials.is_none() {
+    let tries = try_log::collect(model);
+    if fell_back.is_empty() && trials.is_none() && tries.is_empty() {
         return None;
     }
     let editable: usize = parts
@@ -576,12 +607,28 @@ fn check_of(
     Some(
         json!({"compared": report["compared"] == json!(true), "wrong_bodies": wrong,
         "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back,
-        "trials": trials.unwrap_or_default()}),
+        "trials": trials.unwrap_or_default(), "tries": tries}),
     )
 }
 
 /// Build in rounds until every body matches or nothing is left to switch. `found` is where they begin
 /// and what they came to. `written` holds the stored files that the script of the last round reads.
+fn run_accounted(job: &Job, found: &mut Found, written: &mut Vec<PathBuf>) -> Result<Done, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_rounds(job, found, written)
+    })) {
+        Ok(Ok(done)) => Ok(done),
+        failed => {
+            let why = match failed {
+                Ok(Err(why)) => format!("build error: {why}"),
+                _ => "panic: part build stopped".to_string(),
+            };
+            try_log::save_failure(job.model_path, job.model, &found.versions, &why)?;
+            Err(why)
+        }
+    }
+}
+
 fn run_rounds(job: &Job, found: &mut Found, written: &mut Vec<PathBuf>) -> Result<Done, String> {
     let Job {
         model, output, cli, ..
@@ -768,6 +815,9 @@ fn run_rounds(job: &Job, found: &mut Found, written: &mut Vec<PathBuf>) -> Resul
                 continue;
             }
             let own_steps = !versions.in_use(key);
+            if report.json["compared"] != json!(true) && report.json.get("failed_step").is_none() {
+                versions.not_reached(key, &reason);
+            }
             let turn = versions.next(document, key, step, &problem, &reason);
             if turn != Turn::Point {
                 versions.keep_report(key, refused);
@@ -1073,6 +1123,7 @@ fn summary(model: &Value, emitted: &Emitted, report: &Value) -> String {
         format!("parts kept as stored shapes: {}", stored.len()),
     ];
     lines.append(&mut stored);
+    lines.extend(try_log::summaries(model));
     if !empty.is_empty() {
         lines.push(format!("parts without steps: {}", empty.len()));
         lines.append(&mut empty);
@@ -1478,6 +1529,11 @@ echo '{{"bodies":[{}]}}'
         assert_eq!(check["extra_bodies"], json!([]));
         // Only the version behind the second offset does without the fillet.
         assert_eq!(check["editable_steps"], json!(2));
+        let tries = check["tries"].as_array().unwrap();
+        assert_eq!(tries.len(), 1);
+        assert_eq!(tries[0]["outcome"], "kept");
+        assert_eq!(tries[0]["reason"], "");
+        assert_eq!(tries[0]["part"], SINGLE_PART);
         let lost = &check["fell_back"][0];
         assert_eq!(lost["part"], json!(SINGLE_PART));
         assert_eq!(lost["version"], json!(1));

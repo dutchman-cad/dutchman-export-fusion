@@ -13,7 +13,7 @@ import sys
 import pytest
 
 import fakes
-from extract import extract_design, features, runner, shared_steps, versions
+from extract import extract_design, features, runner, shared_steps, versions, try_log
 from extract.runner import extract_preserving_design
 from fakes import NS, obj, pt
 from test_extract import validate
@@ -1361,27 +1361,38 @@ class Converter:
     def settle(self, key, part):
         """Put the part's trial in the place of its steps, or say which step of it is refused."""
         trial = part.pop('trial', None)
+        records = [record for record in part.get('tries', []) if record['id'] in (trial or {}).get('try_ids', [])]
         self.tried = self.tried or trial is not None
         for row in trial['timeline'] if trial else ():
             if row['name'] in self.refused:
+                try_log.finish(records, 'refused', f"SolidCraft refused {row['name']}: no solid")
                 return dict(part=key, refused=[dict(step=row['id'], name=row['name'], why='no solid')])
+            if row['name'] in self.differs:
+                try_log.finish(records, 'refused', 'volume is 5, not 4 (25% off)')
+                return dict(part=key, refused=[dict(why='volume is 5, not 4 (25% off)')])
         if trial:
+            try_log.finish(records, 'kept')
             part.update(timeline=trial['timeline'], warnings=trial['warnings'])
         return None
 
     def build(self, key, part):
         said = []
         for at, each in [(None, part), *enumerate(versions.of(part))]:
+            records = [record for record in part.get('tries', []) if record['id'] in each.get('try_ids', [])]
             names = {row['name']: row.get('id') for row in each['timeline'] if row['kind'] == 'fillet'}
             if any(found.get('name') in names for found in said):
+                try_log.finish(records, 'not reached', 'a previously refused step is still present')
                 continue
             place = {} if at is None else {'version': at}
             stopped = next((name for name in names if name in self.refused), None)
             if stopped:
+                try_log.finish(records, 'refused', f'SolidCraft refused {stopped}: no solid')
                 said.append(dict(place, step=names[stopped], name=stopped, why='no solid'))
             elif any(name in names for name in self.differs):
+                try_log.finish(records, 'refused', 'its steps give another shape: x')
                 said.append(dict(place, why='its steps give another shape: x'))
             else:
+                try_log.finish(records, 'kept')
                 part.update(timeline=each['timeline'], warnings=each['warnings'])
                 part.pop('other', None)
                 return len(names), said and dict(place, part=key, refused=said)
@@ -1406,6 +1417,7 @@ class Converter:
             model['check'] = dict(compared=True, wrong_bodies=wrong, extra_bodies=[],
                                   editable_steps=sum(steps for steps, _ in built), fell_back=lost,
                                   trials=trials)
+        try_log.sync(model)
         with open(path, 'w', encoding='utf-8') as target:
             json.dump(model, target)
         name = os.path.basename(script)
@@ -1465,6 +1477,9 @@ def test_a_refused_step_in_the_middle_gives_the_steps_behind_it_back(looked):
     first, second = converter.models
     for part in second['assembly']['documents'].values():
         part.pop('other', None)
+    for each in (first, second):
+        for part in each['assembly']['documents'].values():
+            part.pop('tries', None)
     assert first == second
 
 
@@ -2237,15 +2252,14 @@ def test_a_cut_that_lists_one_part_goes_to_every_part_it_changes():
 
 
 @pytest.mark.parametrize('marks', [True, False])
-def test_a_body_is_measured_again_only_when_its_change_mark_changes(marks, monkeypatch):
+def test_a_body_is_measured_at_each_marker_even_with_change_marks(marks, monkeypatch):
     design = two_parts(rounding('fillet', ('Arm', 1), ('Plate', 2)))
     design.marks = marks
     measured, signature = [], shared_steps._signature
     monkeypatch.setattr(shared_steps, '_signature', lambda body: measured.append(body.name) or signature(body))
     exported(design)
-    # Each body once when it appears and once when the step changes it; without marks, at every one
-    # of the positions it stands at: three for Plate's and two for Arm's.
-    assert len(measured) == (4 if marks else 5)
+    # Three positions for the first body's part, two for the second, regardless of marks.
+    assert len(measured) == 5
 
 
 def lost_offset(*parts):
@@ -2879,3 +2893,127 @@ def test_a_dropped_trial_says_which_step_stopped_it():
     assert versions._what_stopped(stopped) == ': in that reading, Fillet2 is refused: its edges branch'
     assert versions._what_stopped(SimpleNamespace(starts=SimpleNamespace(stopped=None))) == ''
     assert versions._what_stopped(SimpleNamespace()) == ''
+
+
+@pytest.mark.parametrize('refused,differs,spoiled,limit,expected', [
+    ([], [], None, False, 'kept'),
+    (['Round2'], [], None, False, 'refused'),
+    (['Round5'], [], None, False, 'refused'),
+    ([], ['Round2'], None, False, 'refused'),
+    (['Round2'], [], 2, False, 'refused'),
+    (['Round2'], [], None, True, 'not reached'),
+])
+def test_every_started_try_survives_the_whole_flow(looked, monkeypatch, refused, differs, spoiled, limit, expected):
+    from extract import second_look
+    started = []
+    start = try_log.start
+
+    def counted(*args):
+        record = start(*args)
+        started.append(record)
+        return record
+    monkeypatch.setattr(try_log, 'start', counted)
+    unproven(monkeypatch, 'Round5')
+    if limit:
+        monkeypatch.setattr(second_look, 'SECONDS', -1)
+    made = looked(Converter(refused=refused, differs=differs, spoiled=spoiled))
+    records = made.model['check']['tries']
+    assert len(started) == len(records) > 0
+    assert len({(record['part'], record['id']) for record in records}) == len(records)
+    assert expected in {record['outcome'] for record in records}
+    assert all(record['outcome'] in ('kept', 'refused', 'not reached') for record in records)
+    assert all(record['outcome'] == 'kept' or record['reason'] for record in records)
+    assert all(not record.get('pending') for part in try_log.parts(made.model).values()
+               for record in part.get('tries', []))
+    summaries = list(try_log.summaries(made.model))
+    assert all(made.result['messages'].count(line) == 1 for line in summaries)
+    validate(made.model)
+
+
+@pytest.mark.parametrize('read,said', endings())
+def test_trial_read_endings_have_exactly_one_outcome(read, said):
+    part = dict(timeline=[dict(id='t1', kind='fillet', name='Round1')], warnings=[])
+    first = NS(took=1.0, shapes=None, said=[], ctx=NS(tried=['Round2'], step_places={'t1': 1, 't2': 2}))
+    versions._read_trial(NS(part=part, first=first, read=read, name='Plate'), versions.Budget())
+    record, = part['tries']
+    assert record['outcome'] in ('refused', 'not reached')
+    assert record['reason']
+    if said is None:
+        assert part['trial']['try_ids'] == [record['id']] and record['pending']
+    else:
+        assert not record['pending']
+    if 'no point' in (said or ''):
+        assert record['outcome'] == 'refused' and record['reason'].startswith('ValueError:')
+    if any(row['kind'] == 'unsupported' for row in part.get('trial', {}).get('timeline', [])):
+        pytest.fail('an unsupported step was offered to the checker')
+
+
+def test_a_later_refused_step_is_named_without_replacing_the_old_note():
+    def read(reading):
+        reading.ctx = NS(tried=['Round2'], step_places={'t1': 1, 't2': 2})
+        return dict(timeline=[dict(id='t3', kind='unsupported', name='Chamfer3', reason='no edge')], warnings=[])
+    part = dict(timeline=[], warnings=['original note'])
+    first = NS(took=1, shapes=None, said=[], ctx=NS(tried=['Round2'], step_places={}))
+    versions._read_trial(NS(part=part, first=first, read=read, name='Plate'), versions.Budget())
+    assert part['tries'][0]['reason'] == 'Chamfer3: no edge'
+    assert part['warnings'][0] == 'original note'
+
+
+@pytest.mark.parametrize('ending', ['ready', 'duplicate', 'time', 'exception', 'blocked', 'empty', 'not chosen'])
+def test_every_planned_version_survives_each_reading_end(monkeypatch, ending):
+    monkeypatch.setattr(versions, 'now', lambda: 0)
+    cuts = [NS(place=at, name=f'Round{at}') for at in (1, 2)]
+    monkeypatch.setattr(versions, 'choose', lambda *_: [] if ending == 'not chosen' else cuts)
+    part = dict(timeline=[], warnings=[])
+    first = NS(took=1, shapes={}, said=[], marks=NS(at={1: 1, 2: 2}))
+
+    def read(reading):
+        if ending == 'time':
+            raise versions.OutOfTime()
+        if ending == 'exception':
+            raise ValueError('no point')
+        reading.ctx = NS(step_places={'t3': 3}, step_files=0)
+        if ending == 'blocked':
+            rows = [dict(id='t3', kind='unsupported', name='Chamfer3', reason='no edge')]
+        elif ending == 'empty':
+            rows = []
+        else:
+            rows = [dict(id='t3', kind='fillet', name='Round3', radius_mm=1 if ending == 'duplicate' else reading.mark)]
+        return dict(timeline=rows, warnings=[])
+    versions._read_versions(NS(part=part, first=first, cuts=cuts, read=read, name='Block'), versions.Budget())
+    assert len(part['tries']) == len(cuts)
+    assert len({record['id'] for record in part['tries']}) == len(cuts)
+    for record in part['tries']:
+        assert record['outcome'] in ('refused', 'not reached') and record['reason']
+        if record.get('pending'):
+            assert any(record['id'] in version['try_ids'] for version in versions.of(part))
+    if ending == 'ready':
+        assert len(versions.of(part)) == 2
+    if ending == 'blocked':
+        assert all(record['reason'] == 'Chamfer3: no edge' for record in part['tries'])
+    if ending == 'exception':
+        assert all(record['reason'].startswith('ValueError:') for record in part['tries'])
+
+
+def test_a_second_look_names_the_later_block_without_changing_its_old_note():
+    found = dict(versions={}, failed={})
+    part = dict(source={'document': 'Block'}, warnings=[],
+                timeline=[dict(id='t3', name='Chamfer3', kind='unsupported', reason='no edge')])
+    versions.collect(found, {'part': part}, {'part': {'document': 'Block', 'without': []}})
+    assert found['failed']['part'] == "one of the later steps can't be exported"
+    assert found['try_reasons']['part'] == 'Chamfer3: no edge'
+
+
+def test_whole_flow_counts_version_readings_without_starting_a_second_ledger(looked, monkeypatch):
+    monkeypatch.setattr(versions, 'OFTEN_REFUSED', {'fillet': 4})
+    unproven(monkeypatch, 'Round2')
+    started = []
+    start = try_log.start
+
+    def counted(*args):
+        record = start(*args)
+        started.append(record)
+        return record
+    monkeypatch.setattr(try_log, 'start', counted)
+    made = looked(Converter())
+    assert len(made.model['check']['tries']) == len(started) > 1
