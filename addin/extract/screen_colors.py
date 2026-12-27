@@ -266,8 +266,11 @@ class ScreenColors:
     """Finds the colors on screen for the bodies whose appearance can't be told. `design` is the open
     design that shows them. Without one, no file is written and such a body has its material's color."""
 
-    def __init__(self, design=None):
+    def __init__(self, design=None, picture_colors=None):
         self._design = design
+        # Linked parts can share the assembly's picture reads without sharing its files.
+        self.picture_colors = picture_colors if picture_colors is not None else {}
+        self._picture_notes = {}
         self._repeated = {}   # document -> the IDs that several of its appearances share
         self._lit = {}        # document -> {ID: (base color, color with its light)}
         self._files = {}      # path of a placement -> _File, or the Unknown that it failed with
@@ -291,7 +294,7 @@ class ScreenColors:
             for look in _list(_get(_get(component, "parentDesign"), "appearances")):
                 name = str(_get(look, "id") or "")
                 if name and name not in shared:
-                    base, shown = _base_and_shown(look)
+                    base, shown = _base_and_shown(look, self.picture_colors)
                     if base != shown:
                         lights[name] = base, shown
             self._lit[key] = lights
@@ -337,9 +340,14 @@ class ScreenColors:
         sure = look is not None and not self._shares(look, self._shared_ids(component))
         return (_appearance_color(look, colors) if sure else None), [], [], False
 
+    def picture_note(self, note):
+        """Remember a picture note from a placement read before its part is opened."""
+        self._picture_notes[note] = None
+
     def notes(self):
         """What to say about the bodies whose color on screen isn't known, once for each reason."""
-        said = []
+        said = list(self._picture_notes)
+        self._picture_notes.clear()
         for reason, names in self._failed.items():
             more = len(names) - _NAMES_LISTED
             listed = ", ".join(names[:_NAMES_LISTED]) + (f", and {more:,} more" if more > 0 else "")

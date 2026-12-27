@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Give bodies and faces with picture appearances the picture's average color, with texture settings. A body whose picture can't be read is plain gray. Both came out black.
 - Make export refusals name affected steps or parts and explain the problem in plain words; identify suppressed face splits without blaming their tools.
 - Try a thin extrude whose wall ends inside other material, when all its visible faces fit only one side. Kept only when the rebuilt part matches.
 - Try a mirror of faces whose copy meets other faces of the part and is cut short there. Kept only when the rebuilt part matches.
@@ -32,7 +33,7 @@ All notable changes to this project are listed here.
 - Try a pattern whose picked faces are the walls of whole round holes. The holes are cut once more and repeated, and the pattern stays editable when the rebuilt part matches Fusion's. Before, it was refused because only some faces of the step that made the holes were picked.
 - Write a simple hole as a turned cut when its mouth crosses the edge of the part and SolidCraft finds no face to drill on there. Kept only when the rebuilt part matches.
 - Keep a fillet or chamfer whose edge SolidCraft has in several pieces. It is written once more with its tangent chain, and kept only when the rebuilt part matches.
-- Give a body with a picture as its appearance, such as wood, the color of its material. It came out black, because Fusion has no color for a picture. A note says so when the material has none either.
+- Give a body with a picture as its appearance the color of its material, when the material has a plain color. A body whose material is a picture itself, such as oak, still comes out black.
 - Try the measured S-curve of convex and concave rounds on a low wall as exact joins and cuts, after the existing fillet tries, only when every cylinder pair is proven and the rebuilt bodies match.
 - Tell two new bodies apart when Fusion gives both the same name, because one was joined to the other later. The step that joins them was refused before.
 - Add a recorded-timeline comparison tool to locate the first differing body state or refused editable step in each part.

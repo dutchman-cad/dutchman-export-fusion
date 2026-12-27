@@ -662,6 +662,8 @@ def test_the_caches_hold_only_plain_values():
     appearance.body_look(body, component, opacities, colors, [NS(appearance=over, assemblyContext=None)])
 
     def plain(value):
+        if isinstance(value, dict):
+            return all(plain(pair) for pair in value.items())
         return all(map(plain, value)) if isinstance(value, tuple) else isinstance(value, (str, int, float, type(None)))
     assert colors and opacities and all(plain(pair) for cache in (opacities, colors) for pair in cache.items())
 
@@ -797,3 +799,43 @@ def shade(red, green, blue):
 ])
 def test_the_base_color_of_an_appearance(entries, color):
     assert appearance._appearance_color(NS(id="a", name="A", appearanceProperties=entries), {}) == color
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_placement_picture_notes_are_kept_until_the_assembly_collects_them(tmp_path, readable):
+    from test_picture_color import png, texture, write
+    path = tmp_path / "picture"
+    if readable:
+        write(tmp_path, png(1, 1, 2, b"\0\x14\x28\x50"))
+    body = NS(name="Panel", appearance=texture(path), material=None, faces=[])
+    component = NS(bRepBodies=[body])
+    screen = screen_colors.ScreenColors()
+    for _ in range(2):
+        looks, uneven = placed_looks(component, None, screen)
+        assert looks["Panel"][1] == ((20, 40, 80) if readable else (176, 176, 176))
+        assert uneven == []
+    assert screen.notes() == (["Info: Panel: the picture isn't exported; the body has its average color"] if readable else
+                              ["Info: Panel: the picture can't be read; the body has plain gray (176, 176, 176)"])
+    assert screen.notes() == []
+
+
+
+def test_linked_parts_share_picture_reads_without_sharing_screen_files(tmp_path, monkeypatch):
+    from extract import picture_color
+    from test_picture_color import texture
+    calls = []
+
+    def read(path):
+        calls.append(path)
+        return (20, 40, 80)
+
+    monkeypatch.setattr(picture_color, "average_color", read)
+    body = NS(name="Panel", appearance=texture(tmp_path / "picture"), material=None, faces=[])
+    component = NS(bRepBodies=[body])
+    assembly = screen_colors.ScreenColors()
+    linked = screen_colors.ScreenColors(picture_colors=assembly.picture_colors)
+    for screen in (assembly, linked):
+        looks, _ = placed_looks(component, None, screen)
+        assert looks["Panel"][1] == (20, 40, 80)
+    assert len(calls) == 1
+    assert assembly._files is not linked._files

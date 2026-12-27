@@ -1335,7 +1335,7 @@ def extract_assembly(app, design, later=None, again=None):
                 made_above(source, marked, linked_owned, component)  # says why there are none
             above = taken.above if taken else None
             proxy = part_proxy(source, tl, entries, component, linked_given, linked_shared, above)
-            proxy.screen = ScreenColors()  # the assembly has told the colors that need a file
+            proxy.screen = ScreenColors(picture_colors=screen.picture_colors)  # the assembly has told the colors that need a file
             proxy.mesh_volumes = meshes
 
             asked = None

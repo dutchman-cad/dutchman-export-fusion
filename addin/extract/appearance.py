@@ -10,7 +10,7 @@ Occurrences, and Proxies")."""
 
 from collections import Counter
 
-from . import units
+from . import picture_color, units
 from .common import items
 
 # The luminance in cd/m2 at which a glow adds as much as a base color of the same value. Measured on
@@ -37,6 +37,8 @@ _NESTING_READ = 20
 _SET_ON_FACE = (3, 4)
 # The faces of one body that are listed with a color of their own. A scan can have many more.
 MAX_FACE_COLORS = 2000
+PICTURES = "_picture_files"  # Separate from appearance keys (tuples); never in a model row.
+_PLAIN_GRAY = (176, 176, 176)
 
 
 def _get(entity, name):
@@ -182,20 +184,51 @@ def _with_glow(color, by_id):
                  for base, light in zip(color, glow))
 
 
-def _base_and_shown(appearance):
-    """The base color of `appearance` as (red, green, blue), and the one it shows with the light that
-    it gives off. Both are None when they can't be told."""
+def _chosen(appearance):
+    """The base property and all properties, without following texture objects."""
     entries = _list(_get(appearance, "appearanceProperties"))
     by_id = {str(_get(entry, "id") or ""): entry for entry in entries}
-    # When a picture gives the base, no other property stands in for it: Fusion's woods state pure white
-    # for their clear coat.
     chosen = next((by_id[name] for name in _COLOR_PROPERTIES if name in by_id), None)
     if chosen is None:
         colored = [entry for entry in entries if _is_color(entry)]
         named = [entry for entry in colored if str(_get(entry, "name")) == "Color"]
         picks = named or colored
         chosen = picks[0] if len(picks) == 1 else None
-    base = None if chosen is None else _property_color(chosen)
+    return chosen, by_id
+
+
+def _picture_color(entry, pictures):
+    if not _has_texture(entry):
+        return None
+    properties = _list(_get(_get(entry, "connectedTexture"), "properties"))
+    by_id = {str(_get(prop, "id") or ""): prop for prop in properties}
+    path = _get(by_id.get("unifiedbitmap_Bitmap"), "value")
+    if not isinstance(path, str) or not path:
+        return None
+    if path not in pictures:
+        pictures[path] = picture_color.average_color(path)
+    color = pictures[path]
+    if color is None:
+        return None
+    if _get(by_id.get("unifiedbitmap_Invert"), "value") is True:
+        color = tuple(255 - channel for channel in color)
+    amount = _get(by_id.get("unifiedbitmap_RGBAmount"), "value")
+    if type(amount) in (int, float) and 0 <= amount < float("inf"):
+        color = tuple(round(min(255, channel * amount)) for channel in color)
+    if _get(by_id.get("common_Tint_toggle"), "value") is True:
+        tint = _rgb(_get(by_id.get("common_Tint_color"), "value"))
+        if tint is not None:
+            color = tuple(round(base * channel / 255) for base, channel in zip(color, tint))
+    return color
+
+
+def _base_and_shown(appearance, pictures=None):
+    """The base color of `appearance` as (red, green, blue), and the one it shows with the light that
+    it gives off. Both are None when they can't be told."""
+    chosen, by_id = _chosen(appearance)
+    base = _picture_color(chosen, pictures if pictures is not None else {})
+    if base is None:
+        base = None if chosen is None else _property_color(chosen)
     return base, _with_glow(base, by_id)
 
 
@@ -204,7 +237,8 @@ def _appearance_color(appearance, known, overridden=False):
     key = _look_key(appearance, overridden)
     if key in known:
         return known[key]
-    color = _base_and_shown(appearance)[1]
+    pictures = known.setdefault(PICTURES, {})
+    color = _base_and_shown(appearance, pictures)[1]
     if key:
         known[key] = color
     return color
@@ -530,11 +564,16 @@ def body_look(body, component, opacities, colors, placements=None):
     # Placements that differ in opacity can't all be followed, so the part's own look is kept.
     opacity = alike.pop() if len(alike) == 1 else own[0]
     color = votes.most_common(1)[0][0] if votes else (own[1] if not views else None)
+    if color is None and body_texture_note(body, component, placements, colors=colors):
+        color = _PLAIN_GRAY
     return opacity, color, len(votes) > 1
 
 
-def body_texture_note(body, component, placements=None):
-    """A lost-picture note when an appearance already considered for this body has a texture."""
+def body_texture_note(body, component, placements=None, colors=None, color=None, include_gray=True):
+    """Explain a picture average or a gray fallback, without identifying the file."""
+    if (colors is not None and color is not None and color != _PLAIN_GRAY
+            and not any(value is not None for value in colors.get(PICTURES, {}).values())):
+        return None
     def looks():
         yield _get(component, "appearance")
         yield _get(_get(body, "material"), "appearance")
@@ -544,7 +583,16 @@ def body_texture_note(body, component, placements=None):
             for face in _as_placed(_get(view, "faces")):
                 yield _get(face, "appearance")
 
-    if any(_textured(look) for look in looks() if look is not None):
-        return (f"Info: {_get(body, 'name') or 'body'}: no plain color could be read; "
-                "texture pictures aren't exported")
+    textured = [look for look in looks() if look is not None and _textured(look)]
+    if colors is not None and color is not None:
+        for look in textured:
+            chosen, by_id = _chosen(look)
+            average = _picture_color(chosen, colors.setdefault(PICTURES, {}))
+            if average is not None and _with_glow(average, by_id) == color:
+                return (f"Info: {_get(body, 'name') or 'body'}: the picture isn't exported; "
+                        "the body has its average color")
+    if include_gray and textured and (color is None or (color == _PLAIN_GRAY and colors is not None
+                    and all(_appearance_color(look, colors) is None for look in looks() if look is not None))):
+        return (f"Info: {_get(body, 'name') or 'body'}: the picture can't be read; "
+                "the body has plain gray (176, 176, 176)")
     return None
