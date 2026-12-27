@@ -15,7 +15,7 @@ from collections import Counter
 from types import SimpleNamespace
 
 from . import geometry, units
-from .face_moves import _LENGTH, _SHARE, _add, _length, _near, _parallel, _same_surface, _sub
+from .face_moves import _LENGTH, _SHARE, _across, _add, _length, _near, _parallel, _same_surface, _sub
 from .features import Unsupported
 
 _REFUSED = "no end of the body moved as a whole"
@@ -38,6 +38,20 @@ def _equal(a, b, move=(0.0, 0.0, 0.0)):
 
 def unchanged(a, b):
     return _equal(a, b)
+
+
+def _patch_equal(a, b, move=(0.0, 0.0, 0.0)):
+    """A grouped patch must keep its supporting surface as well as its measured extent."""
+    if not _equal(a, b, move):
+        return False
+    shifted = SimpleNamespace(**vars(a))
+    for key in ("point", "origin", "apex", "centroid"):
+        if hasattr(a, key):
+            setattr(shifted, key, _add(getattr(a, key), move))
+    shifted.box = [_add(p, move) for p in a.box]
+    if a.kind == "Plane":
+        shifted.level += geometry.dot(a.normal, move)
+    return _same_surface(shifted, b)
 
 
 def within(body):
@@ -100,38 +114,103 @@ def _facing(faces, way):
 def _fits_body(was, now, found, moved, move):
     """Whether the volume and the box of the finished body agree with the move."""
     grown = now.volume - was.volume
+    if found.trial and not all(math.isfinite(v) and v > 0 for v in (was.volume, now.volume)):
+        return False
     section = _facing(moved, found.way)
     if section is None:
         section = _facing(found.rest, [-v for v in found.way])
     if grown * found.far <= 0 or (section is not None and abs(grown - found.far * section) > 1e-6 * was.volume):
         return False
+    if section is None and found.trial:
+        # A trimmed cone needn't tell its mean normal. Bound its projected area instead of
+        # silently accepting any volume of the right sign. A cylinder or sphere's normal is
+        # linear in its radial position, so its area centroid gives the exact mean normal.
+        for faces, way in ((moved, found.way), (found.rest, [-v for v in found.way])):
+            known, slack = 0.0, 0.0
+            for face in faces:
+                value = _facing([face], way)
+                if value is None and face.kind in ("Cylinder", "Sphere"):
+                    if not math.isfinite(face.radius) or face.radius <= 0:
+                        return False
+                    radial = _sub(face.centroid, face.origin)
+                    if face.kind == "Cylinder":
+                        radial = _across(radial, face.axis)
+                    value = face.area * face.sense * geometry.dot(radial, way) / face.radius
+                if value is None:
+                    slack += face.area
+                else:
+                    known += value
+            if abs(grown / found.far - known) > slack + 1e-6 * was.volume / abs(found.far):
+                return False
     return all(abs(x - y) <= _REACH or abs(x + step - y) <= _REACH
                for one, other in zip(was.box, now.box) for x, y, step in zip(one, other, move))
 
 
+def surface_patches(shape):
+    """Coalesce pieces of the same supporting surface for a trial, without changing the live faces.
+
+    Area, area-weighted centroid, and the union box must still fit. This does not prove that the
+    trims tile the same patch; only a rebuild can keep a reading that uses these groups.
+    """
+    groups = []
+    for face in shape.faces:
+        group = next((g for g in groups if _same_surface(g[0], face)), None)
+        if group is None:
+            groups.append([face])
+        else:
+            group.append(face)
+    faces, indices = [], {}
+    for group in groups:
+        area = sum(f.area for f in group)
+        if area <= 0 or not math.isfinite(area):
+            raise Unsupported(_REFUSED)
+        patch = SimpleNamespace(**vars(group[0]))
+        patch.pieces = list(group)
+        patch.area = area
+        patch.centroid = [sum(f.area * f.centroid[k] for f in group) / area for k in range(3)]
+        patch.box = [[min(f.box[0][k] for f in group) for k in range(3)],
+                     [max(f.box[1][k] for f in group) for k in range(3)]]
+        for f in group:
+            indices[id(f)] = len(faces)
+        faces.append(patch)
+    for group, patch in zip(groups, faces):
+        patch.beside = {indices[id(shape.faces[n])] for f in group for n in f.beside}
+        patch.beside.discard(indices[id(group[0])])
+    return SimpleNamespace(**{**vars(shape), "faces": faces})
+
+
 def read(was, now):
+    """Keep the existing reading first; split patches and unequal wall spans are trial readings."""
+    try:
+        return _read(was, now)
+    except Unsupported:
+        return _read(surface_patches(was), surface_patches(now), trial=True)
+
+
+def _read(was, now, trial=False):
     """What moved between two shapes of one body (see face_moves.body_shape): `way`, the unit vector from the
     faces that stand still to the end that moved; `far`, how far it moved along it; `still` and `end`, how far
     the two reach towards each other; `walls` and `rest`, faces of `was`."""
     ones, others = dict(enumerate(was.faces)), dict(enumerate(now.faces))
     if len(ones) != len(others):
         raise Unsupported(_REFUSED)
-    still = [was.faces[i] for i in _pairs(ones, others, _equal)]
+    equal = _patch_equal if trial else _equal
+    still = [was.faces[i] for i in _pairs(ones, others, equal)]
     moves = Counter()
     for a in ones.values():
         for b in others.values():
             move = _sub(b.centroid, a.centroid)
-            if _length(move) > _ROOM and _equal(a, b, move):
+            if _length(move) > _ROOM and equal(a, b, move):
                 moves[tuple(round(v, 4) for v in move)] += 1
     if not still or not moves:
         raise Unsupported(_REFUSED)
     about = min(moves, key=lambda move: (-moves[move], _length(move), move))
     exact = [_sub(b.centroid, a.centroid) for a in ones.values() for b in others.values()
-             if _near(_sub(b.centroid, a.centroid), about, 1e-4) and _equal(a, b, _sub(b.centroid, a.centroid))]
+             if _near(_sub(b.centroid, a.centroid), about, 1e-4) and equal(a, b, _sub(b.centroid, a.centroid))]
     move = [sum(column) / len(exact) for column in zip(*exact)]
     far = _length(move)
     way = [v / far for v in move]
-    moved = [was.faces[i] for i in _pairs(ones, others, lambda a, b: _equal(a, b, move))]
+    moved = [was.faces[i] for i in _pairs(ones, others, lambda a, b: equal(a, b, move))]
     walls = [was.faces[i] for i in _pairs(ones, others, lambda a, b: _wall(a, b, way, move))]
     if ones or others or not moved or not walls:
         raise Unsupported(_REFUSED)
@@ -143,10 +222,17 @@ def read(was, now):
             break
     else:
         raise Unsupported(_REFUSED)
-    found = SimpleNamespace(way=along, far=sign * far, still=top, end=end, walls=walls, rest=still)
+    if trial:
+        # Only the cut (and, for shortening, the second cut) needs to cross every wall.
+        # A wall may start later or end earlier than another, as at a sloping trim.
+        top = max(top, max(_span(face, along)[0] for face in walls))
+        end = min(end, min(_span(face, along)[1] for face in walls))
+    found = SimpleNamespace(way=along, far=sign * far, still=top, end=end, walls=walls, rest=still,
+                            trial=trial)
     if end - top + min(found.far, 0.0) < _ROOM:
         raise Unsupported("the end moved right up to the faces that stand still")
-    if any(low > top + _LENGTH or high < end - _LENGTH for low, high in (_span(face, along) for face in walls)):
+    if not trial and any(low > top + _LENGTH or high < end - _LENGTH
+                         for low, high in (_span(face, along) for face in walls)):
         raise Unsupported(_REFUSED)
     if not _fits_body(was, now, found, moved, move):
         raise Unsupported("the volume or the box of the body doesn't fit that")

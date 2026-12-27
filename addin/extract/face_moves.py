@@ -5,6 +5,9 @@ picked faces of a press or pull that took tangent faces along. The faces of each
 by the surface they lie on and by their neighbors. A step is exported only when every face
 corresponds to one face, the faces keep their neighbors, and one move explains every surface that
 differs. The body's volume and box, and the faces away from the move, then have to agree with it.
+When trims change the neighbor graph, a separate trial matches surfaces and places for one flat
+group. Split patches and unequal wall spans can also be tried as a cut and moved end. Only a
+rebuild that matches the finished bodies can keep these additional readings.
 
 A cone that moves along its axis, as a chamfer does, is offset by less than a flat face that moves
 the same way, and faces that need different distances take one offset each. The solid between two
@@ -578,14 +581,16 @@ def _volume_change(c):
     return 0.0, a.area * _moved(c)
 
 
-def _prove(before, after, changed, matched, gone=None):
+def _prove(before, after, changed, matched, gone=None, nearby=None):
     """The finished volume, the box, and the faces away from the move have to agree with it.
-    `gone` is the (body name, index) of a face that merged with another one."""
+    `gone` is the (body name, index) of a face that merged with another one. A topology-change
+    trial can supply `nearby` indices already checked against both neighbor graphs."""
     for name in before:
         was, now = before[name], after[name]
         here = [c for c in changed if c.body == name]
         near = {c.index for c in here}
         near |= {n for c in here for n in c.a.beside}
+        near |= (nearby or {}).get(name, set())
         short = gone is not None and gone[0] == name
         if short:
             near |= was.faces[gone[1]].beside
@@ -1192,6 +1197,99 @@ def flat_move_orders(before, after):
     return ways
 
 
+def reshaped_flat_moves(before, after):
+    """A trial of one flat-face group when trimming changed the neighbor graph.
+
+    Match supporting surfaces first, then parallel planes by place, without using neighbors as
+    a score. Curves must keep their surfaces. A wholly new or gone patch must lie in the sweep
+    of a moved plane and touch the group; every retrimmed patch must also touch it. None of this
+    proves the intermediate trims: the finished bodies must be rebuilt and compared.
+    """
+    from .moved_end import surface_patches, unchanged
+    if set(before) != set(after):
+        raise Unsupported(NO_STEP)
+    try:
+        _changes(before, after)
+    except Unsupported:
+        pass
+    else:
+        raise Unsupported(NO_STEP)  # leave all existing strict readings first
+    rows = []
+    for name in before:
+        was, now = map(surface_patches, (before[name], after[name]))
+        found, taken = {}, set()
+        pairs = sorted((math.dist(a.centroid, b.centroid), i, j)
+                       for i, a in enumerate(was.faces) for j, b in enumerate(now.faces)
+                       if _same_surface(a, b))
+        for _, i, j in pairs:
+            if i not in found and j not in taken:
+                found[i] = j
+                taken.add(j)
+        rest = [i for i in range(len(was.faces)) if i not in found]
+        if len(rest) > _MOST:
+            raise Unsupported(NO_STEP)
+        pairs = sorted((math.dist(a.centroid, b.centroid), i, j)
+                       for i, a in enumerate(was.faces) if i not in found for j, b in enumerate(now.faces)
+                       if j not in taken and a.kind == b.kind == "Plane"
+                       and geometry.dot(a.normal, b.normal) > 1 - _TURN)
+        changed = []
+        for _, i, j in pairs:
+            if i in found or j in taken:
+                continue
+            a, b = was.faces[i], now.faces[j]
+            found[i] = j
+            taken.add(j)
+            changed.append(SimpleNamespace(body=name, index=i, a=a, b=b, motion=_motion(a, b)))
+        if not changed:
+            if len(found) == len(was.faces) == len(now.faces) and all(
+                    unchanged(was.faces[i], now.faces[j]) for i, j in found.items()):
+                continue
+            raise Unsupported(NO_STEP)
+        distance = changed[0].motion[1]
+        equal = all(abs(c.motion[1] - distance) <= _LENGTH for c in changed)
+        move = _translation(changed)
+        if abs(distance) <= _LENGTH or not equal and move is None:
+            raise Unsupported(NO_STEP)
+        picked, reached = {c.index for c in changed}, {found[c.index] for c in changed}
+
+        def swept(face):
+            for c in changed:
+                low = sum(min(n * a, n * b) for n, a, b in zip(c.a.normal, *face.box))
+                high = sum(max(n * a, n * b) for n, a, b in zip(c.a.normal, *face.box))
+                if (low >= min(c.a.level, c.b.level) - _LENGTH
+                        and high <= max(c.a.level, c.b.level) + _LENGTH):
+                    return True
+            return False
+
+        gone = set(range(len(was.faces))) - set(found)
+        new = set(range(len(now.faces))) - taken
+        for shape, loose, group in ((was, gone, picked), (now, new, reached)):
+            for i in loose:
+                f = shape.faces[i]
+                if f.kind not in ("Plane", "Cylinder", "Cone", "Sphere", "Torus") or not swept(f):
+                    raise Unsupported(NO_STEP)
+                if not f.beside & group:
+                    raise Unsupported(NO_STEP)
+        retrimmed = set()
+        for i, j in found.items():
+            if i in picked or unchanged(was.faces[i], now.faces[j]):
+                continue
+            if not (was.faces[i].beside & (picked | gone) or now.faces[j].beside & (reached | new)):
+                raise Unsupported(NO_STEP)
+            retrimmed.add(i)
+        _prove({name: was}, {name: now}, changed, {name: found}, nearby={name: retrimmed})
+        if equal:
+            # Distinct coplanar floors may remain distinct in the rebuilt solid too.
+            points = [_mm(f.point) for c in changed for f in c.a.pieces]
+            rows.append(({"kind": "offset_faces", "distance_mm": units.cm_to_mm(distance), "faces": points}, name))
+        else:
+            rows += [({"kind": "move_face", "face": _mm(f.point), "translate": _mm(move)}, name)
+                     for c in changed for f in c.a.pieces]
+    if not rows:
+        raise Unsupported(NO_STEP)
+    return [rows]
+
+
 def likely_moves(before, after):
     """The rows (fields, body name) of the most likely move of faces, without a proof that they give what
     Fusion made: the faces that grow the body go first, all that go equally far in one step. A flat face that
@@ -1380,10 +1478,12 @@ def settle_face_move(entry, state, feature=None):
     except Unsupported as why:
         refusal = f"{_PLAIN}it isn't a face move that can be worked out: {why}"
         try:
-            rows = _moved_ends(entry["name"], component, before, after)
+            result = _moved_ends(entry["name"], component, before, after)
+            rows, trial = result if result is not None else (None, False)
         except Unsupported as other:
-            rows, refusal = None, f"{refusal}; {other}"
-        if rows is not None:
+            rows, trial, refusal = None, False, f"{refusal}; {other}"
+        ends = rows if trial else None  # a try beside the others, never in place of one
+        if rows is not None and not trial:
             ctx.warn(f"Info: {entry['name']}: this step moves a whole end of the body. SolidCraft moves one face "
                      "at a time, so it is exported as steps that cut the end off, move it, and join it again")
             return fill_steps(entry, rows, False)
@@ -1412,15 +1512,25 @@ def settle_face_move(entry, state, feature=None):
                     rows = likely_moves(before, after)
             except Unsupported:
                 rows = None
+        others = [(way, "the offset groups in the opposite order" if current_points else None) for way in ways[1:]]
+        if ends is not None:
+            others.append((ends, "the end cut off, moved, and joined again"))
+        try:
+            others += [(way, "the flat faces matched by their place") for way in reshaped_flat_moves(before, after)]
+        except Unsupported:
+            pass
+        if rows is None and others:
+            (rows, _), others = others[0], others[1:]
+        others = [(way, note) for way, note in others if way != rows]
         if rows is None or not ctx.tries(entry["name"], refusal):
             raise Unsupported(refusal) from why
         alternatives = []
-        for alternate in ways[1:]:
+        for alternate, note in others:
             made = {"id": entry["id"], "name": entry["name"]}
             fill_steps(made, alternate, len(before) > 1)
             alternative = {"steps": [made, *made.pop("_more_steps", [])], "if_shape_differs": True}
-            if current_points:
-                alternative["note"] = "the offset groups in the opposite order"
+            if note:
+                alternative["note"] = note
             alternatives.append(alternative)
         bodies = fill_steps(entry, rows, len(before) > 1)
         if alternatives:
@@ -1432,21 +1542,24 @@ def settle_face_move(entry, state, feature=None):
 
 
 def _moved_ends(step, component, before, after):
-    """The rows (fields, body name) of a step that moves a whole end of each body it changes, or None for
+    """(rows (fields, body name), trial) for a step that moves a whole end of each body it changes, or None for
     one that the likely moves write in fewer steps."""
     from . import moved_end
     if set(before) != set(after):
         return None
     try:
         bodies, found = {str(body.name): body for body in items(component.bRepBodies)}, []
+        trial = False
         for name, was in before.items():
             now = after[name]
             if len(was.faces) == len(now.faces) and all(map(moved_end.unchanged, was.faces, now.faces)):
                 continue
-            if moved_end.plain_pin(moved_end.read(was, now)):
+            reading = moved_end.read(was, now)
+            if moved_end.plain_pin(reading):
                 return None
+            trial = trial or reading.trial
             found += [(row, name) for row in moved_end.rows(name, was, now, step, moved_end.within(bodies[name]))]
-        return found or None
+        return (found, trial) if found else None
     except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
         return None  # the shapes don't tell
 
