@@ -937,12 +937,15 @@ def test_sweep_extracts_named_sketch_path():
             ctx.entity_ids[token(pc.sketchEntity)] = "edge"
     curve = obj("SketchLine", parentSketch=sketch)
     ctx.entity_ids[token(curve)] = "path_line"
+    ctx.sketch_entries["profile"] = dict(id="profile", plane=dict(origin=[0, 0, 0], x_dir=[1, 0, 0], y_dir=[0, 1, 0]),
+                                          lines=[dict(id="path_line", start=[0, 0], end=[10, 0])])
     feature = obj("SweepFeature", profile=profile, path=[NS(entity=curve)],
                   orientation=1, operation=3)
     entry = extract_sweep(feature, "sweep", "Sweep", False, ctx)
     assert entry["path"] == [{"sketch": "profile", "curve": "path_line"}]
     assert entry["orientation"] == "perpendicular"
     feature.taperAngle = fakes.param(0.1)
+    ctx.sketch_entries.clear()
     with pytest.raises(Unsupported, match="a curve of its path isn't among the exported sketches"):
         extract_sweep(feature, "sweep", "Sweep", False, ctx)
     feature.taperAngle = fakes.param(0)
@@ -2278,6 +2281,8 @@ def test_loft_reads_rails_from_their_entities():
     rail = [fakes.sketch_line((0, 0), (1, 0), 'rail')]
     ctx = Context()
     ctx.sketch_ids['guide'], ctx.entity_ids['rail'] = 'g', 'l9'
+    ctx.sketch_entries['g'] = dict(id='g', plane=dict(origin=[0, 0, 0], x_dir=[1, 0, 0], y_dir=[0, 1, 0]),
+                                   lines=[dict(id='l9', start=[0, 0], end=[10, 0])])
     rail[0].parentSketch = NS(entityToken='guide')
     free = obj('LoftFreeEndCondition')
     feature = obj('LoftFeature', loftSections=[NS(entity=NS(), endCondition=free)] * 2,
@@ -2295,6 +2300,8 @@ def test_a_loft_with_one_guide_rail_is_refused_by_name():
     rail = fakes.sketch_line((0, 0), (1, 0), 'rail')
     ctx = Context()
     ctx.sketch_ids['guide'], ctx.entity_ids['rail'] = 'g', 'l9'
+    ctx.sketch_entries['g'] = dict(id='g', plane=dict(origin=[0, 0, 0], x_dir=[1, 0, 0], y_dir=[0, 1, 0]),
+                                   lines=[dict(id='l9', start=[0, 0], end=[10, 0])])
     rail.parentSketch = NS(entityToken='guide')
     feature = obj('LoftFeature', loftSections=[], isClosed=False, isSolid=True, operation=3,
                   centerLineOrRails=NS(count=1, isCenterLine=False, item=lambda i: NS(entity=rail)))
@@ -3408,6 +3415,8 @@ def test_loft_chain_preserves_order_and_refuses_unmapped():
     ctx.sketch_ids[token(sketch)] = 's'
     for i, curve in enumerate(curves):
         ctx.entity_ids[token(curve)] = str(i)
+    ctx.sketch_entries['s'] = dict(id='s', plane=dict(origin=[0, 0, 0], x_dir=[1, 0, 0], y_dir=[0, 1, 0]),
+                                   lines=[dict(id=str(i), start=[i * 10, 0], end=[(i + 1) * 10, 0]) for i in range(2)])
     assert _loft_chain(curves, ctx) == dict(sketch='s', curves=['0', '1'])
     ctx.entity_ids.clear()
     with pytest.raises(Unsupported, match='unmapped'):
@@ -3483,6 +3492,8 @@ def test_sweep_twist_in_degrees(degrees):
             ctx.entity_ids[token(pc.sketchEntity)] = "edge"
     curve = obj("SketchLine", parentSketch=sketch)
     ctx.entity_ids[token(curve)] = "path"
+    ctx.sketch_entries["profile"] = dict(id="profile", plane=dict(origin=[0, 0, 0], x_dir=[1, 0, 0], y_dir=[0, 1, 0]),
+                                          lines=[dict(id="path", start=[0, 0], end=[10, 0])])
     feature = obj("SweepFeature", profile=profile, path=[NS(entity=curve)],
                   orientation=0, operation=3, twistAngle=fakes.param(math.radians(degrees)))
     assert extract_sweep(feature, "s", "Twist", False, ctx)["twist_deg"] == pytest.approx(degrees)
@@ -4117,11 +4128,14 @@ def test_entities_are_read_in_their_own_component():
     assert native(occurrence) is occurrence
 
 
-def test_a_curve_that_leaves_the_sketch_plane_is_refused():
+def test_a_curve_that_leaves_the_sketch_plane_is_kept_spatially():
     design, sketch = box_design()
     sketch.sketchCurves.sketchLines[0].endSketchPoint.geometry.z = 1.0
     entry = extract_design(fakes.fake_app(), design)['timeline'][0]
-    assert entry['kind'] == 'unsupported' and '3D sketch' in entry['reason']
+    assert entry['kind'] == 'sketch'
+    rows = extract_design(fakes.fake_app(), design)['timeline']
+    assert rows[1]['kind'] == 'sketch_3d'
+    assert rows[1]['curves'][0]['points'][1][2] == 10
 
 
 def test_hidden_bodies_are_marked():
@@ -5733,11 +5747,32 @@ def test_unsettled_copied_bodies_are_refused(source_attrs, copy_attrs, reason):
     assert any(w.startswith("CopyPasteBody1: ") and reason in w for w in model["warnings"])
 
 
-def test_copy_of_a_body_no_step_names_is_refused():
+def test_copy_of_a_body_no_step_names_finds_the_step_that_makes_it():
     design = copied_body_design()
     design.timeline.item(1).entity.bodies = []
     model = extract_design(fakes.fake_app(), design)
-    assert any("no exported step names its source body Body1" in w for w in model["warnings"])
+    # Body1 is the only body that is there after the extrude and not before it.
+    assert [step["kind"] for step in model["timeline"]] == ["sketch", "extrude", "rectangular_pattern"]
+    assert model["timeline"][1]["body_name"] == "Body1"
+    assert model["warnings"] == []
+
+
+def test_copy_of_a_body_that_is_there_before_the_only_step_is_refused():
+    design = copied_body_design()
+    design.timeline.item(1).entity.bodies = []
+    source, copied = (design.allComponents[0].bRepBodies[index] for index in (0, 1))
+
+    class Present:
+        """Body1 stands there from the start, so the extrude didn't make it."""
+        def __iter__(self):
+            return iter([source, copied] if design.timeline.markerPosition >= 3 else [source])
+
+        def __getitem__(self, index):
+            return (source, copied)[index]
+    design.allComponents[0].bRepBodies = Present()
+    model = extract_design(fakes.fake_app(), design)
+    assert model["timeline"][1]["body_name"] is None
+    assert any("no earlier step of this part makes Body1" in w for w in model["warnings"])
 
 
 def test_cut_paste_body_without_readable_faces_is_refused_by_name():

@@ -82,6 +82,10 @@ def plan(feature, entry, asked, ctx, made, faces=None):
             raise
         reason = str(why) if isinstance(why, Unsupported) else "its profile or path can't be measured"
         if not known:
+            # A spatial rail can turn and size the profile in ways the end-face reader
+            # does not prove. Keep that reading only in a whole-part comparison trial.
+            if asked.rail and _trial_spatial_rail(entry, asked.rail, ctx, reason):
+                return entry
             raise Unsupported(f"sweep: {reason}") from None
         if asked.twist:
             _unchecked(ctx, entry, asked.twist, reason)
@@ -89,6 +93,24 @@ def plan(feature, entry, asked, ctx, made, faces=None):
     if check is not None:
         entry["_sweep"] = check
     return entry
+
+
+def _trial_spatial_rail(entry, rail, ctx, reason):
+    refs = []
+    for pick in rail:
+        curve = native(getattr(pick, "entity", pick))
+        sid, eid = ctx.resolve(ctx.spatial_curves, curve) or (None, None)
+        if sid is None or eid is None:
+            return False
+        refs.append({"sketch": sid, "curve": eid})
+    if len({ref["sketch"] for ref in refs}) != 1:
+        return False
+    Path(refs, ctx.sketch_entries)  # a gap is never a trial
+    if not ctx.tries(entry["name"], reason):
+        return False
+    entry["guide_rail"] = {"sketch": refs[0]["sketch"], "curves": [ref["curve"] for ref in refs]}
+    entry["rail_fit"] = "scale"
+    return True
 
 
 class _NoTwist(Unsupported):
@@ -336,8 +358,7 @@ def _rails(check, entry, rail, ctx, sketches, origin, normal):
     picked = getattr(rail[0], "entity", rail[0])
     curve = native(picked)
     parent = getattr(curve, "parentSketch", None)
-    sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
-    eid = ctx.resolve(ctx.entity_ids, curve)
+    sid, eid = ctx.path_curve(curve)
     if type_name(curve) != "SketchLine" or sid is None or eid is None:
         raise Unsupported(only)
     path = check.path

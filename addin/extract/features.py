@@ -454,8 +454,20 @@ def _copy_sketch(sketch, sid, ctx, relative):
         sketch = native(sketch)  # its plane in its own component, which `relative` starts from
     row = extract_sketch(sketch, sid, str(sketch.name), False, ctx)
     if relative:
-        formulas.fix_plane(row, _move_plane(row["plane"], relative))
-    ctx.copied_sketches[sid] = relative
+        for drawn in (row, *row.get("_more_sketches", [])):
+            if drawn["kind"] == "sketch_3d":
+                for curve in drawn["curves"]:
+                    for key in ("start", "through", "end"):
+                        if key in curve:
+                            curve[key] = _carried_point(relative, curve[key])
+                    if "points" in curve:
+                        curve["points"] = [_carried_point(relative, p) for p in curve["points"]]
+                for point in drawn["points"]:
+                    point["position"] = _carried_point(relative, point["position"])
+            else:
+                formulas.fix_plane(drawn, _move_plane(drawn["plane"], relative))
+    for drawn in (row, *row.get("_more_sketches", [])):
+        ctx.copied_sketches[drawn["id"]] = relative
     return row
 
 
@@ -515,7 +527,8 @@ def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppress
     if _owner_component(native(raw)) is not None:
         source = _copy_source(raw)
         if component_key(source.parentComponent) != component_key(getattr(feature, "parentComponent", None)):
-            ctx.copied_sources[sid] = source
+            for drawn in (row, *row.get("_more_sketches", [])):
+                ctx.copied_sources[drawn["id"]] = source
     if relative:
         _carried_note(ctx, step, f"sketch {row['name']}", component)
     return row
@@ -2149,11 +2162,10 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
     for index, entry in enumerate(items(feature.path)):
         curve = native(getattr(entry, "entity", None))
         parent = getattr(curve, "parentSketch", None)
-        if parent is not None and bool(getattr(parent, "is3D", False)):
-            raise Unsupported("sweep path 3D sketch curve " + type_name(curve) +
-                              " leaves its sketch plane, which can't be exported")
         sid = ctx.resolve(ctx.sketch_ids, parent) if parent is not None else None
         eid = ctx.entity_ids.get(token(curve))
+        if parent is not None:
+            sid, eid = ctx.path_curve(curve)
         ref = getattr(ctx, "base_edge_refs", {}).get(token(curve))
         if ref is None:
             ref = getattr(ctx, "base_edge_refs", {}).get(token(getattr(curve, "nativeObject", None)))
@@ -2184,11 +2196,19 @@ def extract_sweep(feature, tid, name, suppressed, ctx):
             path_sketches.extend(wire["sketches"])
             sid, eid = local.base_edge_refs[token(curve)]
         if sid is None or eid is None:
+            why = getattr(ctx, "curve_refusals", {}).get(token(curve))
+            if why:
+                raise Unsupported("sweep path: " + why)
             raise Unsupported("sweep path entity " + type_name(curve) +
                               " is not an exported sketch curve or an exactly representable model edge")
         path.append({"sketch": sid, "curve": eid})
     if not path:
         raise Unsupported("sweep has no path curves")
+    from .sweep_path import Path
+    path_rows = {**getattr(ctx, "sketch_entries", {}), **{row["id"]: row for row in path_sketches}}
+    # A flat path is SolidCraft's to judge, as before. A gap in a 3D one is named here, with both points.
+    if any(path_rows.get(piece["sketch"], {}).get("kind") == "sketch_3d" for piece in path):
+        Path(path, path_rows)
     entry = {"id": tid, "name": name, "kind": "sweep", "suppressed": suppressed,
              "sketch": sketch_id, "profiles": refs, "path": path,
              "_path_sketches": path_sketches,
@@ -7427,7 +7447,7 @@ def _copy_one(feature, source, copied, tid, name, suppressed, ctx):
 
 
 # Steps that make new geometry, or state every body they work on by name.
-_BODIES_STATED = {"sketch", "construction_plane", "base_step", "base_wire", "empty_base", "sheet_face",
+_BODIES_STATED = {"sketch", "sketch_3d", "construction_plane", "base_step", "base_wire", "empty_base", "sheet_face",
                   "sheet_contour", "combine", "move", "remove", "split", "rename_body"}
 # Steps whose join, cut, or intersect can name its bodies in the model.
 _TAKES_TARGETS = {"extrude", "sweep", "loft", "thicken"}
@@ -8556,19 +8576,61 @@ def settle_scale(feature, entry):
             raise Unsupported(f'ScaleFeature {name}: the volume of {body_name} does not follow its factors')
 
 
-def _loft_chain(path, ctx):
-    curves, sid = [], None
+def _loft_chain(path, ctx, made=None, tid=None, name=None, suppressed=False):
+    refs = []
     for entity in items(path):
         curve = native(getattr(entity, 'entity', entity))
-        current = ctx.resolve(ctx.sketch_ids, getattr(curve, 'parentSketch', None))
-        eid = ctx.resolve(ctx.entity_ids, curve)
-        if current is None or eid is None or sid not in (None, current):
+        current, eid = ctx.path_curve(curve)
+        if current is None or eid is None:
             raise Unsupported('LoftFeature rails/centerline: unmapped sketch chain')
-        sid = current
-        curves.append(eid)
-    if not curves:
+        refs.append(dict(sketch=current, curve=eid))
+    if not refs:
         raise Unsupported('LoftFeature rails/centerline: empty chain')
-    return dict(sketch=sid, curves=curves)
+    from .sweep_path import Path, SpatialPiece, world
+    one = len({ref['sketch'] for ref in refs}) == 1
+    if one and ctx.sketch_entries.get(refs[0]['sketch'], {}).get('kind') != 'sketch_3d':
+        return dict(sketch=refs[0]['sketch'], curves=[ref['curve'] for ref in refs])
+    chain = Path(refs, ctx.sketch_entries)
+    if one:
+        return dict(sketch=refs[0]['sketch'], curves=[ref['curve'] for ref in refs])
+    if made is None:
+        raise Unsupported('LoftFeature rails/centerline: unmapped sketch chain')
+    # A split source sketch can put the pieces in several rows. The target takes one
+    # sketch for a rail, so give this chain a spatial row of its own, without refitting.
+    curves = []
+    for piece in chain.pieces:
+        eid = f'w{len(curves) + 1}'
+        if piece.kind == 'lines':
+            row = dict(type='line', points=[piece.at(0)[0], piece.at(piece.length)[0]])
+        elif piece.kind == 'arcs':
+            row = dict(type='arc', start=piece.at(0)[0], through=piece.at(piece.length / 2)[0],
+                       end=piece.at(piece.length)[0])
+        elif isinstance(piece, SpatialPiece):
+            row = dict(piece.row)
+            if piece.flipped:
+                row['points'] = list(reversed(row['points']))
+        else:
+            from .sketch_3d import _spline
+            from types import SimpleNamespace
+            # The same exact uniform-knot test as the spatial sketch reader.
+            source = piece.row
+            controls = source['points']
+            g = SimpleNamespace(objectType='NurbsCurve3D', isPeriodic=False,
+                                isRational=bool(source.get('weights')), degree=source['degree'],
+                                controlPoints=[SimpleNamespace(x=p[0], y=p[1], z=0.0) for p in controls],
+                                knots=source['knots'], getData=lambda: (True, None, None, None, None, source['weights']))
+            try:
+                _spline(SimpleNamespace(geometry=g))
+            except Exception:
+                raise Unsupported('LoftFeature rails/centerline: a spline cannot be held exactly in one 3D chain') from None
+            points = [world(piece.plane, p) for p in controls]
+            row = dict(type='spline', points=list(reversed(points)) if piece.flipped else points)
+        curves.append(dict(row, id=eid))
+    sid = f'{tid}_rail_{len(made) + 1}'
+    made.append(dict(id=sid, name=f'{name} rail {len(made) + 1}', kind='sketch_3d',
+                     suppressed=suppressed, curves=curves, points=[]))
+    ctx.sketch_entries[sid] = made[-1]
+    return dict(sketch=sid, curves=[curve['id'] for curve in curves])
 
 
 def _loft_section(feature, picked, tid, ctx, suppressed):
@@ -8619,11 +8681,12 @@ def extract_loft(feature, tid, name, suppressed, ctx):
     guides = getattr(feature, 'centerLineOrRails', None)
     if guides is None or not hasattr(guides, 'count'):
         raise Unsupported('LoftFeature rails/centerline state unavailable')
-    options = {}
+    options, rail_sketches = {}, []
     if guides.count:
         if not hasattr(guides, 'item') and not hasattr(guides, '__iter__'):
             raise Unsupported('LoftFeature rails/centerline: collection unavailable')
-        chains = [_loft_chain(_required(g, 'entity'), ctx) for g in items(guides)]
+        chains = [_loft_chain(_required(g, 'entity'), ctx, rail_sketches, tid, name, suppressed)
+                  for g in items(guides)]
         center = bool(_required(guides, 'isCenterLine'))
         if center and len(chains) != 1:
             raise Unsupported('LoftFeature centerline: expected one chain')
@@ -8709,7 +8772,8 @@ def extract_loft(feature, tid, name, suppressed, ctx):
             options['_loft'] = check
     if made:
         ctx.warn('Loft section captured from a model face')
-        options['_path_sketches'] = made
+    if made or rail_sketches:
+        options['_path_sketches'] = made + rail_sketches
     return {'id': tid, 'name': name, 'kind': 'loft', 'suppressed': suppressed,
             'sections': sections, **options,
             'operation': _operation(feature, ctx, name),

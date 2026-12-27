@@ -305,6 +305,292 @@ def own_box(body='Body1', volume=1):
     return [('Sketch1', sketch, 'Plate', {}), ('Own', extrude, 'Plate', {('Plate', body): volume})]
 
 
+def missing_box(body='Body2', volume=3):
+    """The body's result list has been lost, although the body stands behind its maker."""
+    sketch, made = own_box(body, volume)
+    made[1].late['bodies'] = lambda: []
+    return ('Extrude2', made[1], *made[2:])
+
+
+@pytest.mark.parametrize('use', ['combine', 'remove'])
+@pytest.mark.parametrize('operation', [3, 0])
+def test_a_consumed_body_gets_its_name_in_the_emitted_maker(use, operation):
+    def consume(body):
+        if use == 'remove':
+            return ('Remove1', remove(body('Body2')), 'Plate', {('Plate', 'Body2'): None})
+        feature = Late('CombineFeature', targetBody=body('Body1'), toolBodies=lambda: [body('Body2')()],
+                       operation=0, isKeepToolBodies=False)
+        return ('Combine1', feature, 'Plate', {('Plate', 'Body1'): 5, ('Plate', 'Body2'): None})
+
+    design, sketch = boxed(odd(Body1=2), lambda body: missing_box(), consume, grow(6))
+    design.steps[3][1].late['profile'] = fakes.profile_for(sketch)
+    design.steps[3][1].late['operation'] = operation
+    design.steps[3][1].late['participantBodies'] = []
+    part = exported(design)
+    assert rows(part) == [('sketch', 'Sketch1'), ('base_step', 'Odd1 start'), ('extrude', 'Extrude2'),
+                          (use, 'Combine1' if use == 'combine' else 'Remove1'), ('offset_faces', 'Offset1')]
+    assert part['timeline'][2]['body_name'] == 'Body2'
+    assert part['timeline'][3]['tools' if use == 'combine' else 'bodies'] == ['Body2']
+    assert not any('no name was read' in note for note in part['warnings'])
+
+
+def test_a_renamed_consumed_body_reaches_the_model_with_the_original_name():
+    design, sketch = boxed(odd(Body1=2), lambda body: missing_box(),
+                           lambda body: ('Rename1', obj('Snapshot'), 'Plate',
+                                         {('Plate', 'Body2'): None, ('Plate', 'Renamed'): 3}),
+                           lambda body: ('Remove1', remove(body('Renamed')), 'Plate', {('Plate', 'Renamed'): None}),
+                           grow(6))
+    design.steps[3][1].late['profile'] = fakes.profile_for(sketch)
+    for name in ('Body2', 'Renamed'):
+        design.body('Plate', name).boundingBox = NS(minPoint=pt(0, 0, 0), maxPoint=pt(1, 1, 1))
+        design.shapes['Plate', name] = lambda marker: ([None] * 12, [None] * 6)
+    part = exported(design)
+    made = next(row for row in part['timeline'] if row['name'] == 'Extrude2')
+    removed = next(row for row in part['timeline'] if row['name'] == 'Remove1')
+    assert made['body_name'] == 'Body2'
+    assert removed['bodies'] == ['Body2']
+    assert not any('no name was read' in note for note in part['warnings'])
+
+
+def body_resolver(made, standing, *, rows=None):
+    """A component with a marker and plain snapshots; every rollback is counted."""
+    from extract.start_shape import StartShapes
+
+    def body(name, volume=1, area=6, center=(0, 0, 0), low=(0, 0, 0), high=(1, 1, 1), faces=6, edges=12):
+        return obj('BRepBody', name=name, physicalProperties=NS(volume=volume, area=area, centerOfMass=pt(*center)),
+                   boundingBox=NS(minPoint=pt(*low), maxPoint=pt(*high)), faces=[None] * faces, edges=[None] * edges)
+
+    class Component:
+        @property
+        def bRepBodies(self):
+            return [body(*values) if isinstance(values, tuple) else values
+                    for values in snapshots[timeline.markerPosition]]
+
+    entries = [fakes.timeline_object(obj('ExtrudeFeature'), f'Make{n}') for n in range(len(made))]
+    later = fakes.timeline_object(obj('RemoveFeature'), 'Remove1')
+    timeline = fakes.Timeline(entries + [later])
+    snapshots = [[]]
+    for added in made:
+        snapshots.append(snapshots[-1] + added)
+    snapshots.append(standing)
+    # A rename is between the makers and the consumer, and has no exported row of its own.
+    before_consumer = len(made) + 1
+    later.rollTo = lambda before: roll_consumer(before)
+
+    def roll_consumer(before):
+        timeline.markerPosition = before_consumer
+        return True
+
+    moves = []
+
+    def roll(tobj, before):
+        moves.append((tobj.name, before))
+        return tobj.rollTo(before)
+
+    component = Component()
+    ctx = NS(until=None)
+    starts = StartShapes(NS(allComponents=[component]), ctx, timeline, roll, False)
+    rows = rows or [dict(id=f't{n}', name=f'Make{n}', kind='extrude', operation='new', body_name=None)
+                    for n in range(len(made))]
+    starts.rows = [NS(tobj=tobj, entry=row) for tobj, row in zip(entries, rows)]
+    return starts, rows, later, moves, snapshots, body
+
+
+def test_a_rename_uses_the_makers_name_and_keeps_aliases_for_later_inputs():
+    starts, rows, later, moves, _, _ = body_resolver([[('Before',)]], [('After',)])
+    entry = dict(kind='remove', name='Remove1', bodies=['After'])
+    marker = starts.timeline.markerPosition
+    starts.resolve_bodies(later, entry, rows)
+    assert starts.timeline.markerPosition == marker
+    assert rows[0]['body_name'] == 'Before'
+    assert entry['bodies'] == ['Before']
+    assert starts.made == {'After'}
+    count = len(moves)
+    next_entry = dict(kind='scale', parameters=dict(bodies=['After']))
+    starts.resolve_bodies(later, next_entry, rows)
+    assert next_entry['parameters']['bodies'] == ['Before']
+    assert len(moves) == count
+
+
+def twice(*names):
+    return [dict(id=f't{n}', name=f'Make{n}', kind='extrude', operation='new', body_name=name)
+            for n, name in enumerate(names)]
+
+
+@pytest.mark.parametrize('first', ['Body5', 'Body3'])
+def test_a_maker_that_states_the_name_of_the_body_it_was_joined_to_gets_its_own(first):
+    """Whether Fusion names the body as it was called then, or as it is called at the end."""
+    made = [[(first,)], [('Body3', 2) if first == 'Body5' else ('Body9', 2)]]
+    starts, rows, later, _, _, _ = body_resolver(made, [('Body5',), ('Body3', 2)], rows=twice('Body3', 'Body3'))
+    entry = dict(kind='combine', name='Combine1', target='Body3', tools=['Body5'], operation='join', keep_tools=False)
+    starts.resolve_bodies(later, entry, rows)
+    assert [row['body_name'] for row in rows] == ['Body5', 'Body3']
+    assert (entry['target'], entry['tools']) == ('Body3', ['Body5'])
+
+
+def test_two_alike_makers_with_one_name_are_left_as_they_are():
+    starts, rows, later, _, _, _ = body_resolver([[('First',)], [('Second',)]], [('Body5',), ('Body3',)],
+                                                 rows=twice('Body3', 'Body3'))
+    starts.resolve_bodies(later, dict(kind='combine', target='Body3', tools=['Body5']), rows)
+    assert [row['body_name'] for row in rows] == ['Body3', 'Body3']
+
+
+def test_a_doubled_name_that_a_step_between_the_makers_uses_is_left_as_it_is():
+    from extract.start_shape import _doubled
+    first, second = twice('Body3', 'Body3')
+    between = dict(id='t9', name='Shell1', kind='shell', body='Body3')
+    assert [row['id'] for row, _ in _doubled([first, second, between])] == ['t0', 't1']
+    assert _doubled([first, between, second]) == []
+    assert _doubled([first, dict(second, suppressed=True)]) == []
+
+
+def test_two_alike_nameless_makers_keep_the_existing_refusal():
+    starts, rows, later, _, _, _ = body_resolver([[('First',)], [('Second',)]], [('Renamed',)])
+    starts.ctx.warn = lambda note: None
+    starts.cut = NS(row=0, names=[], why=None, name='Odd1')
+    entry = dict(kind='remove', name='Remove1', bodies=['Renamed'])
+    starts.resolve_bodies(later, entry, rows)
+    assert [row['body_name'] for row in rows] == [None, None]
+    with pytest.raises(features.Unsupported, match='^it works on Renamed, and neither the shape stored after '
+                       'Odd1 nor a step after that has a body of that name$'):
+        starts.check_bodies(entry, None, rows)
+
+
+def test_one_maker_cannot_be_paired_with_two_alike_renamed_bodies():
+    starts, rows, later, _, _, _ = body_resolver([[('Before',)]], [('After1',), ('After2',)])
+    entry = dict(kind='remove', bodies=['After1', 'After2'])
+    starts.resolve_bodies(later, entry, rows)
+    assert rows[0]['body_name'] is None
+    assert entry['bodies'] == ['After1', 'After2']
+
+
+@pytest.mark.parametrize('values', [
+    ('After', 2), ('After', 1, 7), ('After', 1, 6, (1, 0, 0)),
+    ('After', 1, 6, (0, 0, 0), (-1, 0, 0)),
+    ('After', 1, 6, (0, 0, 0), (0, 0, 0), (2, 1, 1)),
+    ('After', 1, 6, (0, 0, 0), (0, 0, 0), (1, 1, 1), 7),
+    ('After', 1, 6, (0, 0, 0), (0, 0, 0), (1, 1, 1), 6, 13),
+    ('After', math.nan), ('After', 1, math.inf),
+])
+def test_every_measurement_must_be_unchanged_for_a_rename(values):
+    starts, rows, later, _, _, _ = body_resolver([[('Before',)]], [values])
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['After']), rows)
+    assert rows[0]['body_name'] is None
+
+
+def test_a_step_that_makes_two_bodies_is_not_given_either_name():
+    starts, rows, later, _, _, _ = body_resolver([[('First',), ('Second',)]], [('First',), ('Second',)])
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['First']), rows)
+    assert rows[0]['body_name'] is None
+
+
+def test_body_readings_including_failures_are_cached():
+    starts, rows, later, moves, _, _ = body_resolver([[('First',), ('Second',)]], [('First',), ('Second',)])
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['First']), rows)
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Second']), rows)
+    assert moves.count(('Make0', True)) == moves.count(('Make0', False)) == 1
+
+
+def test_a_successful_read_is_reused_for_a_later_demand():
+    starts, rows, later, moves, _, _ = body_resolver([[('First',)]], [('Different', 2)])
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Different']), rows)
+    assert rows[0]['body_name'] is None
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['First']), rows)
+    assert rows[0]['body_name'] == 'First'
+    assert moves.count(('Make0', True)) == moves.count(('Make0', False)) == 1
+
+
+def test_known_names_need_zero_extra_marker_moves():
+    named = [dict(id=f't{n}', name=f'Make{n}', kind='extrude', operation='new', body_name=f'Body{n}')
+             for n in range(1000)]
+    starts, _, later, moves, _, _ = body_resolver([], [], rows=named)
+    for row in named:
+        starts.resolve_bodies(later, dict(kind='remove', bodies=[row['body_name']]), named)
+    assert moves == []
+
+
+def test_the_marker_is_restored_after_a_body_property_throws():
+    class BadBody:
+        @property
+        def name(self):
+            raise RuntimeError('unreadable')
+
+    starts, rows, later, _, _, _ = body_resolver([[BadBody()]], [('Wanted',)])
+    marker = starts.timeline.markerPosition
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Wanted']), rows)
+    assert starts.timeline.markerPosition == marker
+    assert rows[0]['body_name'] is None
+    assert starts.body_reads == {'t0': None}
+
+
+def test_a_failed_measurement_still_allows_an_exact_name():
+    starts, rows, later, _, snapshots, body = body_resolver([[('Wanted',)]], [('Wanted',)])
+    unreadable = body('Wanted')
+    del unreadable.boundingBox
+    snapshots[1] = [unreadable]
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Wanted']), rows)
+    assert rows[0]['body_name'] == 'Wanted'
+
+
+def test_no_recovery_past_the_time_limit(monkeypatch):
+    starts, rows, later, moves, _, _ = body_resolver([[('Wanted',)]], [('Wanted',)])
+    starts.ctx.until = 1
+    monkeypatch.setattr(versions, 'now', lambda: 2)
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Wanted']), rows)
+    assert rows[0]['body_name'] is None
+    assert moves == []
+
+
+def test_expiring_during_recovery_restores_the_marker(monkeypatch):
+    starts, rows, later, moves, _, _ = body_resolver([[('Wanted',)]], [('Wanted',)])
+    starts.ctx.until = 1
+    monkeypatch.setattr(versions, 'now', lambda: 2 if len(moves) >= 2 else 0)
+    marker = starts.timeline.markerPosition
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Wanted']), rows)
+    assert starts.timeline.markerPosition == marker
+    assert rows[0]['body_name'] is None
+    assert len(moves) == 2
+
+
+@pytest.mark.parametrize('operation', ['new_component', 'join', None])
+def test_makers_without_the_new_operation_are_considered(operation):
+    starts, rows, later, _, _, _ = body_resolver([[('Wanted',)]], [('Wanted',)])
+    rows[0].update(kind='sheet_face' if operation is None else 'extrude', operation=operation)
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Wanted']), rows)
+    assert rows[0]['body_name'] == 'Wanted'
+
+
+def test_a_name_in_parameters_reaches_the_exported_row():
+    starts, rows, later, _, _, _ = body_resolver([[('Wanted',)]], [('Wanted',)])
+    rows[0]['parameters'] = dict(operation=rows[0].pop('operation'), body_name=rows[0].pop('body_name'))
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Wanted']), rows)
+    assert rows[0]['parameters']['body_name'] == 'Wanted'
+    assert features.named_bodies(rows) == {'Wanted'}
+
+
+def test_a_linked_timeline_is_never_rolled_for_name_recovery():
+    starts, rows, later, moves, _, _ = body_resolver([[('Wanted',)]], [('Wanted',)])
+    starts.read_only = True
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Wanted']), rows)
+    assert rows[0]['body_name'] is None
+    assert moves == []
+
+
+def test_a_name_read_from_a_maker_is_never_overwritten():
+    starts, rows, later, moves, _, _ = body_resolver([[('Before',)]], [('After',)])
+    rows[0]['body_name'] = 'Already'
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['After']), rows)
+    assert rows[0]['body_name'] == 'Already'
+    assert moves == []
+
+
+def test_two_makers_never_receive_the_same_name_even_after_it_is_removed():
+    starts, rows, later, _, _, _ = body_resolver([[('Wanted',)]], [('Wanted',)])
+    earlier = [dict(kind='extrude', id='old', body_name='Wanted'), dict(kind='remove', id='gone', bodies=['Wanted'])]
+    starts.resolve_bodies(later, dict(kind='remove', bodies=['Wanted']), earlier + rows)
+    assert rows[0]['body_name'] is None
+
+
 def test_a_body_that_an_earlier_step_makes_is_not_stored():
     sketch, extrude = own_box()
     design = plate(lambda body: extrude, grow(2), first=sketch)
@@ -2584,3 +2870,12 @@ def test_a_note_about_the_steps_before_a_trial_is_about_none_of_the_versions():
     assert second_look._at(['one', 'two'], {'version': 1}) == 'two'
     assert second_look._at(['one', 'two'], {'version': 2}) is None  # the part's own steps, which a trial replaced
     assert second_look._at(['one', 'two'], {}) is None
+
+
+def test_a_dropped_trial_says_which_step_stopped_it():
+    from types import SimpleNamespace
+    from extract import versions
+    stopped = SimpleNamespace(starts=SimpleNamespace(stopped=('Fillet2', 'its edges branch')))
+    assert versions._what_stopped(stopped) == ': in that reading, Fillet2 is refused: its edges branch'
+    assert versions._what_stopped(SimpleNamespace(starts=SimpleNamespace(stopped=None))) == ''
+    assert versions._what_stopped(SimpleNamespace()) == ''

@@ -934,3 +934,11 @@ def test_the_limits_are_those_of_the_exporter():
     source = (HERE.parents[2] / "crates" / "dutchman-export-fusion" / "src" / "validate.rs").read_text(encoding="utf-8")
     for name, value in (("TOLERANCE", check.SIZE), ("MESH_TOLERANCE", check.MESH_SIZE), ("MESH_FROM_STATED", check.MESH_STATED)):
         assert float(source.split(f"const {name}: f64 = ")[1].split(";")[0]) == value
+
+
+def test_spatial_sketches_are_compared_as_sketches_and_do_not_count_as_steps():
+    row = dict(kind="sketch_3d", name="Path", suppressed=False, visible=False)
+    assert not check.shapes(row)
+    assert list(check.sketch_items(dict(timeline=[row]))) == [("Path", False)]
+    row["suppressed"] = True
+    assert list(check.sketch_items(dict(timeline=[row]))) == []

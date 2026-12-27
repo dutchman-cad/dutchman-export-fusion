@@ -63,11 +63,11 @@ class _Spline:
         self.degree, self.knots = row["degree"], [float(k) for k in row["knots"]]
         weights = row.get("weights") or [1.0] * len(row["points"])
         self.rational = bool(row.get("weights"))
-        self.controls = [[p[0] * w, p[1] * w, w] for p, w in zip(row["points"], weights)]
+        self.controls = [[*(v * w for v in p), w] for p, w in zip(row["points"], weights)]
         n = self.degree
         # Where an inner knot repeats `degree` times, the span between two equal knots is empty.
         self.slopes = [[n * (b - a) / (self.knots[i + n + 1] - self.knots[i + 1]) for a, b in zip(p, q)]
-                       if self.knots[i + n + 1] > self.knots[i + 1] else [0.0, 0.0, 0.0]
+                       if self.knots[i + n + 1] > self.knots[i + 1] else [0.0] * len(p)
                        for i, (p, q) in enumerate(zip(self.controls, self.controls[1:]))]
         self.parts, before = [], 0.0
         ends = sorted(set(self.knots))
@@ -84,10 +84,11 @@ class _Spline:
         self.length = before
 
     def _both(self, t):
-        x, y, w = _blend(self.degree, self.knots, self.controls, t)
-        dx, dy, dw = _blend(self.degree - 1, self.knots[1:-1], self.slopes, t)
-        point = [x / w, y / w]
-        return point, [(dx - dw * point[0]) / w, (dy - dw * point[1]) / w]
+        value = _blend(self.degree, self.knots, self.controls, t)
+        slope = _blend(self.degree - 1, self.knots[1:-1], self.slopes, t)
+        w, dw = value[-1], slope[-1]
+        point = [v / w for v in value[:-1]]
+        return point, [(d - dw * p) / w for d, p in zip(slope[:-1], point)]
 
     def _size(self, a, b):
         half, middle = (b - a) / 2, (a + b) / 2
@@ -111,7 +112,7 @@ class _Spline:
         size = math.hypot(*slope)
         if size < 1e-12:
             raise Unsupported("a spline in its path has no direction at one point")
-        return point, [slope[0] / size, slope[1] / size]
+        return point, [v / size for v in slope]
 
     def _split(self, knots, controls, t):
         """The (knots, controls) before and after `t`: the knot is added until the curve can part there."""
@@ -198,6 +199,71 @@ class Piece:
         return row
 
 
+class SpatialPiece(Piece):
+    """The same measured path interface for component-space 3D curves."""
+
+    def __init__(self, sketch, row):
+        self.sketch, self.plane, self.row = sketch["id"], None, row
+        self.kind, self.flipped = {"line": "lines", "arc": "arcs", "spline": "splines"}[row["type"]], False
+        self.spline = None
+        if self.kind == "lines":
+            self.length = math.dist(*row["points"])
+        elif self.kind == "splines":
+            degree = min(3, len(row["points"]) - 1)
+            spans = len(row["points"]) - degree
+            knots = [0.0] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.0] * (degree + 1)
+            self.spline = _Spline(dict(points=row["points"], degree=degree, knots=knots))
+            self.length = self.spline.length
+        else:
+            a, b, c = row["start"], row["through"], row["end"]
+            u, v = sub(b, a), sub(c, a)
+            cross = geometry.cross(u, v)
+            square = geometry.dot(cross, cross)
+            if square <= 1e-24:
+                raise Unsupported("a 3D arc in its path has collinear points")
+            offset = [(geometry.dot(u, u) * x + geometry.dot(v, v) * y) / (2 * square)
+                      for x, y in zip(geometry.cross(v, cross), geometry.cross(cross, u))]
+            self.center = add(a, offset)
+            self.radius = math.dist(a, self.center)
+            self.x = geometry.normalize(sub(a, self.center))
+            self.y = geometry.cross(geometry.normalize(cross), self.x)
+            angle = lambda p: math.atan2(geometry.dot(sub(p, self.center), self.y),
+                                         geometry.dot(sub(p, self.center), self.x)) % (2 * math.pi)
+            self.sweep = angle(c)
+            if angle(b) > self.sweep:
+                self.sweep -= 2 * math.pi
+            self.length = self.radius * abs(self.sweep)
+        if not self.length > JOINT:
+            raise Unsupported("a curve of its path has no length")
+
+    def _own(self, s):
+        if self.kind == "lines":
+            a, b = self.row["points"]
+            return add(a, sub(b, a), s / self.length), [v / self.length for v in sub(b, a)]
+        if self.kind == "splines":
+            return self.spline.at(s)
+        angle = self.sweep * s / self.length
+        sign = math.copysign(1.0, self.sweep)
+        return ([c + self.radius * (x * math.cos(angle) + y * math.sin(angle))
+                 for c, x, y in zip(self.center, self.x, self.y)],
+                [sign * (-x * math.sin(angle) + y * math.cos(angle)) for x, y in zip(self.x, self.y)])
+
+    def at(self, s):
+        point, way = self._own(self.length - s if self.flipped else s)
+        return point, [-v for v in way] if self.flipped else way
+
+    def cut(self, s0, s1):
+        if self.flipped:
+            s0, s1 = self.length - s1, self.length - s0
+        start, end = self._own(s0)[0], self._own(s1)[0]
+        if self.kind == "lines":
+            return {**self.row, "points": [start, end]}
+        if self.kind == "arcs":
+            return {**self.row, "start": start, "through": self._own((s0 + s1) / 2)[0], "end": end}
+        # A trimmed uniform spline is generally no longer uniform. Never silently refit it.
+        raise Unsupported("a partial 3D spline path can't be written exactly with the available 3D sketch commands")
+
+
 class Path:
     """The curves of a path from end to end."""
 
@@ -216,7 +282,9 @@ class Path:
             start, end = ends(piece)
             if not near(last, start):
                 if not near(last, end):
-                    raise Unsupported("the curves of its path don't meet end to end in the order Fusion lists them")
+                    raise Unsupported("the curves of its path don't meet end to end in the order Fusion lists them"
+                                      f": {last} mm to {start} mm is {math.dist(last, start):g} mm; "
+                                      f"to {end} mm is {math.dist(last, end):g} mm")
                 piece.flipped = True
         self.length = sum(piece.length for piece in pieces)
         self.closed = near(self.point(0.0), self.point(self.length))
@@ -224,6 +292,10 @@ class Path:
     @staticmethod
     def _piece(ref, sketches):
         sketch = sketches.get(ref["sketch"])
+        if sketch and sketch.get("kind") == "sketch_3d":
+            for row in sketch["curves"]:
+                if row["id"] == ref["curve"]:
+                    return SpatialPiece(sketch, row)
         for kind in _KINDS:
             for row in (sketch or {}).get(kind, []):
                 if row["id"] == ref["curve"]:
@@ -311,6 +383,13 @@ class Path:
                 entries.append({"sketch": piece.sketch, "curve": eid})
                 continue
             row = {**piece.cut(a, b), "id": eid}
+            if isinstance(piece, SpatialPiece):
+                number = len(sketches) + 1
+                row["id"] = "w1"
+                sketches.append({"id": f"{tid}_cut_{number}", "name": f"{name} path cut {number}",
+                                 "kind": "sketch_3d", "suppressed": False, "curves": [row], "points": []})
+                entries.append({"sketch": sketches[-1]["id"], "curve": "w1"})
+                continue
             if piece.sketch in own:
                 own[piece.sketch][piece.kind] = [row]
                 entries.append({"sketch": piece.sketch, "curve": eid})

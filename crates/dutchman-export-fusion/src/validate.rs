@@ -1200,7 +1200,7 @@ fn only_stored(model: &Value, part: Option<&str>) -> bool {
         }
         match row["kind"].as_str() {
             Some("base_step") => stored = true,
-            Some("sketch" | "construction_plane") => {}
+            Some("sketch" | "sketch_3d" | "construction_plane") => {}
             _ => return false,
         }
     }

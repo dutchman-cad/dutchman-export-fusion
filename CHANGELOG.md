@@ -4,6 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Export 3D sketches as editable 3D sketches when SolidCraft can hold their curves exactly, and with them the sweeps and lofts that follow them. A flat outline in such a sketch stays usable as a profile. Curves that can't be exact are named. Constraints and dimensions of a 3D sketch don't come over yet.
+- Recover a new body's missing name when a later step uses it, including an unambiguous rename, so consumed bodies keep their editable steps.
+- When a second reading of a part's uncertain steps can't be used, the report names the step that stopped it, and why.
 - Try straight rounds that meet on a narrow wall as a full round or an exact arc-profile cut, after the existing fillet tries, only when the finished faces show that shape and the rebuilt part matches.
 - Follow tangent neighbors through face offsets that split, merge, or use up faces, and try up to three distinct selections when the remaining matches are uncertain.
 - Try a rectangular pattern of one Move that translates bodies without copying them as repeated translations when it makes no new body, keeping it only when the rebuilt part matches the finished bodies.
@@ -27,6 +30,7 @@ All notable changes to this project are listed here.
 - Try straight rounds that meet on a narrow wall as a full round or an exact arc-profile cut, after the existing fillet tries, only when the finished faces show that shape and the rebuilt part matches.
 - Export 3D sketches as editable 3D sketches when SolidCraft can hold their curves exactly, and with them the sweeps and lofts that follow them. A flat outline in such a sketch stays usable as a profile. Curves that can't be exact are named. Constraints and dimensions of a 3D sketch don't come over yet.
 - Recover a new body's missing name when a later step uses it, including an unambiguous rename, so consumed bodies keep their editable steps.
+- Tell two new bodies apart when Fusion gives both the same name, because one was joined to the other later. The step that joins them was refused before.
 - Account for every attempted reading in the saved model, check JSON, and part summary. That covers refused and unreached readings too.
 
 - Save designs whose bodies or steps have names that begin or end in a space. SolidCraft drops such a space, so a later step didn't find the name, and no design was saved. If two names would be the same without it, one gets a number.

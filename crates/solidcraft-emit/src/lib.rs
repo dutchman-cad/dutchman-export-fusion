@@ -1250,6 +1250,57 @@ fn spline_command(spline: &Value, what: &str) -> Result<Value, String> {
     Ok(cmd(command, Value::Object(p)))
 }
 
+/// Spatial commands assign w1 and on themselves; they take no curve-id parameter.
+fn emit_sketch_3d(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
+    let name = need_str(item, "name", "sketch_3d")?;
+    out.push(cmd("sketch.create3d", json!({"name": name})));
+    let mut next = 1;
+    for curve in arr_of(item, "curves") {
+        if need_str(curve, "id", name)? != format!("w{next}") {
+            return Err(format!("{name}: 3D curve ids must follow command order"));
+        }
+        next += 1;
+        let (command, params) = match need_str(curve, "type", name)? {
+            "line" | "spline" => {
+                let points = need_val(curve, "points", name)?;
+                let count = points.as_array().map_or(0, Vec::len);
+                let line = str_of(curve, "type") == Some("line");
+                if (line && count != 2) || (!line && !(3..=500).contains(&count)) {
+                    return Err(format!("{name}: invalid 3D control point count"));
+                }
+                (
+                    if line {
+                        "sketch.line3d"
+                    } else {
+                        "sketch.spline3d.control_point"
+                    },
+                    json!({"points": points}),
+                )
+            }
+            "arc" => (
+                "sketch.arc3d",
+                json!({"start": need_val(curve, "start", name)?,
+                    "through": need_val(curve, "through", name)?,
+                    "end": need_val(curve, "end", name)?}),
+            ),
+            other => return Err(format!("{name}: unsupported 3D curve {other}")),
+        };
+        out.push(cmd(command, params));
+    }
+    for point in arr_of(item, "points") {
+        if need_str(point, "id", name)? != format!("w{next}") {
+            return Err(format!("{name}: 3D point ids must follow command order"));
+        }
+        next += 1;
+        out.push(cmd(
+            "sketch.point3d",
+            json!({"point": need_val(point, "position", name)?}),
+        ));
+    }
+    out.push(cmd("sketch.finish", json!({})));
+    Ok(())
+}
+
 fn emit_sketch(
     item: &Value,
     parameters: &[Value],
@@ -3905,7 +3956,12 @@ fn emit_assembly(
                         } else {
                             source_commands
                                 .iter()
-                                .filter(|command| command["command"] == "sketch.create")
+                                .filter(|command| {
+                                    matches!(
+                                        command["command"].as_str(),
+                                        Some("sketch.create" | "sketch.create3d")
+                                    )
+                                })
                                 .filter_map(|command| command["params"]["name"].as_str())
                                 .map(|name| qualified(&name.to_owned()))
                                 .collect()
@@ -4376,7 +4432,7 @@ fn renamed_sketches(timeline: &[Value], bodies: &[Value]) -> HashMap<usize, Valu
     /// The sketch names in an item, each with its JSON pointer.
     fn sketch_names(item: &Value) -> Vec<(String, &str)> {
         match str_of(item, "kind") {
-            Some("sketch") => str_of(item, "name")
+            Some("sketch" | "sketch_3d") => str_of(item, "name")
                 .map(|name| ("/name".to_owned(), name))
                 .into_iter()
                 .collect(),
@@ -4393,7 +4449,12 @@ fn renamed_sketches(timeline: &[Value], bodies: &[Value]) -> HashMap<usize, Valu
     // Names given so far. The other features keep theirs, so those come first.
     let mut given: HashSet<&str> = timeline
         .iter()
-        .filter(|item| !matches!(str_of(item, "kind"), Some("sketch" | "base_wire")))
+        .filter(|item| {
+            !matches!(
+                str_of(item, "kind"),
+                Some("sketch" | "sketch_3d" | "base_wire")
+            )
+        })
         .filter_map(|item| str_of(item, "name"))
         .collect();
     // A new name must not be one that a later sketch has of its own either.
@@ -4441,14 +4502,19 @@ fn hidden_sketches(
 ) -> Vec<String> {
     let created: HashSet<&str> = commands
         .iter()
-        .filter(|command| command["command"] == "sketch.create")
+        .filter(|command| {
+            matches!(
+                command["command"].as_str(),
+                Some("sketch.create" | "sketch.create3d")
+            )
+        })
         .filter_map(|command| command["params"]["name"].as_str())
         .collect();
     timeline
         .iter()
         .enumerate()
         .map(|(index, item)| renamed.get(&index).unwrap_or(item))
-        .filter(|item| str_of(item, "kind") == Some("sketch"))
+        .filter(|item| matches!(str_of(item, "kind"), Some("sketch" | "sketch_3d")))
         .filter(|item| item["visible"].as_bool() == Some(false))
         .filter_map(|item| str_of(item, "name"))
         .filter(|name| created.contains(name))
@@ -4533,7 +4599,12 @@ pub const KEEP_BEFORE: &str = "keep_before";
 /// The sketches of `timeline`, and its steps before the one that the command name `step` stands
 /// for. Empty where there is nothing to keep. The names are those of the kept steps.
 fn history_before(timeline: &[Value], step: &str) -> (Vec<Value>, Vec<String>) {
-    let sketch = |item: &Value| matches!(str_of(item, "kind"), Some("sketch" | "base_wire"));
+    let sketch = |item: &Value| {
+        matches!(
+            str_of(item, "kind"),
+            Some("sketch" | "sketch_3d" | "base_wire")
+        )
+    };
     // A part's commands carry its component's name, as in `Fillet1 (Block)`.
     let stop = timeline
         .iter()
@@ -4617,7 +4688,7 @@ fn stored_part(model: &Value, reason: &str) -> Result<(Emitted, Kept), String> {
             let (history, steps) = history_before(timeline, step);
             let sketches = history
                 .iter()
-                .filter(|item| str_of(item, "kind") == Some("sketch"))
+                .filter(|item| matches!(str_of(item, "kind"), Some("sketch" | "sketch_3d")))
                 .count();
             if history.is_empty() {
                 continue;
@@ -4871,8 +4942,12 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
         let result = (|| -> Result<(), String> {
             validate_region_selection(item)?;
             match kind {
-                "sketch" => {
-                    emit_sketch(item, arr_of(model, "parameters"), &mut commands, &mut infos)?;
+                "sketch" | "sketch_3d" => {
+                    if kind == "sketch_3d" {
+                        emit_sketch_3d(item, &mut commands)?;
+                    } else {
+                        emit_sketch(item, arr_of(model, "parameters"), &mut commands, &mut infos)?;
+                    }
                     if let Some(id) = str_of(item, "id") {
                         sketches.insert(id.to_string(), name.to_string());
                     }
@@ -5525,7 +5600,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             // These make no solid; a feature that needed one of them is refused itself.
             body_lost |= !matches!(
                 kind,
-                "sketch" | "construction_plane" | "base_wire" | "base_mesh"
+                "sketch" | "sketch_3d" | "construction_plane" | "base_wire" | "base_mesh"
             );
             first_skip.get_or_insert(skip);
         } else {
@@ -8209,5 +8284,62 @@ mod extent_offset_tests {
         assert_eq!(params["taper2"], json!(2.0));
         assert!(params.get("direction").is_none() && params.get("distance").is_none());
         assert!(two_ends(-5.0).unwrap_err().contains("positive distance"));
+    }
+
+    #[test]
+    fn spatial_sketch_commands_use_only_supported_parameters() {
+        let item = json!({"name":"Path", "curves":[
+            {"id":"w1", "type":"line", "points":[[0,0,0],[0,0,10]]},
+            {"id":"w2", "type":"arc", "start":[0,0,10], "through":[1,0,11], "end":[2,0,10]},
+            {"id":"w3", "type":"spline", "points":[[2,0,10],[3,0,11],[4,1,12],[5,2,13]]}
+        ], "points":[{"id":"w4", "position":[7,8,9]}]});
+        let mut out = Vec::new();
+        emit_sketch_3d(&item, &mut out).unwrap();
+        assert_eq!(
+            out,
+            vec![
+                cmd("sketch.create3d", json!({"name":"Path"})),
+                cmd("sketch.line3d", json!({"points":[[0,0,0],[0,0,10]]})),
+                cmd(
+                    "sketch.arc3d",
+                    json!({"start":[0,0,10], "through":[1,0,11], "end":[2,0,10]})
+                ),
+                cmd(
+                    "sketch.spline3d.control_point",
+                    json!({"points":[[2,0,10],[3,0,11],[4,1,12],[5,2,13]]})
+                ),
+                cmd("sketch.point3d", json!({"point":[7,8,9]})),
+                cmd("sketch.finish", json!({})),
+            ]
+        );
+    }
+
+    #[test]
+    fn spatial_ids_and_line_point_counts_are_checked() {
+        for curve in [
+            json!({"id":"w2", "type":"line", "points":[[0,0,0],[1,1,1]]}),
+            json!({"id":"w1", "type":"line", "points":[[0,0,0],[1,1,1],[2,2,2]]}),
+            json!({"id":"w1", "type":"circle", "points":[[0,0,0],[1,1,1]]}),
+        ] {
+            let item = json!({"name":"Path", "curves":[curve], "points":[]});
+            assert!(emit_sketch_3d(&item, &mut Vec::new()).is_err());
+        }
+    }
+
+    #[test]
+    fn spatial_sketch_visibility_and_suppression_use_the_normal_lifecycle() {
+        let mut model: Value =
+            serde_json::from_str(include_str!("../../../tests/models/sweep_3d.json")).unwrap();
+        model["timeline"][1]["visible"] = json!(false);
+        let emitted = emit(&model).unwrap();
+        assert_eq!(emitted.hidden_sketches, vec!["Path"]);
+        model["timeline"][1]["suppressed"] = json!(true);
+        model["timeline"][2]["suppressed"] = json!(true);
+        let emitted = emit(&model).unwrap();
+        assert!(!emitted.script["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["command"] == "sketch.create3d"));
     }
 }

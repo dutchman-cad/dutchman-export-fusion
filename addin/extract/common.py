@@ -188,6 +188,9 @@ class Context:
         # the ids whose place can't follow a formula, because a step measured from there to the model
         self.still_sketches = set()
         self.entity_ids = {}
+        # Curves that leave their sketch's plane, token -> (row id, curve id). Apart from entity_ids, so
+        # that only a path can use one: such a curve never bounds a flat profile.
+        self.spatial_curves = {}
         # Entity token of a sketch curve that isn't exported -> why not.
         self.curve_refusals = {}
         # (timeline id, curve id) of a line shorter than a corner is wide -> (its length in mm,
@@ -244,6 +247,15 @@ class Context:
         self.shapes = {}
         # How many STEP files this reading wrote.
         self.step_files = 0
+
+    def path_curve(self, curve):
+        """(sketch row id, curve id) of a curve that a path or rail follows, flat or not."""
+        spatial = self.resolve(self.spatial_curves, curve)
+        if spatial is not None:
+            return spatial
+        parent = getattr(curve, "parentSketch", None)
+        return (self.resolve(self.sketch_ids, parent) if parent is not None else None,
+                self.resolve(self.entity_ids, curve))
 
     def resolve(self, mapping, entity):
         for candidate in (entity, getattr(entity, "nativeObject", None)):

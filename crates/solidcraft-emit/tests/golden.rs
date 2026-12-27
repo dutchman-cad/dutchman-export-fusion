@@ -3861,3 +3861,8 @@ fn regions_that_share_their_outer_curves_are_picked_by_their_points() {
     assert!(params["profiles"][2].get("loops").is_some());
     assert_eq!(params["exact_regions"], true);
 }
+
+#[test]
+fn spatial_sweep_matches_golden() {
+    check("sweep_3d");
+}

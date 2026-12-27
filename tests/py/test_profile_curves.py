@@ -321,7 +321,6 @@ def test_equal_weights_above_degree_two_are_the_same_curve_without_them():
     (dict(degree=10), 'its degree is 10'),
     (dict(isRational=True, weights=[1, 2, 2, 1]), 'its weights differ at degree 3'),
     (dict(isRational=True, weights=[]), "doesn't give one positive weight"),
-    (dict(controlPoints=[pt(0, 0), pt(0, 1, 1), pt(2, 1), pt(2, 0)]), 'off the sketch plane'),
     (dict(end=(1, .75)), 'it is a part of that curve'),
 ])
 def test_a_refused_fixed_spline_says_what_is_missing(changes, missing):
@@ -330,6 +329,15 @@ def test_a_refused_fixed_spline_says_what_is_missing(changes, missing):
     assert extrude['kind'] == 'unsupported'
     assert 'Projected (SketchFixedSpline): no exact SolidCraft' in extrude['reason']
     assert missing in extrude['reason']
+
+
+def test_a_curve_that_leaves_the_plane_never_bounds_a_profile():
+    curve = fixed_curve(controlPoints=[pt(0, 0), pt(0, 1, 1), pt(2, 1), pt(2, 0)])
+    flat, spatial, extrude = fixed_model(curve)['timeline']
+    assert 'splines' not in flat
+    assert [c['type'] for c in spatial['curves']] == ['spline']
+    assert extrude['kind'] == 'unsupported'
+    assert "it leaves the sketch plane, so it can't bound a flat profile" in extrude['reason']
 
 
 def read_sketch(sketch):
