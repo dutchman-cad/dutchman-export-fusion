@@ -2907,6 +2907,13 @@ def settle_rounding(entry, bodies, ctx=None):
             "note": "shared edges placed on this part are tried only when the rebuilt body matches",
             "steps": [candidate]})
         known.append(candidate)
+        if len(candidate.get("edge_sets", ())) > 1:
+            # It explains a round that every reading with one radius leaves out. Those can't match, and a later
+            # step would stop at the sharp edge without another way of this one being tried. So it comes first.
+            way = entry["other_ways"].pop()
+            way["steps"] = [own]
+            entry.update({key: candidate[key] for key in fields if key in candidate})
+            entry["other_ways"].insert(0, way)
 
 
 def _rounding_readings(entry, bodies, ctx=None):

@@ -425,6 +425,26 @@ def test_listed_edges_are_offered_as_trials_when_the_new_surface_is_unexplained(
         assert any(points(row) == [[20, 30, 10]] for row in candidates)
 
 
+def test_a_radius_that_fusion_does_not_list_for_this_part_is_measured():
+    # Two edges are rounded with 2.5 mm, and Fusion's list states that. The third has 4 mm, from a set whose
+    # edges Fusion lists for another component only. Without it, the next step finds a sharp edge there.
+    before = prism(BOX)
+    after = evaluated(prism(*cut(BOX, {0: (.4, .4), 2: (.25, .25), 3: (.25, .25)}, rounded=True)))
+    *_, (row, certain) = additional(before, after)
+    assert not certain and not row['tangent_chain']
+    assert [round(each['radius_mm'], 6) for each in row['edge_sets']] == [2.5, 4]
+    assert [[[round(v, 6) for v in edge['point']] for edge in each['edges']] for each in row['edge_sets']] == [
+        [[20, 30, 10], [20, 0, 10]], [[20, 0, 0]]]
+    entry = features.find_rounding(rounding_feature('fillet'), 't5', 'Step1', 'fillet', [before])
+    features.settle_rounding(entry, [after], NS(tries=lambda *args: True))
+    # The converter stops at a later step then, so this reading comes before the ones that lack a round.
+    assert {key: entry[key] for key in row} == row
+    assert all(len(way['steps'][0]['edge_sets']) == 1 for way in entry.get('other_ways', []))
+    # One radius alone gives no such reading.
+    alone = evaluated(prism(*cut(BOX, {2: (.25, .25)}, rounded=True)))
+    assert all(len(each['edge_sets']) == 1 for each, _ in additional(before, alone))
+
+
 def test_new_readings_follow_all_older_readings(monkeypatch):
     # Order and row identity matter: the converter tries readings in this order.
     before, after = prism(BOX), evaluated(prism(*cut(BOX, {2: (.25, .25)}, rounded=True)))

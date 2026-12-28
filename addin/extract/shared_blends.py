@@ -208,6 +208,28 @@ def _placed(curves, was):
     return found
 
 
+def _radii(before, after, size):
+    """A reading with every radius that the new rounds show, when there are more than the stated `size`.
+
+    Fusion lists a step's edges, and with them its sets, for one component only. So a step can round other
+    edges of this part with a radius that it doesn't state. Each new face has to be explained."""
+    picks = []
+    for name, was in before.items():
+        own, _ = blend._picked_edges(was, after[name], name, "fillet", None)
+        blend._check_away(was, after[name], name, own)
+        picks.extend(own)
+    groups = [(size, [])]
+    for pick in picks:
+        group = next((edges for radius, edges in groups if abs(radius - pick.size) <= blend._FIT), None)
+        if group is None:
+            groups.append((pick.size, group := []))
+        group.append(pick.edge.samples[2])
+    if len(groups) < 2 or not groups[0][1]:
+        return None  # one radius explains them
+    return {"edge_sets": [_row(points, "fillet", radius)["edge_sets"][0] for radius, points in groups],
+            "tangent_chain": False}
+
+
 def readings(before, bodies, size, kind, listed=((), False)):
     """(fields, proof) readings, or a face/edge-specific refusal. Hints are always trials."""
     after = blend._bodies(SimpleNamespace(bRepBodies=bodies), True, False)
@@ -234,6 +256,13 @@ def readings(before, bodies, size, kind, listed=((), False)):
                 row = (_row(placed, kind, size, chain), False)
                 if row[0] not in [r for r, _ in rows]:
                     rows.append(row)
+    if kind == "fillet":
+        try:
+            row = _radii(before, after, size)
+        except _FAILED:
+            row = None  # some new face has no edge that explains it
+        if row:
+            rows.append((row, False))
     if not rows:
         if problem is not None:
             raise Unsupported(str(problem))
