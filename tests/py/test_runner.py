@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 from types import SimpleNamespace as NS
 
 from extract import runner
@@ -556,6 +557,19 @@ def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
     save = lambda: runner.save_design(script, fake_run, {}, lambda name: None, [str(cli)])  # noqa: E731
     assert save() == (str(tmp_path / "part.sc"), "SolidCraft 0.66.0 built it.")
     assert save() == (str(tmp_path / "part (2).sc"), "SolidCraft 0.66.0 built it.")
+
+
+def test_a_design_with_many_steps_says_which_solidcraft_it_needs(tmp_path):
+    def saved(steps):
+        path = str(tmp_path / f"{steps}.sc")
+        with zipfile.ZipFile(path, "w") as design:
+            design.writestr("document.json", json.dumps({"features": [{"type": "box"}] * steps}))
+        return runner._built("SolidCraft 0.75.0", path)
+
+    assert saved(399) == "SolidCraft 0.75.0 built it."
+    assert saved(1065) == (
+        "SolidCraft 0.75.0 built it. The design has 1,065 steps in SolidCraft. With 400 or more, open it only in the "
+        "version that saved it or a newer one: an older one can lose steps.")
 
 
 def test_a_design_solidcraft_cannot_build_says_why(tmp_path):

@@ -27,7 +27,8 @@ Every step also has these limits:
 - "Open linked designs" in the last column is the question the add-in asks when a design has
   linked parts. Answer Yes to read those steps.
 
-The exporter needs SolidCraft 0.62 or newer.
+The exporter needs SolidCraft 0.62 or newer. A design with 400 steps or more needs the SolidCraft
+version that saved it, or a newer one.
 
 When a face offset beside chamfers or rounds can't be proven, it can be tried with the picked wall
 alone, then with separate offsets of the chamfers by their measured distances. A round whose travel

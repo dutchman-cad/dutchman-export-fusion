@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import traceback
+import zipfile
 from types import SimpleNamespace
 
 from . import progress
@@ -237,7 +238,7 @@ def _save_hiding(cli, name, script, script_path, path, runner):
             hides.append({"command": "browser.visibility", "params": {
                 "paths": [[occurrence(index)] for index in visibility["placements"]], "visible": False}})
         if not hides:
-            return path, name + " built it."
+            return path, _built(name, path)
         with open(path, "rb") as source:
             shown = source.read()
         # Saved under the same name, because SolidCraft names the design after its file.
@@ -251,7 +252,24 @@ def _save_hiding(cli, name, script, script_path, path, runner):
         failed, why = True, [str(error)]
     if failed:
         return path, name + " built it, but parts that are hidden in Fusion are shown: " + (why[0] if why else "it gave no reason")
-    return path, name + " built it."
+    return path, _built(name, path)
+
+
+MANY_STEPS = 400  # from here on, older SolidCraft versions can't read the names of picked faces and edges
+
+
+def _built(name, path):
+    """The sentence for a saved design. One with many steps loses steps in a SolidCraft older than the one that saved it."""
+    said = name + " built it."
+    try:
+        with zipfile.ZipFile(path) as design:
+            steps = len(json.loads(design.read("document.json"))["features"])
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+        return said
+    if steps < MANY_STEPS:
+        return said
+    return said + (f" The design has {steps:,} steps in SolidCraft. With {MANY_STEPS} or more, open it only in the version "
+                   "that saved it or a newer one: an older one can lose steps.")
 
 
 def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.which, installed=None):
@@ -284,12 +302,12 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
         if supports_paths:
             return _save_hiding(cli, name, script, script_path, path, runner)
         if _take_checked(cli, script_path, path, script.get("commands")):
-            return path, name + " built it."
+            return path, _built(name, path)
         done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner, folder)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         return None, name + " could not apply visibility: %s. Export again after checking SolidCraft." % error
     if done.returncode == 0 and os.path.isfile(path):
-        return path, name + " built it."
+        return path, _built(name, path)
     why = (done.stderr or "").strip().splitlines()
     return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
 

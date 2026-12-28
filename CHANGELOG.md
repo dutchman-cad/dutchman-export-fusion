@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Say in the result window when the saved design has 400 steps or more. Such a design needs the SolidCraft version that saved it, or a newer one: an older one can lose steps.
 - Try every radius that the new rounds of a part show, when a fillet stands in another component. Fusion then lists only the sets with edges there, so a second radius was left out, and the next step stopped at a sharp edge. Kept only when the rebuilt part matches.
 - Read parts again after SolidCraft refused a step also in a design whose first check takes long. That may add 30 minutes, or three times the first check if that is more. Before, a check of more than 30 minutes left no time for it.
 - Leave out the first sketch of an extrude whose outline is then taken from the faces it left. Both had one id, and the unused one was shown in the saved design although Fusion hides it.
