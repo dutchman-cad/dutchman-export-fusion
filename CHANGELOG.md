@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Read parts again after SolidCraft refused a step also in a design whose first check takes long. That may add 30 minutes, or three times the first check if that is more. Before, a check of more than 30 minutes left no time for it.
+- Leave out the first sketch of an extrude whose outline is then taken from the faces it left. Both had one id, and the unused one was shown in the saved design although Fusion hides it.
 - Give SolidCraft's error as the reason for a step, without its warnings. They were about other bodies and stood in front of the error.
 - Name the pieces of a split also when Fusion can't tell which points lie outside a piece, by a point beside the other pieces' boxes. The split was refused, and the steps around it became a stored shape.
 - Find each hole that a thread resized by its axis. When Fusion listed several holes in another order after the step, the thread was refused, and the steps before it became a stored shape.

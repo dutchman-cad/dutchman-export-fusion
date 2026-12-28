@@ -70,6 +70,20 @@ def test_first_reading_keeps_refusal(monkeypatch):
     assert tried == [('Step', 'original refusal')]
 
 
+def test_the_outline_from_the_faces_replaces_the_sketch_read_before_it():
+    from extract import model
+    ctx = NS(sketch_entries={})
+    rows = [dict(id='t1', kind='sketch', name='Sketch1'), dict(id='t5', kind='extrude', sketch='t1')]
+    timeline = list(rows)
+    model._append_sketch(timeline, dict(id='t6_profile', kind='sketch', name='Sketch1',
+                                        _more_sketches=[dict(id='t6_profile_3d', kind='sketch_3d')]), ctx)
+    faces = dict(id='t6_profile', kind='sketch', name='Model face profile', visible=False)
+    model._append_sketch(timeline, faces, ctx)
+    # Two sketches under one id left the first in the saved design, shown although Fusion hides it.
+    assert timeline == [*rows, faces]
+    assert ctx.sketch_entries['t6_profile'] is faces
+
+
 def test_no_reading_uses_no_try(monkeypatch):
     def fail(*args):
         raise Unsupported("its side faces don't fit the profile")

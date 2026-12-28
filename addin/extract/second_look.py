@@ -31,6 +31,9 @@ GUESSES = 2
 # long as the longest one so far, and doesn't begin when it wouldn't end in time. The window shows what is
 # being done, and Cancel keeps the best result.
 SECONDS = 1800.0
+# A design whose first run alone takes that long would never get a second look, so it may always add this
+# many times its first run.
+FIRST_RUNS = 3
 
 
 def _number(step):
@@ -229,6 +232,11 @@ def _reading(count):
             else "Reading 1 part again without the steps that SolidCraft refused")
 
 
+def _limit(took):
+    """The seconds that reading parts again may add to an export whose first run lasted `took`."""
+    return max(SECONDS, FIRST_RUNS * took)
+
+
 def look_again(result, model, source, again, complete, took=0.0, clock=time.monotonic):
     """Read parts again while that can bring back steps, and keep the best result.
 
@@ -236,7 +244,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
     model as it was read from Fusion, before that run. `again` reads parts (see runner.reading_again), and
     `complete` runs the converter on a model beside another script path. It gives `validated`, `messages`,
     and `model`, or None when the converter failed. Its first run lasted `took` seconds."""
-    began = clock()
+    began, limit = clock(), _limit(took)
     told = progress.current()
     told.check()  # a click during the first run still cancels the export
     script = result["script_path"]
@@ -256,7 +264,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
             for (key, ask), record in zip(asks.items(), active):
                 record["part"] = key
                 ask["try_ids"] = [record["id"]]
-            if clock() - began + took > SECONDS:
+            if clock() - began + took > limit:
                 try_log.finish(active, "not reached", "checking this design once more would take too long")
                 notes.append("Info: parts weren't read again without the steps that SolidCraft refused, because "
                              "checking this design once more would take too long")

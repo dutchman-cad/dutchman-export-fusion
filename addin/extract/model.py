@@ -258,7 +258,12 @@ def _settle_primitive(timeline, obj, marker, component, entry, operand, read_onl
 
 
 def _append_sketch(timeline, row, ctx):
+    """Add a sketch. One that a step already has under this id was read first and is out of use: an extrude
+    can have its profile's sketch, and then take its outline from the faces it left."""
     more = row.pop("_more_sketches", [])
+    unused = {row["id"], row["id"] + "_3d"}
+    timeline[:] = [old for old in timeline
+                   if old.get("kind") not in ("sketch", "sketch_3d") or old.get("id") not in unused]
     timeline.append(row)
     ctx.sketch_entries[row["id"]] = row
     for extra in more:

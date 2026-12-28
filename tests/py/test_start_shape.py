@@ -1584,12 +1584,18 @@ def test_a_trial_that_would_keep_no_more_steps_than_the_part_is_not_built_again(
 
 def test_a_design_that_takes_long_to_check_is_not_read_again(looked, monkeypatch):
     from extract import second_look
-    monkeypatch.setattr(second_look, 'SECONDS', -1.0)
+    monkeypatch.setattr(second_look, '_limit', lambda took: -1.0)
     converter = Converter(refused=['Round3'])
     made = looked(converter)
     assert made.steps == [] and len(converter.models) == 1
     assert ("Info: parts weren't read again without the steps that SolidCraft refused, because checking this design "
             'once more would take too long') in made.model['warnings']
+
+
+def test_a_design_with_a_long_first_run_still_gets_a_second_look():
+    from extract import second_look
+    # A run of 78 minutes had no time left for a second look, whatever that could have brought back.
+    assert [second_look._limit(took) for took in (0, 60, 600, 4692)] == [1800, 1800, 1800, 14076]
 
 
 def test_the_converter_runs_only_so_often(looked, monkeypatch):
@@ -2997,7 +3003,7 @@ def test_every_started_try_survives_the_whole_flow(looked, monkeypatch, refused,
     monkeypatch.setattr(try_log, 'start', counted)
     unproven(monkeypatch, 'Round5')
     if limit:
-        monkeypatch.setattr(second_look, 'SECONDS', -1)
+        monkeypatch.setattr(second_look, '_limit', lambda took: -1)
     made = looked(Converter(refused=refused, differs=differs, spoiled=spoiled))
     records = made.model['check']['tries']
     assert len(started) == len(records) > 0
