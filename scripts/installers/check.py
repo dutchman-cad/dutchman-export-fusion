@@ -166,7 +166,7 @@ def check_macos(installer, archive, scratch):
                 run("screencapture", "-x", "-l", window, picture)
                 if not picture.is_file():
                     raise ValueError("capture did not produce a picture")
-            report.write_text("DMG window: captured in light and dark; inspect both pictures.\n")
+            report.write_text("DMG window: captured in light and dark; inspect both pictures. A build machine's Finder may leave out the background: look at the image on a real Mac, too.\n")
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             report.write_text("DMG window screenshot unavailable on this runner: " + str(error) + "\n")
     finally:

@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -33,6 +34,12 @@ def render(output):
         name = f"icon-{size}.png"
         image("icon.svg", size, size, name)
         pngs.append((size, output / name))
+    # Older librsvg drops a shape whose effect it doesn't know, without a word: the plate must be there.
+    plate = subprocess.run([convert, str(output / "icon-1024.png"), "-format", "%[pixel:p{512,180}]", "info:"],
+                           check=True, capture_output=True, text=True).stdout
+    numbers = [float(n) for n in re.findall(r"[0-9.]+", plate)]
+    if not plate.startswith(("srgb", "gray")) or min(numbers) < 0.9:
+        raise RuntimeError("the icon's white plate is missing: " + plate)
     # ICO supports PNG entries. The Mac build makes its icon file from the same PNGs.
     entries = [(size, path.read_bytes()) for size, path in pngs if size <= 256]
     offset = 6 + 16 * len(entries)

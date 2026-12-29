@@ -49,7 +49,7 @@ def build(archive, version, artwork, output, work):
         run("swiftc", "-O", "-runtime-compatibility-version", "none", "-target", arch + "-apple-macos11.0", ROOT / "scripts/installers/Install.swift", "-o", binary)
         launchers.append(binary)
     run("lipo", "-create", *launchers, "-output", contents / "MacOS/Install")
-    # A complete set from Apple's own tool: macOS draws a gray plate around an icon with missing sizes.
+    # Apple's own tool: in a file made by hand, macOS garbled the smallest size.
     iconset = work / "installer.iconset"
     iconset.mkdir()
     for size in (16, 32, 128, 256, 512):
