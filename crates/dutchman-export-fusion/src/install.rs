@@ -179,6 +179,31 @@ mod tests {
     }
 
     #[test]
+    fn installs_command_icons_and_release_checker() {
+        let lane = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
+        fs::create_dir_all(&lane).unwrap();
+        let temp = tempfile::tempdir_in(lane).unwrap();
+        let target = install_into(temp.path(), b"executable").unwrap().path;
+        for command in ["export", "about"] {
+            for source in ["icon.svg", "icon-dark.svg"] {
+                let path = format!("resources/{command}/{source}");
+                let embedded = ADDIN.get_file(&path).unwrap();
+                assert_eq!(fs::read(target.join(&path)).unwrap(), embedded.contents());
+            }
+            for size in [16, 32, 64] {
+                for theme in ["", "-dark"] {
+                    for scale in ["", "@2x"] {
+                        let path = format!("resources/{command}/{size}x{size}{theme}{scale}.png");
+                        let embedded = ADDIN.get_file(&path).unwrap();
+                        assert_eq!(fs::read(target.join(&path)).unwrap(), embedded.contents());
+                    }
+                }
+            }
+        }
+        assert!(target.join("extract/new_version.py").is_file());
+    }
+
+    #[test]
     fn fresh_install_and_reinstall_report_the_outcome() {
         fs::create_dir_all(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane")).unwrap();
         let temp = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane"))

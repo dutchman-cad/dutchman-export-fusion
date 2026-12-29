@@ -93,11 +93,32 @@ The easiest way is from Dutchman, without a terminal: start Fusion once, then in
 (0.6.1 or newer) open **Settings** and choose **Install Fusion add-in**. Dutchman downloads the newest release, checks it
 against the release's checksums, and writes it into Fusion's AddIns folder.
 
-Without Dutchman, download the zip for your system from GitHub Releases and unzip it. Start Fusion once
-before the first install, so that its AddIns folder exists. Close Fusion before replacing
-an earlier add-in. Double-click **Install.command** on Mac or **Install.bat** on Windows
-in the unzipped folder. The window shows the result and stays open until you press Return
-or a key. An earlier add-in is replaced automatically. If macOS says "Install.command" Not Opened, open **System Settings > Privacy & Security**, choose **Open Anyway** for Install.command, then double-click it again. The first time, macOS may ask whether Terminal may access files in your Downloads folder: choose **Allow**. If the window says macOS did not let Terminal read the folder, move the unzipped folder into your home folder and double-click Install.command there, or turn on **Downloads Folder** for Terminal in **System Settings > Privacy & Security > Files & Folders**. If Windows shows **Open File - Security Warning** for Install.bat ("The publisher could not be verified"), choose **Run**.
+Without Dutchman, use the installer for your system from
+[Releases](https://github.com/dutchman-cad/dutchman-export-fusion/releases). Start Fusion once
+before the first install so that its API folder exists.
+
+- **Windows:** double-click `dutchman-export-fusion-<version>-windows-setup.exe`.
+  It installs for your account without administrator rights. If SmartScreen says **Windows protected
+  your PC**, check that you downloaded it from this project's release, then choose **More info > Run anyway**.
+  An earlier add-in is replaced. To remove it later, use **Settings > Apps > Installed apps > Dutchman Export > Uninstall**;
+  only this add-in is removed.
+- **Mac (Apple silicon and Intel):** open `dutchman-export-fusion-<version>-macos.dmg`, then
+  double-click **Install Dutchman Export.app** inside it. This installs a Fusion add-in; there is
+  nothing to drag into Applications.
+  If macOS blocks the first open, click **Done**, open **System Settings > Privacy & Security**,
+  scroll to **Security**, and choose **Open Anyway** for this installer. Authenticate and confirm
+  **Open Anyway** when asked. Double-click the installer again if needed. Eject the image after installing.
+
+After installing, start Fusion again, then choose **Utilities > Add-Ins > Export to SolidCraft...**.
+If Fusion is running during a Windows install, the wizard offers to continue; it never closes Fusion.
+Close Fusion yourself before replacing an add-in in use.
+
+The zip is the fallback. Download the zip for your system and unzip it. Double-click
+**Install.command** on Mac or **Install.bat** on Windows in the unzipped folder. The window shows
+its result and stays open until you press Return or a key. If macOS blocks Install.command, use
+**System Settings > Privacy & Security > Open Anyway**. Allow Terminal to read Downloads if asked;
+if it can't read the folder, move the unzipped folder into your home folder. If Windows shows
+**Open File - Security Warning**, check that the file came from this project's release. Then choose **Run**.
 
 For the terminal fallback, run these commands from the unzipped folder:
 
@@ -105,8 +126,8 @@ For the terminal fallback, run these commands from the unzipped folder:
 - **Mac** (Terminal): `bash Install.command`
 
 On Mac, the installer runs a copy of the program from a temporary folder, so it never changes
-the unzipped download folder: macOS may not let Terminal write in Downloads. The program isn't
-signed by Apple, and macOS stops the downloaded copy otherwise. Check the zip against
+the unzipped download folder: macOS may not let Terminal write in Downloads,
+and it stops a program that still has its download mark. Check the zip against
 `SHA256SUMS` first.
 
 This puts the add-in and its program in Fusion's AddIns folder, replacing an older version:
@@ -116,9 +137,10 @@ This puts the add-in and its program in Fusion's AddIns folder, replacing an old
 
 Use `--app-dir DIR` to choose another AddIns folder. With `--json` the command prints
 `{"installed":true,"path":...}` or `{"installed":false,"reason":...}`. To uninstall, stop the
-add-in in Fusion first. Then delete its `DutchmanExport` folder.
+add-in in Fusion first. Then delete its `DutchmanExport` folder (or use Installed apps for the Windows setup).
 
-The macOS archive targets Apple silicon; the Linux and Windows archives target x86-64.
+The Mac program in the zip and in the disk image runs on Apple silicon and on Intel.
+The Linux and Windows archives target x86-64.
 Fusion itself runs on Windows and macOS; the Linux program is for batch emission and
 validation. For batch conversion outside Fusion, run
 `dutchman-export-fusion emit design.model.json -o design.solidcraft.json`.

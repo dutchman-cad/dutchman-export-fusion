@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- The same mark drawn for 16 pixels: one sail and the hull, no lattice. Derived from the Apache-2.0 Dutchman app mark. -->
+  <rect x=".5" y=".5" width="15" height="15" rx="3" fill="#FFFFFF" stroke="#899D96"/>
+  <path d="M2 3h5v6H2z" fill="#1F7A6A"/>
+  <path d="M7.5 2v8" stroke="#0E1A24" stroke-width="1"/>
+  <path d="M8 3h5L8 7.5z" fill="#1F7A6A"/>
+  <path d="M2 10h9l-1.5 3h-6z" fill="#0E1A24"/>
+  <circle cx="10.5" cy="11.5" r="4.5" fill="#1F7A6A" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M7.5 11.5h6M11 9l2.5 2.5L11 14" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

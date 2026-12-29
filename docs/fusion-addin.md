@@ -1,0 +1,32 @@
+# The add-in in Fusion
+
+After installation, restart Fusion: the add-in loads on startup by default. To use
+it immediately, open **Utilities > Add-Ins** and run **DutchmanExport** once.
+The same panel has **Export to SolidCraft...** and **About Dutchman Export...**.
+
+About shows the installed version from the manifest, the Apache-2.0 license,
+the project page, and what leaves this computer. Designs are never sent. By
+default, a background thread asks GitHub for the newest release at most once a
+day, with a three-second network timeout. It sends only the fixed add-in name;
+GitHub also receives the connection's IP address. No design data, file paths,
+installed version, or user identifiers are included in the request.
+
+Choose **Yes** at the question in About to switch the daily check off (or back
+on). The preference and a small cached answer live in
+`dutchman-export-fusion/new-version.json` beside your other application settings:
+under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS, or
+`$XDG_CONFIG_HOME` (otherwise `~/.config`) elsewhere. Updating the add-in does
+not replace this file. A failed request counts toward the daily limit too.
+
+When a cached answer names a newer final release, the export summary
+shows it beside the installed one, with how to update. So does About. Choose **Yes** at **Open the release
+page?** to open it in your browser. If you installed through Dutchman, update
+there; otherwise download from the release page. An unavailable answer or a
+prerelease produces no notice. After an export the question comes once for each
+version; About always asks it. The export never waits for the answer; a reply
+that arrives after its summary appears is available in About or the next export.
+
+If a required add-in file is missing or the add-in cannot find Fusion's panel,
+the startup message explains how to reinstall. If the
+export program is missing, the export still saves the model. It says how to
+restore the program.
