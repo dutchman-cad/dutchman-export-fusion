@@ -23,7 +23,8 @@ Its own icon, installation record, and uninstaller live in
 `%LOCALAPPDATA%\DutchmanExportInstaller`. The Installed apps entry has the publisher, release
 version, icon, and an estimated size including the payload. Uninstall uses the saved payload path,
 removes this add-in only, and lets the installer engine remove its own support files and entry.
-Fusion is never closed. A running-process check prompts before continuing.
+Fusion is never closed. A running-process check prompts before continuing. When Dutchman or the zip
+updates the add-in later, the add-in corrects the version in that entry at its next start.
 
 For CI only, `/PROFILE=<absolute scratch folder>` redirects both the Roaming payload and Local
 support directories. The check never substitutes a real Fusion profile. It checks a missing profile,

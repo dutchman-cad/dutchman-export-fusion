@@ -1,5 +1,6 @@
 """Release checks use stand-in replies only; no network and no Fusion."""
 
+import contextlib
 import json
 import threading
 from types import SimpleNamespace as NS
@@ -227,3 +228,32 @@ def test_a_waiting_settings_write_does_not_block_cached_notice(tmp_path, threads
 @pytest.mark.parametrize("text", ["0.1", "0.1.0+bad..bits", "0.1.0-preview..2", "01.1.0", "9" * 300 + ".1.0"])
 def test_malformed_version_numbers_are_ignored(text):
     assert nv.version_number(text) is None
+
+
+class Registry:
+    """The few names of winreg that the add-in uses, over one entry or none."""
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ = "HKCU", 1, 2, "text"
+
+    def __init__(self, entry):
+        self.entry = entry
+
+    def OpenKey(self, root, path, reserved, access):
+        assert (root, path, access) == ("HKCU", nv.INSTALLED_APPS, 3)
+        if self.entry is None:
+            raise FileNotFoundError(path)
+        return contextlib.nullcontext(self.entry)
+
+    def QueryValueEx(self, key, name):
+        return key[name], self.REG_SZ
+
+    def SetValueEx(self, key, name, reserved, kind, value):
+        key[name] = value
+
+
+def test_installed_apps_shows_the_version_that_runs():
+    entry = {"DisplayVersion": "0.1.0", "Publisher": "Dutchman contributors"}
+    assert nv.refresh_installed_apps("0.1.1", Registry(entry))
+    assert entry["DisplayVersion"] == "0.1.1" and entry["Publisher"] == "Dutchman contributors"
+    assert not nv.refresh_installed_apps("0.1.1", Registry(entry))
+    missing = Registry(None)
+    assert not nv.refresh_installed_apps("0.1.1", missing) and missing.entry is None

@@ -217,7 +217,8 @@ def run(context):
     try:
         if _LOAD_ERROR:
             raise RuntimeError(_LOAD_ERROR)
-        new_version.installed_version()  # Identify a missing or broken manifest before registering.
+        version = new_version.installed_version()  # Identify a missing or broken manifest before registering.
+        new_version.refresh_installed_apps(version)
         panel = ui.allToolbarPanels.itemById(PANEL_ID)
         if panel is None:
             raise RuntimeError("Fusion's Add-Ins panel is missing. Switch to the Design workspace and start the add-in again.")

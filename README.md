@@ -137,7 +137,9 @@ This puts the add-in and its program in Fusion's AddIns folder, replacing an old
 
 Use `--app-dir DIR` to choose another AddIns folder. With `--json` the command prints
 `{"installed":true,"path":...}` or `{"installed":false,"reason":...}`. To uninstall, stop the
-add-in in Fusion first. Then delete its `DutchmanExport` folder (or use Installed apps for the Windows setup).
+add-in in Fusion first. Then delete its `DutchmanExport` folder (or use Installed apps for the Windows setup, which removes everything).
+The setting for the daily version check is a folder of its own that you can delete too:
+`%APPDATA%\dutchman-export-fusion` on Windows, `~/Library/Application Support/dutchman-export-fusion` on Mac.
 
 The Mac program in the zip and in the disk image runs on Apple silicon and on Intel.
 The Linux and Windows archives target x86-64.

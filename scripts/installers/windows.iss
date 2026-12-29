@@ -47,6 +47,9 @@ Filename: "{app}\install.ini"; Section: "Payload"; Key: "AddIns"; String: "{code
 [UninstallDelete]
 Type: files; Name: "{app}\install.ini"
 Type: filesandordirs; Name: "{code:AddinsDir}\DutchmanExport"
+Type: files; Name: "{code:SettingsDir}\new-version.json"
+Type: files; Name: "{code:SettingsDir}\new-version.tmp"
+Type: dirifempty; Name: "{code:SettingsDir}"
 
 [Code]
 var SavedAddins: String;
@@ -74,6 +77,15 @@ begin
   else
     Result := ExpandConstant('{userappdata}');
   Result := Result + '\Autodesk\Autodesk Fusion 360\API\AddIns';
+end;
+
+function SettingsDir(Param: String): String;
+begin
+  if Profile <> '' then
+    Result := Profile + '\Roaming'
+  else
+    Result := ExpandConstant('{userappdata}');
+  Result := Result + '\dutchman-export-fusion';
 end;
 
 function FusionRunning: Boolean;

@@ -16,7 +16,7 @@ on). The preference and a small cached answer live in
 `dutchman-export-fusion/new-version.json` beside your other application settings:
 under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS, or
 `$XDG_CONFIG_HOME` (otherwise `~/.config`) elsewhere. Updating the add-in does
-not replace this file. A failed request counts toward the daily limit too.
+not replace this file; uninstalling through Installed apps removes it. A failed request counts toward the daily limit too.
 
 When a cached answer names a newer final release, the export summary
 shows it beside the installed one, with how to update. So does About. Choose **Yes** at **Open the release

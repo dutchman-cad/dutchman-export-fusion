@@ -188,6 +188,29 @@ class Checker:
                     release["html_url"])
 
 
+# The Windows setup's entry in Installed apps, for this account only.
+INSTALLED_APPS = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DutchmanExportFusion_is1"
+
+
+def refresh_installed_apps(version, registry=None):
+    """True when the entry's version was corrected: Dutchman and the zip replace the add-in without the setup.
+
+    Never creates an entry, and never fails."""
+    try:
+        if registry is None:
+            if sys.platform != "win32":
+                return False
+            import winreg as registry
+        with registry.OpenKey(registry.HKEY_CURRENT_USER, INSTALLED_APPS, 0,
+                              registry.KEY_QUERY_VALUE | registry.KEY_SET_VALUE) as key:
+            if registry.QueryValueEx(key, "DisplayVersion")[0] == version:
+                return False
+            registry.SetValueEx(key, "DisplayVersion", 0, registry.REG_SZ, version)
+        return True
+    except Exception:
+        return False
+
+
 _checker = None
 
 
