@@ -1217,7 +1217,7 @@ fn run() -> Result<ExitCode, String> {
                         } else {
                             "Installed the add-in"
                         };
-                        println!("{action} at {}. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft... Not there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and press Run once.", outcome.path.display());
+                        println!("{action} at {}. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft... Not there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and turn on Run.", outcome.path.display());
                     }
                     Err(reason) => println!("Not installed: {reason}"),
                 }

@@ -1249,8 +1249,8 @@ def button(monkeypatch):
     from types import ModuleType
     core, fusion, adsk = ModuleType("adsk.core"), ModuleType("adsk.fusion"), ModuleType("adsk")
     core.CommandEventHandler = core.CommandCreatedEventHandler = type("Handler", (), {})
-    core.DialogResults = NS(DialogOK=0, DialogYes=2)
-    core.MessageBoxButtonTypes = NS(YesNoButtonType=3)
+    core.DialogResults = NS(DialogOK=0, DialogCancel=1, DialogYes=2, DialogNo=3)
+    core.MessageBoxButtonTypes = NS(YesNoButtonType=3, YesNoCancelButtonType=4)
     fusion.Design = NS(cast=lambda design: design)
     adsk.core, adsk.fusion, adsk.doEvents = core, fusion, lambda: None
     for name, module in (("adsk", adsk), ("adsk.core", core), ("adsk.fusion", fusion)):

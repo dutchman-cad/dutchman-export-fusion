@@ -111,7 +111,7 @@ before the first install so that its API folder exists.
 
 After installing, start Fusion again, then choose **Utilities > Add-Ins > Export to SolidCraft...**.
 If it isn't there, Fusion still has an earlier version's setting: open **Scripts and Add-Ins** in the same menu,
-select **DutchmanExport**, and press **Run** once. The add-in then asks whether to start with Fusion from now on.
+select **DutchmanExport**, and turn on **Run**. The add-in then asks whether to start with Fusion from now on.
 If Fusion is running during a Windows install, the wizard offers to continue; it never closes Fusion.
 Close Fusion yourself before replacing an add-in in use.
 

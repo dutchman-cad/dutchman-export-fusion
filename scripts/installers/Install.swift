@@ -76,7 +76,7 @@ do {
     if testing {
         print(result, terminator: "")
     } else {
-        dialog("The add-in is installed. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft...\n\nNot there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and press Run once.")
+        dialog("The add-in is installed. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft...\n\nNot there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and turn on Run.")
     }
 } catch {
     if testing {

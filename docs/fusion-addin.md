@@ -14,8 +14,8 @@ day, with a three-second network timeout. It sends only the fixed add-in name;
 GitHub also receives the connection's IP address. No design data, file paths,
 installed version, or user identifiers are included in the request.
 
-Choose **Yes** at the question in About to switch the daily check off (or back
-on). The preference and a small cached answer live in
+Choose **No** at the question in About to switch the daily check off (or back
+on). **Yes**, **Cancel**, and Esc leave it as it is. The preference and a small cached answer live in
 `dutchman-export-fusion/new-version.json` beside your other application settings:
 under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS, or
 `$XDG_CONFIG_HOME` (otherwise `~/.config`) elsewhere. Updating the add-in does

@@ -34,8 +34,8 @@ ExtraDiskSpaceRequired={#PayloadSize}
 
 [Messages]
 WelcomeLabel2=This installs Dutchman Export into Fusion for your account. An earlier add-in is replaced. Start Fusion once before installing.%n%nAfter installing, start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft...
-FinishedLabel=The add-in is installed. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft...%n%nNot there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and press Run once.
-FinishedLabelNoIcons=The add-in is installed. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft...%n%nNot there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and press Run once.
+FinishedLabel=The add-in is installed. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft...%n%nNot there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and turn on Run.
+FinishedLabelNoIcons=The add-in is installed. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft...%n%nNot there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and turn on Run.
 
 [Files]
 Source: "{#Binary}"; Flags: dontcopy

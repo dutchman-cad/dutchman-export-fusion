@@ -155,11 +155,12 @@ def _about(ui):
             "You can switch this check off here.")
     if notice:
         text += "\n\n" + notice[0]
-    question = ("Turn off the daily new-version check? Choose Yes to turn it off, No to keep it on."
+    # Yes is the highlighted button: Return, Esc, and Cancel close the window without changing anything.
+    question = ("Keep the daily new-version check on? Yes keeps it on, No turns it off."
                 if check.enabled else
-                "Turn on the daily new-version check? Choose Yes to turn it on, No to keep it off.")
+                "Keep the daily new-version check off? Yes keeps it off, No turns it on.")
     if _message(ui, text + "\n\n" + question, "About Dutchman Export",
-                     adsk.core.MessageBoxButtonTypes.YesNoButtonType) == adsk.core.DialogResults.DialogYes:
+                     adsk.core.MessageBoxButtonTypes.YesNoCancelButtonType) == adsk.core.DialogResults.DialogNo:
         if not check.set_enabled(not check.enabled):
             _message(ui, "The new-version preference could not be saved. It applies until Fusion closes; check that your settings folder is writable.")
     if check.enabled:

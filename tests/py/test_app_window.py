@@ -103,16 +103,25 @@ def test_about_has_version_license_privacy_and_persistent_opt_out(window, monkey
     monkeypatch.setattr(check, "start", lambda: None)
     monkeypatch.setattr(nv, "checker", lambda: check)
     monkeypatch.setattr(nv, "installed_version", lambda: "0.1.0-preview.23")
-    window.ui.messageBox = lambda text, *args: (window.said.append(text) or window.button.adsk.core.DialogResults.DialogYes)
+    results = window.button.adsk.core.DialogResults
+    answers = iter([results.DialogYes, results.DialogCancel, None, results.DialogNo])
+    window.ui.messageBox = lambda text, *args: (window.said.append(text) or next(answers))
+    for _ in range(3):  # Return presses the highlighted Yes; Cancel and Esc don't change anything either
+        window.button._about(window.ui)
+        assert check.enabled
+    window.said.clear()
     window.button._about(window.ui)
     text, = window.said
     for part in ("0.1.0-preview.23", "Apache-2.0", nv.PROJECT_PAGE, "never leave", "at most once a day",
-                 "no design data", "IP address", "Turn off"):
+                 "no design data", "IP address", "check on? Yes keeps it on"):
         assert part in text
     assert not nv.Checker(check.path).enabled
     window.said.clear()
+    answers = iter([results.DialogYes, results.DialogNo])
     window.button._about(window.ui)
-    assert "Turn on" in window.said[0]
+    assert "check off? Yes keeps it off" in window.said[0]
+    assert not nv.Checker(check.path).enabled
+    window.button._about(window.ui)
     assert nv.Checker(check.path).enabled
 
 
