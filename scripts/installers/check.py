@@ -83,10 +83,14 @@ def check_windows(installer, archive, scratch):
     import winreg
     key_name = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DutchmanExportFusion_is1"
 
+    settings = profile / "Roaming/dutchman-export-fusion"
+
     def uninstall(label):
+        settings.mkdir()
+        (settings / "new-version.json").write_text("{}")
         run("powershell", "-NoProfile", "-File", Path(__file__).with_name("uninstall.ps1"),
             "-Program", support / "unins000.exe", "-Log", scratch / (label + ".log"), env=env)
-        if (addins / "DutchmanExport").exists() or support.exists():
+        if (addins / "DutchmanExport").exists() or support.exists() or settings.exists():
             raise ValueError("uninstall left files behind")
         if (sibling / "keep.txt").read_bytes() != b"unrelated add-in" or sorted(p.name for p in addins.iterdir()) != ["OtherAddin"]:
             raise ValueError("uninstall changed another add-in or left staging files")
