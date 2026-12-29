@@ -42,11 +42,11 @@ try {
         Start-Sleep -Milliseconds 350
     }
     Capture '01-welcome'
-    Click 'Next >'
+    Click 'Next'
     Capture '02-license'
     $accept = Button 'I accept the agreement'
     $accept.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Click 'Next >'
+    Click 'Next'
     Capture '03-ready'
     # The installing page can be very brief; capture repeatedly during the transition.
     $install = Button 'Install'
