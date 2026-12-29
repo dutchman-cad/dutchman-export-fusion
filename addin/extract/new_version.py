@@ -90,7 +90,7 @@ class Checker:
         self._lock = threading.RLock()
         self._disk_lock = threading.Lock()
         self._running = False
-        self._state = {"enabled": True, "asked_at": 0, "release": None, "offered": None}
+        self._state = {"enabled": True, "asked_at": 0, "release": None, "offered": None, "startup_asked": False}
         with contextlib.suppress(Exception):
             with self.path.open(encoding="utf-8") as file:
                 state = json.loads(file.read(_LIMIT + 1))
@@ -102,6 +102,7 @@ class Checker:
                 self._state["release"] = _release(state.get("release"))
                 if isinstance(state.get("offered"), str):
                     self._state["offered"] = state["offered"]
+                self._state["startup_asked"] = state.get("startup_asked") is True
 
     @property
     def enabled(self):
@@ -136,6 +137,18 @@ class Checker:
         with contextlib.suppress(Exception):
             self._save()
         return True
+
+    def first_startup_question(self):
+        """True once for this account, and only if that is on disk: never ask at every start."""
+        with self._lock:
+            if self._state["startup_asked"]:
+                return False
+            self._state["startup_asked"] = True
+        try:
+            self._save()
+            return True
+        except Exception:
+            return False
 
     def start(self):
         """Return immediately, even when the server never answers. No join on the UI thread."""

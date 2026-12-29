@@ -2,6 +2,9 @@
 
 After installation, restart Fusion: the add-in loads on startup by default. To use
 it immediately, open **Utilities > Add-Ins** and run **DutchmanExport** once.
+Fusion keeps its own **Run on Startup** setting for each add-in, also after an update. Earlier versions had it off, so
+the first time you run this version by hand it asks once whether to start with Fusion from now on. It never asks
+again, and never changes the setting without your **Yes**.
 The same panel has **Export to SolidCraft...** and **About Dutchman Export...**.
 
 About shows the installed version from the manifest, the Apache-2.0 license,
