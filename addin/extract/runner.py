@@ -394,7 +394,7 @@ def _export_files(model, script_path, runner=subprocess.run, environ=None, which
     if not program:
         result["messages"].append(
             "The model was written, but dutchman-export-fusion was not found, so no SolidCraft script was made. "
-            "Run dutchman-export-fusion install-addin from the downloaded folder, then restart the add-in."
+            "Reinstall the add-in through Dutchman, or run dutchman-export-fusion install-addin from the downloaded folder, then restart Fusion."
         )
         return result
 
@@ -1264,15 +1264,15 @@ SUMMARY_LINES_SHOWN = 25
 COPY_QUESTION = "Copy the full list? Choose Yes to copy it, No to close."
 
 
-def summary_box_text(lines, summary, shown=SUMMARY_LINES_SHOWN):
-    """The message-box text: the question first, so a long list can't push it out of
-    sight, then the result lines, then at most `shown` lines of the list."""
+def summary_box_text(lines, summary, shown=SUMMARY_LINES_SHOWN, notice=None):
+    """Keep an optional release notice and the copy question above the result lines
+    and at most `shown` summary lines, so a long list cannot hide either."""
     rows = summary.splitlines()
     kept = rows[:shown]
     if len(rows) > shown:
         cut = len(rows) - shown
         kept.append(f"... {cut} more line{'s' if cut != 1 else ''} not shown here; Yes copies the full list.")
-    return "\n".join([COPY_QUESTION, ""] + list(lines) + kept)
+    return "\n".join(([notice, ""] if notice else []) + [COPY_QUESTION, ""] + list(lines) + kept)
 
 
 def _copy_windows(text):

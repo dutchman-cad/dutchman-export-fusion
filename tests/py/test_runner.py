@@ -20,6 +20,7 @@ def test_without_the_program_only_the_model_is_written(tmp_path):
     assert result["emitted"] is False
     assert json.load(open(result["model_path"])) == {"a": 1}
     assert "not found" in result["messages"][0]
+    assert "install-addin" in result["messages"][0] and "restart Fusion" in result["messages"][0]
 
 
 def test_one_complete_run_makes_and_checks_the_script(tmp_path):
@@ -1258,6 +1259,7 @@ def button(monkeypatch):
     spec = importlib.util.spec_from_file_location("dutchman_export_button", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    monkeypatch.setattr(module.new_version, "checker", lambda: NS(start=lambda: None, notice=lambda _: None))
     return module
 
 
@@ -1314,3 +1316,11 @@ def test_without_a_converter_every_try_is_in_the_saved_check_and_report(tmp_path
     assert record['step'] == 'Round1'
     assert (record['outcome'], record['reason']) == ('not reached', 'no SolidCraft to check with')
     assert result['messages'].count('Block: 1 try: 1 not reached (Round1: no SolidCraft to check with)') == 1
+
+
+def test_a_new_version_line_stays_visible_above_a_long_summary():
+    text = runner.summary_box_text(["Model: part.json"], "\n".join(["note"] * 100),
+                                   notice="A new version is available.")
+    assert text.splitlines()[0] == "A new version is available."
+    assert text.count("A new version is available.") == 1
+    assert runner.COPY_QUESTION in text and "75 more lines" in text
