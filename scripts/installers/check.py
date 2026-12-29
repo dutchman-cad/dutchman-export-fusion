@@ -116,10 +116,10 @@ def check_windows(installer, archive, scratch):
 
 
 def check_macos(installer, archive, scratch):
-    mount = scratch / "mounted"
-    mount.mkdir()
     run("hdiutil", "verify", installer)
-    run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, installer)
+    # Mounted where Finder mounts it: only there does the window find its background.
+    attached = plistlib.loads(run("hdiutil", "attach", "-readonly", "-plist", installer, capture_output=True).stdout)
+    mount, = (Path(entry["mount-point"]) for entry in attached["system-entities"] if "mount-point" in entry)
     try:
         visible = sorted(p.name for p in mount.iterdir() if not p.name.startswith("."))
         if visible != [APP]:

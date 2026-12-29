@@ -77,7 +77,8 @@ def test_disk_image_contains_one_installer_using_the_zip_program(payload, tmp_pa
     archive, _ = payload
     artwork = tmp_path / "artwork"
     artwork.mkdir()
-    (artwork / "installer.icns").write_bytes(b"stand-in icon")
+    for size in (16, 32, 64, 128, 256, 512, 1024):
+        (artwork / f"icon-{size}.png").write_bytes(b"stand-in icon")
     calls = []
     monkeypatch.setattr(macos, "run", lambda *args: calls.append(tuple(map(str, args))))
     monkeypatch.setattr(macos, "require_both_processors", lambda binary: calls.append(("archs", Path(binary).name)))
@@ -114,7 +115,7 @@ def test_artwork_renders_required_image_sizes_and_icon_formats(tmp_path, monkeyp
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     output = tmp_path / "artwork"
     load("artwork").render(output)
-    for name, size in (("background.png", (720, 500)), ("background@2x.png", (1440, 1000)),
+    for name, size in (("background.png", (720, 540)), ("background@2x.png", (1440, 1080)),
                        ("icon-1024.png", (1024, 1024))):
         data = (output / name).read_bytes()
         assert data[:8] == b"\x89PNG\r\n\x1a\n"
@@ -136,15 +137,3 @@ def test_artwork_renders_required_image_sizes_and_icon_formats(tmp_path, monkeyp
         image = ico[offset:offset + length]
         assert image[:8] == b"\x89PNG\r\n\x1a\n"
         assert struct.unpack(">II", image[16:24]) == (width or 256, height or 256)
-    icns = (output / "installer.icns").read_bytes()
-    assert icns[:4] == b"icns" and struct.unpack(">I", icns[4:8]) == (len(icns),)
-    chunks = set()
-    position = 8
-    while position < len(icns):
-        kind = icns[position:position + 4]
-        length, = struct.unpack(">I", icns[position + 4:position + 8])
-        assert length > 8
-        assert icns[position + 8:position + 16] == b"\x89PNG\r\n\x1a\n"
-        chunks.add(kind)
-        position += length
-    assert position == len(icns) and b"ic10" in chunks

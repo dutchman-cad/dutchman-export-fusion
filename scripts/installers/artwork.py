@@ -22,7 +22,7 @@ def render(output):
                         str(ROOT / "assets/installers" / source)], check=True)
 
     for scale, mark in ((1, ""), (2, "@2x")):
-        image("background.svg", 720 * scale, 500 * scale, f"background{mark}.png")
+        image("background.svg", 720 * scale, 540 * scale, f"background{mark}.png")
         for name, width, height in (("wizard", 164, 314), ("wizard-small", 55, 55)):
             image(name + ".svg", width * scale, height * scale, f"{name}{mark}.png")
             # Explicit BMP3 format avoids alpha/compression variants that Inno cannot load.
@@ -33,7 +33,7 @@ def render(output):
         name = f"icon-{size}.png"
         image("icon.svg", size, size, name)
         pngs.append((size, output / name))
-    # Modern ICO and ICNS both support PNG entries. Keep every generated format traceable to SVG.
+    # ICO supports PNG entries. The Mac build makes its icon file from the same PNGs.
     entries = [(size, path.read_bytes()) for size, path in pngs if size <= 256]
     offset = 6 + 16 * len(entries)
     ico = bytearray(struct.pack("<HHH", 0, 1, len(entries)))
@@ -42,10 +42,6 @@ def render(output):
         offset += len(data)
     ico.extend(b"".join(data for _, data in entries))
     (output / "installer.ico").write_bytes(ico)
-    types = {16: b"icp4", 32: b"icp5", 64: b"icp6", 128: b"ic07", 256: b"ic08", 512: b"ic09", 1024: b"ic10"}
-    chunks = b"".join(types[size] + struct.pack(">I", len(path.read_bytes()) + 8) + path.read_bytes()
-                      for size, path in pngs)
-    (output / "installer.icns").write_bytes(b"icns" + struct.pack(">I", len(chunks) + 8) + chunks)
 
 
 if __name__ == "__main__":

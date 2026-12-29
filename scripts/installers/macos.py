@@ -49,7 +49,14 @@ def build(archive, version, artwork, output, work):
         run("swiftc", "-O", "-runtime-compatibility-version", "none", "-target", arch + "-apple-macos11.0", ROOT / "scripts/installers/Install.swift", "-o", binary)
         launchers.append(binary)
     run("lipo", "-create", *launchers, "-output", contents / "MacOS/Install")
-    shutil.copyfile(artwork / "installer.icns", resources / "installer.icns")
+    # A complete set from Apple's own tool: macOS draws a gray plate around an icon with missing sizes.
+    iconset = work / "installer.iconset"
+    iconset.mkdir()
+    for size in (16, 32, 128, 256, 512):
+        shutil.copyfile(artwork / f"icon-{size}.png", iconset / f"icon_{size}x{size}.png")
+        shutil.copyfile(artwork / f"icon-{size * 2}.png", iconset / f"icon_{size}x{size}@2x.png")
+    icon = resources / "installer.icns"
+    run("iconutil", "-c", "icns", iconset, "-o", icon)
     shutil.copyfile(ROOT / "LICENSE", resources / "LICENSE")
     info = {
         "CFBundleName": "Install Dutchman Export", "CFBundleDisplayName": "Install Dutchman Export",
@@ -72,9 +79,9 @@ def build(archive, version, artwork, output, work):
     background = work / "retina.tiff"
     import dmgbuild
     settings = {
-        "files": [str(app)], "icon": str(artwork / "installer.icns"),
+        "files": [str(app)], "icon": str(icon),
         "background": str(background), "format": "UDZO", "filesystem": "HFS+",
-        "window_rect": ((100, 100), (720, 500)), "icon_size": 96, "text_size": 14,
+        "window_rect": ((100, 100), (720, 540)), "icon_size": 96, "text_size": 14,
         "icon_locations": {APP: (360, 190)}, "default_view": "icon-view",
         "show_toolbar": False, "show_status_bar": False, "show_tab_view": False,
         "show_pathbar": False, "show_sidebar": False, "show_icon_preview": False,
