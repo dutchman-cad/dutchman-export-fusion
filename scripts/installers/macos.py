@@ -16,6 +16,12 @@ def run(*args):
     subprocess.run(list(map(str, args)), check=True, timeout=300)
 
 
+def require_both_processors(binary):
+    archs = subprocess.run(["lipo", "-archs", str(binary)], check=True, timeout=60, capture_output=True, text=True).stdout.split()
+    if sorted(archs) != ["arm64", "x86_64"]:
+        raise ValueError(f"{Path(binary).name} runs on {archs}, not on arm64 and x86_64")
+
+
 def build(archive, version, artwork, output, work):
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?", version):
         raise ValueError("expected a release version")
@@ -34,12 +40,13 @@ def build(archive, version, artwork, output, work):
         name, = (name for name in package.namelist() if name.endswith("/bin/dutchman-export-fusion"))
         helper.write_bytes(package.read(name))
     helper.chmod(0o755)
-    run("lipo", "-verify_arch", "arm64", "x86_64", helper)
+    require_both_processors(helper)
     run("codesign", "--verify", "--strict", helper)
     launchers = []
     for arch in ("arm64", "x86_64"):
         binary = work / ("installer-" + arch)
-        run("swiftc", "-O", "-target", arch + "-apple-macos11.0", ROOT / "scripts/installers/Install.swift", "-o", binary)
+        # Plain dialogs and a child process need no back-ported Swift runtime.
+        run("swiftc", "-O", "-runtime-compatibility-version", "none", "-target", arch + "-apple-macos11.0", ROOT / "scripts/installers/Install.swift", "-o", binary)
         launchers.append(binary)
     run("lipo", "-create", *launchers, "-output", contents / "MacOS/Install")
     shutil.copyfile(artwork / "installer.icns", resources / "installer.icns")

@@ -80,6 +80,7 @@ def test_disk_image_contains_one_installer_using_the_zip_program(payload, tmp_pa
     (artwork / "installer.icns").write_bytes(b"stand-in icon")
     calls = []
     monkeypatch.setattr(macos, "run", lambda *args: calls.append(tuple(map(str, args))))
+    monkeypatch.setattr(macos, "require_both_processors", lambda binary: calls.append(("archs", Path(binary).name)))
     work = tmp_path / "dmg-build"
     output = tmp_path / "release.dmg"
 
@@ -103,7 +104,7 @@ def test_disk_image_contains_one_installer_using_the_zip_program(payload, tmp_pa
     assert (app / "Contents/Helpers/dutchman-export-fusion").read_bytes() == b"stand-in universal program"
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     assert info["CFBundleVersion"] == "1.2.3"
-    assert ("hdiutil", "verify", str(output)) in calls
+    assert ("hdiutil", "verify", str(output)) in calls and ("archs", "dutchman-export-fusion") in calls
 
 
 def test_artwork_renders_required_image_sizes_and_icon_formats(tmp_path, monkeypatch):

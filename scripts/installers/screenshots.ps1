@@ -8,6 +8,18 @@ New-Item -ItemType Directory -Force "$profile\Roaming\Autodesk\Autodesk Fusion 3
 $process = $null
 try {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class Mouse {
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, System.UIntPtr extra);
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y);
+        mouse_event(2, 0, 0, 0, System.UIntPtr.Zero);
+        mouse_event(4, 0, 0, 0, System.UIntPtr.Zero);
+    }
+}
+'@
     if (![Environment]::UserInteractive) { throw 'No interactive desktop.' }
     $process = Start-Process -FilePath $Installer -ArgumentList @('/SP-', "/PROFILE=`"$profile`"") -PassThru
     $root = [Windows.Automation.AutomationElement]::RootElement
@@ -36,21 +48,20 @@ try {
         if (!$b) { throw "Wizard control unavailable: $Name" }
         return $b
     }
+    # The wizard's own buttons offer no scripted press, so the mouse does it.
     function Click([string]$Name) {
-        $b = Button $Name
-        $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $rect = (Button $Name).Current.BoundingRectangle
+        [Mouse]::Click([int]($rect.X + [Math]::Min(20, $rect.Width / 2)), [int]($rect.Y + $rect.Height / 2))
         Start-Sleep -Milliseconds 350
     }
     Capture '01-welcome'
     Click 'Next'
     Capture '02-license'
-    $accept = Button 'I accept the agreement'
-    $accept.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Click 'I accept the agreement'
     Click 'Next'
     Capture '03-ready'
     # The installing page can be very brief; capture repeatedly during the transition.
-    $install = Button 'Install'
-    $install.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Click 'Install'
     Capture '04-installing-attempt'
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     $finished = $false
@@ -66,6 +77,7 @@ try {
 } finally {
     # Cancel any remaining wizard, then remove only this scratch installation through its uninstaller.
     Get-Process | Where-Object { $_.ProcessName -like 'dutchman-export-fusion-*-windows-setup*' } | Stop-Process -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
     $uninstaller = "$profile\Local\DutchmanExportInstaller\unins000.exe"
     if (Test-Path $uninstaller) {
         & "$PSScriptRoot/uninstall.ps1" -Program $uninstaller -Log (Join-Path $Output 'uninstall.log')

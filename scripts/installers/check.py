@@ -17,6 +17,12 @@ def run(*args, **kwargs):
     return subprocess.run(list(map(str, args)), check=True, timeout=180, **kwargs)
 
 
+def require_both_processors(binary):
+    archs = subprocess.run(["lipo", "-archs", str(binary)], check=True, timeout=60, capture_output=True, text=True).stdout.split()
+    if sorted(archs) != ["arm64", "x86_64"]:
+        raise ValueError(f"{Path(binary).name} runs on {archs}, not on arm64 and x86_64")
+
+
 def expected_files(archive):
     expected = {}
     with zipfile.ZipFile(archive) as package:
@@ -134,7 +140,7 @@ def check_macos(installer, archive, scratch):
         executable = app / "Contents/MacOS" / info["CFBundleExecutable"]
         helper = app / "Contents/Helpers/dutchman-export-fusion"
         for binary in (helper, executable):
-            run("lipo", "-verify_arch", "arm64", "x86_64", binary)
+            require_both_processors(binary)
         addins = scratch / "scratch AddIns"
         expected = expected_files(archive)
         for upgrade in (False, True):
