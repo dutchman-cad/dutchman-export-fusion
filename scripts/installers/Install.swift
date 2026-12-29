@@ -38,8 +38,8 @@ func install() throws -> String {
             let alert = NSAlert()
             alert.messageText = "Fusion is running"
             alert.informativeText = "You can continue, but replacing an add-in in use may fail. Continue without closing Fusion?"
-            alert.addButton(withTitle: "Continue")
-            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Continue").keyEquivalent = ""
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"  // Return doesn't go on
             if alert.runModal() != .alertFirstButtonReturn { exit(0) }
         }
     }

@@ -137,3 +137,12 @@ def test_artwork_renders_required_image_sizes_and_icon_formats(tmp_path, monkeyp
         image = ico[offset:offset + length]
         assert image[:8] == b"\x89PNG\r\n\x1a\n"
         assert struct.unpack(">II", image[16:24]) == (width or 256, height or 256)
+
+
+def test_return_does_not_install_over_a_running_fusion():
+    setup = (ROOT / "scripts/installers/windows.iss").read_text(encoding="utf-8")
+    line, = [line for line in setup.splitlines() if "Continue without closing Fusion?" in line]
+    assert "MB_YESNO or MB_DEFBUTTON2, IDYES) = IDYES" in line  # No is highlighted; a silent setup goes on
+    mac = (ROOT / "scripts/installers/Install.swift").read_text(encoding="utf-8")
+    assert 'addButton(withTitle: "Continue").keyEquivalent = ""' in mac
+    assert 'addButton(withTitle: "Cancel").keyEquivalent = "\\r"' in mac

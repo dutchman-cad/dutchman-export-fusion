@@ -110,8 +110,9 @@ begin
     Exit;
   end;
   Result := True;
+  // Return means No. A silent setup, which shows no question, goes on.
   if FusionRunning then
-    Result := SuppressibleMsgBox('Fusion is running. You can continue, but replacing an add-in in use may fail. Continue without closing Fusion?', mbConfirmation, MB_YESNO, IDYES) = IDYES;
+    Result := SuppressibleMsgBox('Fusion is running. You can continue, but replacing an add-in in use may fail. Continue without closing Fusion?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDYES) = IDYES;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

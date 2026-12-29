@@ -5,6 +5,7 @@ All notable changes to this project are listed here.
 ## Unreleased
 
 - Pressing Return in **About Dutchman Export...** no longer switches the daily version check off. Only **No** changes that setting; **Yes**, **Cancel**, and Esc keep it.
+- Pressing Return at the installers' question about a running Fusion now ends the installer. Before, it replaced the add-in in use.
 - The add-in has its own icons and starts with Fusion. **About Dutchman Export...** shows the version, the license, and what leaves the computer. Both that window and the export tell people about a newer release; the daily question to GitHub can be switched off.
 - Add a per-user Windows setup wizard and a Mac installer disk image beside the zips. The Mac program now runs on Intel Macs too.
 - Say in the result window when the saved design has 400 steps or more. Such a design needs the SolidCraft version that saved it, or a newer one: an older one can lose steps.
