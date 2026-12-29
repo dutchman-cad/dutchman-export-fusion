@@ -129,6 +129,36 @@ def test_about_shows_one_notice_and_opens_the_release_only_when_asked(window, mo
     assert opened == [notice[1]]
 
 
+@pytest.mark.parametrize("answer, was, asks, becomes", [("yes", False, 1, True), ("no", False, 1, False), ("yes", True, 0, True)])
+def test_an_update_asks_once_whether_to_start_with_fusion(window, monkeypatch, tmp_path, answer, was, asks, becomes):
+    """Fusion's own list keeps the earlier version's setting; the manifest doesn't change it."""
+    core = window.button.adsk.core
+    ours = NS(isAddIn=True, folder=str(ROOT / "addin"), isRunOnStartup=was)
+    other = NS(isAddIn=True, folder=str(tmp_path), isRunOnStartup=False)
+    entries = [NS(isAddIn=False), other, ours]
+    core.Application = NS(get=lambda: NS(userInterface=window.ui, scripts=NS(count=len(entries), item=lambda i: entries[i])))
+    window.ui.messageBox = lambda text, *args: (window.said.append(text)
+                                                or (core.DialogResults.DialogYes if answer == "yes" else None))
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(nv, "checker", lambda: nv.Checker(path))
+    window.button.run(None)
+    assert len(window.said) == asks and all("together with Fusion" in text for text in window.said)
+    assert ours.isRunOnStartup is becomes and other.isRunOnStartup is False
+    ours.isRunOnStartup = False  # switched off on purpose: it stays off, and nobody asks again
+    window.button.run(None)
+    assert len(window.said) == asks and ours.isRunOnStartup is False
+
+
+def test_no_startup_question_when_the_answer_could_not_be_kept(window, monkeypatch, tmp_path):
+    ours = NS(isAddIn=True, folder=str(ROOT / "addin"), isRunOnStartup=False)
+    window.button.adsk.core.Application = NS(get=lambda: NS(userInterface=window.ui, scripts=NS(count=1, item=lambda _: ours)))
+    check = nv.Checker(tmp_path / "settings.json")
+    monkeypatch.setattr(check, "_save", lambda: (_ for _ in ()).throw(OSError("read only")))
+    monkeypatch.setattr(nv, "checker", lambda: check)
+    window.button.run(None)
+    assert not window.said and ours.isRunOnStartup is False
+
+
 def test_optional_update_errors_never_break_export_messages(window, monkeypatch):
     def broken():
         raise OSError("settings unreadable")

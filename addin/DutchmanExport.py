@@ -167,6 +167,32 @@ def _about(ui):
         _offer_release(ui, notice)
 
 
+def _own_entry():
+    """This add-in in Fusion's own list, or None when Fusion runs it from elsewhere."""
+    scripts = adsk.core.Application.get().scripts
+    here = os.path.normcase(os.path.realpath(_here))
+    for index in range(scripts.count):
+        entry = scripts.item(index)
+        with contextlib.suppress(Exception):
+            if entry.isAddIn and os.path.normcase(os.path.realpath(entry.folder)) == here:
+                return entry
+    return None
+
+
+def _offer_startup(ui):
+    """Fusion keeps an earlier version's "don't run on startup" after an update, whatever the manifest says.
+
+    Asked once, so somebody who switched it off keeps it off."""
+    with contextlib.suppress(Exception):
+        entry = _own_entry()
+        if entry is None or not new_version.checker().first_startup_question() or entry.isRunOnStartup:
+            return
+        if _message(ui, "Start Dutchman Export together with Fusion from now on? You can change this later in Scripts and Add-Ins "
+                        "with Run on Startup.", "Dutchman Export",
+                    adsk.core.MessageBoxButtonTypes.YesNoButtonType) == adsk.core.DialogResults.DialogYes:
+            entry.isRunOnStartup = True
+
+
 def _ui():
     with contextlib.suppress(Exception):
         return adsk.core.Application.get().userInterface
@@ -241,6 +267,8 @@ def run(context):
         _message(ui, "Dutchman Export could not start. A required add-in file or Fusion panel could not be loaded. "
                       "The details below name what is missing or failed. Reinstall the add-in through Dutchman, or run "
                       "dutchman-export-fusion install-addin from the downloaded folder, then restart Fusion.\n\n" + traceback.format_exc())
+        return
+    _offer_startup(ui)
 
 
 def stop(context):
