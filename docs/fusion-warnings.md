@@ -521,3 +521,22 @@ Each planned or attempted reading has one result in `check.tries`. The part summ
 | `the component is left out because its finished shape could not be stored: …` | The component could not be read, and its finished shape could not be stored either. | Open the component in its own design and export it there. |
 | `…/…: its body measurements could not be exported: …; its measurements are left out` | The named body could not be measured, so its measurements are missing from the comparison. | Compute the design again in Fusion and export again, or compare that body yourself. |
 | `…: 3D curves must be numbered in the order they are written`<br>`…: 3D points must be numbered after the curves in the order they are written`<br>`…: a 3D line needs 2 points, and a 3D control spline needs 3 to 500 points` | The neutral spatial sketch does not match the command contract: ids are assigned in order, lines take two points, and control splines take three to 500. | Export again with a reader that writes this contract. |
+
+## Standalone installers
+
+These messages come from the setup wizard or the disk image's dialog app, before Fusion loads the add-in.
+
+| What it says | What it means | What you can do |
+| --- | --- | --- |
+| This installs Dutchman Export into Fusion for your account. An earlier add-in is replaced. Start Fusion once before installing. After installing, start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft... | The welcome page describes the destination and next step. | Start Fusion once before the first install; restart it after installing. |
+| The add-in is installed. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft... | Installation finished. | Restart Fusion and use that menu item. |
+| Fusion's add-in folder was not found. Start Fusion once, then run this installer again. | The API folder does not exist; nothing was installed. | Start Fusion once under this account, then retry. |
+| Fusion is running. You can continue, but replacing an add-in in use may fail. Continue without closing Fusion? | The installer found Fusion running and asks whether to continue. | Save your work and close Fusion yourself, or continue; the installer never closes it. |
+| Could not check whether Fusion is running. | The Windows process query failed; installation can still continue. | Close Fusion yourself if replacing an add-in. |
+| The add-in installer could not start. No new add-in was installed. | The wizard could not run its helper. | Download the setup again and check security software. |
+| The add-in could not be installed. Close Fusion if it is using the add-in, check folder permissions, and try again. | The Windows helper failed. | Close Fusion yourself, check access to your AddIns folder, and retry. |
+| The installation record is missing. Remove only the DutchmanExport folder from Fusion's AddIns folder. | The uninstaller refuses to guess the destination. | Stop the add-in in Fusion and remove only its own folder. |
+| Fusion is running and keeps the add-in loaded until it closes. Uninstall it now? | The uninstaller found Fusion running. | Choose Yes, and close Fusion when you're ready; the uninstaller never closes it. |
+| The installer is incomplete. Download the disk image again. | The Mac app's helper is missing. | Download and mount a new image. |
+| The installer could not create a temporary log. | The Mac app could not prepare its diagnostics file. | Check free disk space and access to your temporary folder, then retry. |
+| The add-in could not be installed. Check folder permissions and try again. | The Mac helper failed; its details follow in the dialog. | Read those details, check access to AddIns, close Fusion if needed, and retry. |

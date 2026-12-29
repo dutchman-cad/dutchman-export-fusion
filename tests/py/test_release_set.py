@@ -125,3 +125,55 @@ def test_a_set_that_is_too_large_fails(check, monkeypatch):
     monkeypatch.setattr(release_set, "MAX_BYTES", 100)
     code, out = check(design())
     assert code == 1 and "keep it under 100" in out
+
+
+@pytest.fixture
+def assets(tmp_path):
+    for name in release_set.release_names("1.2.3-preview.1"):
+        (tmp_path / name).write_bytes(b"small release fixture " + name.encode())
+    release_set.write_checksums(tmp_path, "1.2.3-preview.1")
+    return tmp_path
+
+
+def test_release_assets_keep_three_zip_names_and_cover_both_installers(assets, capsys):
+    assert release_set.main(["--assets", str(assets), "--version", "1.2.3-preview.1"]) == 0
+    assert "0 problems" in capsys.readouterr().out
+    names = release_set.release_names("1.2.3-preview.1")
+    assert len([name for name in names if name.endswith(".zip")]) == 3
+    assert any(name.endswith("-windows-setup.exe") for name in names)
+    assert any(name.endswith("-macos.dmg") for name in names)
+
+
+@pytest.mark.parametrize("suffix", ["windows-setup.exe", "macos.dmg", "windows.zip", "macos.zip", "linux.zip"])
+def test_every_release_asset_is_required_and_hashed(assets, suffix):
+    path = assets / ("dutchman-export-fusion-1.2.3-preview.1-" + suffix)
+    path.write_bytes(b"changed")
+    assert any("checksum mismatch" in p for p in release_set.check_assets(assets, "1.2.3-preview.1"))
+    path.unlink()
+    assert any("missing or empty" in p for p in release_set.check_assets(assets, "1.2.3-preview.1"))
+    with pytest.raises(ValueError, match="release assets differ"):
+        release_set.write_checksums(assets, "1.2.3-preview.1")
+
+
+def test_checksum_file_cannot_leave_out_the_installers(assets):
+    path = assets / "SHA256SUMS"
+    rows = path.read_text().splitlines()
+    path.write_text("\n".join(row for row in rows if row.endswith(".zip")) + "\n")
+    assert any("cover every release asset" in p for p in release_set.check_assets(assets, "1.2.3-preview.1"))
+
+
+@pytest.mark.parametrize("change", ["duplicate", "path", "invalid", "extra-file", "empty-asset"])
+def test_invalid_release_sets_are_refused(assets, change):
+    path = assets / "SHA256SUMS"
+    rows = path.read_text().splitlines()
+    if change == "duplicate":
+        path.write_text("\n".join(rows + rows[:1]) + "\n")
+    elif change == "path":
+        path.write_text(rows[0].replace("  dutchman", "  ../dutchman") + "\n")
+    elif change == "invalid":
+        path.write_text("invalid\n")
+    elif change == "extra-file":
+        (assets / "extra.zip").write_bytes(b"unexpected")
+    else:
+        (assets / "dutchman-export-fusion-1.2.3-preview.1-macos.dmg").write_bytes(b"")
+    assert list(release_set.check_assets(assets, "1.2.3-preview.1"))

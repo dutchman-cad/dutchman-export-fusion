@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="164" height="314" viewBox="0 0 164 314">
+ <rect width="164" height="314" fill="#f1f5f3"/>
+ <path d="M12 0V314M152 0V314M0 28H164M0 286H164" stroke="#d4dfda" fill="none"/>
+ <path d="M82 55V190" stroke="#0e1a24" stroke-width="4"/>
+ <path d="M77 70H29Q34 105 29 140H77Z" fill="#1f7a6a"/>
+ <path d="M87 70H135Q130 105 135 140H87ZM87 70L132 105H87L135 140" fill="none" stroke="#1f7a6a" stroke-width="3"/>
+ <path d="M23 190H141L122 213H42Z" fill="#0e1a24"/>
+ <circle cx="82" cy="46" r="7" fill="#d98e2b"/>
+ <g font-family="DejaVu Sans,Helvetica,sans-serif" fill="#0e1a24" text-anchor="middle" font-size="16" font-weight="bold">
+  <text x="82" y="247">Dutchman</text><text x="82" y="269">Export</text>
+ </g>
+</svg>
