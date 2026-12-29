@@ -45,7 +45,7 @@ code without dialogs. Both fresh installation and replacement must match the zip
 
 The window uses a combined 1x/2x background, a volume icon, and a versioned volume name. The
 background gives the first-open steps: **System Settings > Privacy & Security > Open Anyway**,
-authenticate, and confirm **Open Anyway**. The installer has no Developer ID or notarization.
+authenticate, and confirm **Open Anyway**.
 See [Install](../README.md#install) for the user-facing instructions.
 
 ### Pinned tools

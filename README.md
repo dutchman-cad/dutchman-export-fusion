@@ -104,7 +104,7 @@ before the first install so that its API folder exists.
   only this add-in is removed.
 - **Mac (Apple silicon and Intel):** open `dutchman-export-fusion-<version>-macos.dmg`, then
   double-click **Install Dutchman Export.app** inside it. This installs a Fusion add-in; there is
-  nothing to drag into Applications. The app is ad-hoc signed, without an Apple Developer ID.
+  nothing to drag into Applications.
   If macOS blocks the first open, click **Done**, open **System Settings > Privacy & Security**,
   scroll to **Security**, and choose **Open Anyway** for this installer. Authenticate and confirm
   **Open Anyway** when asked. Double-click the installer again if needed. Eject the image after installing.
@@ -126,8 +126,8 @@ For the terminal fallback, run these commands from the unzipped folder:
 - **Mac** (Terminal): `bash Install.command`
 
 On Mac, the installer runs a copy of the program from a temporary folder, so it never changes
-the unzipped download folder: macOS may not let Terminal write in Downloads. The program isn't
-signed by Apple, and macOS stops the downloaded copy otherwise. Check the zip against
+the unzipped download folder: macOS may not let Terminal write in Downloads,
+and it stops a program that still has its download mark. Check the zip against
 `SHA256SUMS` first.
 
 This puts the add-in and its program in Fusion's AddIns folder, replacing an older version:
