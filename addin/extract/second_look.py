@@ -258,6 +258,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
     known, notes, said, parts, trials = {}, [], [], set(), set()
     try_log.merge(source, model)
     active = []
+    told.holds(True)
     try:
         for _ in range(RUNS - 1):
             asks = _plan(source, latest.check, known, trials) if latest.check else {}
@@ -338,6 +339,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
         said.append("Reading the parts again without the steps that SolidCraft refused stopped, so the result from "
                     f"before that is kept: {_why(exc)}")
     finally:
+        told.holds(False)
         if aside is not None:
             shutil.rmtree(aside, ignore_errors=True)
     if best is not first:

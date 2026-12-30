@@ -1659,6 +1659,10 @@ def test_cancel_in_the_second_reading_keeps_the_first_result(looked):
         made = looked(converter)
         dialog.check()  # the export goes on
     assert any(line.startswith('Reading 1 part again without the steps that SolidCraft refused') for line in told)
+    # From the second reading on, and not before it, the window says that nothing is lost by a click.
+    first = next(n for n, line in enumerate(told) if 'again without' in line)
+    assert told[first].endswith('\n' + progress.CANCEL_KEEPS)
+    assert not any(progress.CANCEL_KEEPS in line for line in told[:first])
     assert (made.steps, made.result['validated'], made.run, len(converter.models)) == ([], True, 1, 1)
     assert 'was canceled' in made.result['messages'][-1]
 

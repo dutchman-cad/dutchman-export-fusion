@@ -4,6 +4,8 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Copy a Fusion sketch again for the next extrude when the one before it took its outline from the faces it left. The next one could get that outline instead of the sketch.
+- Say in the progress window that Cancel keeps the result there is already, while parts are read again.
 - Give a finished shape from Fusion a message of its own when only its volume differs, by at most 1 micrometer over its surface. Such a body counts neither as matching nor as wrong, and the summary counts it separately. Before, it got the same warning as a wrong shape. A finished shape that is wrong is now named with its volume, area, and center.
 - Pressing Return in **About Dutchman Export...** no longer switches the daily version check off. Only **No** changes that setting; **Yes**, **Cancel**, and Esc keep it.
 - Pressing Return at the installers' question about a running Fusion now ends the installer. Before, it replaced the add-in in use.

@@ -7538,6 +7538,34 @@ def test_a_step_sketch_of_another_component_in_a_linked_design_is_refused():
                               Context(), True, False)
 
 
+@pytest.mark.parametrize("replaced", [False, True])
+def test_two_extrudes_from_one_sketch_when_the_first_takes_its_outline_from_its_faces(replaced):
+    from extract import model as reading
+    design, feature, sketch, _components = _sketch_beside(sketch_rows=_moved_by(z=2))
+    ctx, timeline = Context(), []
+    design.timeline.markerPosition = 0
+
+    def copy(tid):
+        return features.input_sketch(feature, feature.profile, sketch, tid + "_profile", tid, "profile sketch",
+                                     ctx, False, False)
+    first = copy("t1")
+    reading._append_sketch(timeline, first, ctx)
+    if not replaced:
+        # The second one is made from the copy that is there.
+        assert copy("t2") is None and ctx.resolve(ctx.sketch_ids, sketch) == "t1_profile"
+        return
+    outline = {**first, "name": "Model face profile", "lines": first["lines"][:1]}
+    reading._append_outline(timeline, outline, ctx)
+    second = copy("t2")
+    assert second["id"] == "t2_profile" and len(second["lines"]) == len(first["lines"]) > 1
+    reading._append_sketch(timeline, second, ctx)
+    assert timeline == [outline, second]
+    assert ctx.resolve(ctx.sketch_ids, sketch) == "t2_profile"
+    # An outline under a new id leaves the copy in use.
+    reading._append_outline(timeline, {**outline, "id": "t3_section"}, ctx)
+    assert copy("t4") is None
+
+
 def _flat_target(component, z):
     plane = NS(origin=pt(0, 0, z), normal=pt(0, 0, 1))
     return obj("BRepFace", geometry=plane, pointOnFace=pt(0, 0, z),

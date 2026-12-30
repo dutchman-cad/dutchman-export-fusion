@@ -24,6 +24,10 @@ _REDRAW = 0.1
 _FULL = 1000
 
 
+# The line under the others while parts are read again, which can take hours on a long design.
+CANCEL_KEEPS = "Cancel keeps the result there is already."
+
+
 class Canceled(BaseException):
     """The person clicked Cancel. Not an Exception: many readers go on after one of those, and no
     reader may go on after this."""
@@ -63,6 +67,9 @@ class Progress:
     def again(self, text):
         """What to say in place of the stages while parts are read again, or None once they are."""
 
+    def holds(self, result):
+        """Whether there is a result already, which a click on Cancel keeps."""
+
     def check(self):
         """Raises Canceled once the person has clicked Cancel."""
 
@@ -79,6 +86,7 @@ class _Telling(Progress):
     def __init__(self):
         self._stage, self._word = STEPS, "part"
         self._again = None
+        self._holds = False
         self._part = self._parts = self._step = self._steps = 0
         self._share = 0.0  # how much of the reading is done, from 0 to 1
 
@@ -90,6 +98,9 @@ class _Telling(Progress):
 
     def again(self, text):
         self._again = text
+
+    def holds(self, result):
+        self._holds = result
 
     def parts(self, total, word="part"):
         self._part, self._parts, self._word, self._share = 0, total, word, 0.0
@@ -117,7 +128,8 @@ class _Telling(Progress):
         if self._stage == STEPS and self._step and self._steps >= MANY_STEPS:
             counts.append(f"step {self._step} of {self._steps}")
         stage = self._again if self._again and self._stage in (STEPS, SHAPES) else self._stage
-        return stage + (": " + ", ".join(counts) if counts else "")
+        line = stage + (": " + ", ".join(counts) if counts else "")
+        return line + "\n" + CANCEL_KEEPS if self._holds else line
 
     def _tell(self, line, new):
         raise NotImplementedError
