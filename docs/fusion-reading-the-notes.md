@@ -23,7 +23,7 @@ your design, under `warnings`.
 | The note | What it tells you | Do you have to act? |
 |---|---|---|
 | says "still differs from Fusion" or "do NOT match" | A shape is wrong. | Yes. Don't use that part yet. |
-| says "came from Fusion as a finished shape" and "Look at it before you use it" | Only the volume differs, by at most 1 micrometer over the surface. The export can't tell which program is right, so the body counts neither as matching nor as wrong. | Look at the part before you use it. |
+| says "came from Fusion as a finished shape" and "Look at it before you use it" | Only the volume differs, by at most 1 micrometer over the surface, and the center of mass by no more than that can cause. The export can't tell which program is right, so the body counts neither as matching nor as wrong. | Look at the part before you use it. |
 | ends with "skipped" or "left out" | Something is missing: a joint, a body, or a curve. | Look whether you need it. |
 | has "skipped:" in the middle | A step can't be written, and the reason follows. | Only if you want to edit that step. |
 | says "kept as stored geometry" | The shape is right, but some or all of its steps are gone. | Only if you want to edit the part. |

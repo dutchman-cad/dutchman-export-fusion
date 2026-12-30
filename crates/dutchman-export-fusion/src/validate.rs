@@ -42,6 +42,10 @@ const STORED_AREA_TOLERANCE: f64 = 1e-3;
 /// before the body counts as wrong. Such a body doesn't count as matching either: see [`slight`].
 const SLIGHT_MM: f64 = 1e-3;
 
+/// The center of such a body may be off by as much as its volume difference can cause, and never by more than
+/// this, in mm. On a large thin sheet the difference alone would excuse a hole in another place.
+const SLIGHT_CENTER_MM: f64 = 5e-3;
+
 /// Where [`run`] puts the part of each component into the assembly it checks.
 const COMPONENTS: &str = "part_of_component";
 /// The parts whose bodies the script writes as finished shapes, whatever steps the model has for them.
@@ -1043,12 +1047,18 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             body_ok = false;
             problems.push(format!("body {name}: area missing"));
         }
+        let but_center = body_ok;
+        let mut center_off = None;
         if let (Some(ec), Some(ac)) = (ec, ac) {
             let scale = bbox_diagonal(a).max(1e-9);
             let err = (0..3)
                 .map(|k| (ac[k] - ec[k]).abs() / scale)
                 .fold(0.0, f64::max);
-            body_ok &= err <= TOLERANCE || meshed.center.is_some();
+            let center_ok = err <= TOLERANCE || meshed.center.is_some();
+            if !center_ok {
+                center_off = Some((0..3).map(|k| (ac[k] - ec[k]).powi(2)).sum::<f64>().sqrt());
+            }
+            body_ok &= center_ok;
             entry["center_of_mass_mm"] = json!({"expected": ec, "actual": ac, "rel_error": err});
             if let Some(off) = meshed.center {
                 entry["center_of_mass_mm"]["mesh_rel_error"] = json!(off);
@@ -1072,18 +1082,31 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 notes.push(imprecise_note(model, part, own, &mesh));
             }
         }
-        // The size of the volume is all that is left to judge here.
+        // The size of the volume is all that is left to judge here, and a center that it can have moved.
+        let slight_fit = rest_ok
+            || (but_center && center_off.is_some() && fits && entry.get("bounds_mm").is_some());
         if let (true, true, false, Some(ev), Some(av), Some(ea)) =
-            (finished, rest_ok, volume_ok, ev, av, ea)
+            (finished, slight_fit, volume_ok, ev, av, ea)
         {
             let over = (av - ev).abs() / ea.max(1e-12);
-            if ev > NO_VOLUME_MM3 && over <= SLIGHT_MM {
+            let can_move = (av - ev).abs() * bbox_diagonal(a) / 2.0 / ev.max(NO_VOLUME_MM3);
+            let too_far = center_off.is_some_and(|off| off > can_move.min(SLIGHT_CENTER_MM));
+            if ev > NO_VOLUME_MM3 && over <= SLIGHT_MM && !too_far {
                 entry["ok"] = json!(false);
                 entry["slight"] = json!(true);
                 entry["over_surface_mm"] = json!(over);
                 let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
                 if noted_slight.insert((part, own)) {
-                    slight_notes.push(slight_note(model, part, own, (av - ev).abs(), ev, over));
+                    let moved = center_off
+                        .map(|off| format!(" Its center of mass is {} mm away.", two_digits(off)))
+                        .unwrap_or_default();
+                    slight_notes.push(slight_note(
+                        model,
+                        part,
+                        own,
+                        [(av - ev).abs(), ev, over],
+                        &moved,
+                    ));
                 }
                 bodies.push(entry);
                 continue;
@@ -1310,12 +1333,11 @@ fn slight_note(
     model: &Value,
     part: Option<&str>,
     body: &str,
-    apart: f64,
-    stated: f64,
-    over: f64,
+    [apart, stated, over]: [f64; 3],
+    moved: &str,
 ) -> String {
     format!(
-        "{}: this body came from Fusion as a finished shape. Its volume in SolidCraft differs from Fusion's by {} mm3 ({}%), about {} micrometers over its surface. Look at it before you use it.",
+        "{}: this body came from Fusion as a finished shape. Its volume in SolidCraft differs from Fusion's by {} mm3 ({}%), about {} micrometers over its surface.{moved} Look at it before you use it.",
         place_of(model, part, body),
         two_digits(apart),
         two_digits(apart / stated * 100.0),
@@ -2720,6 +2742,64 @@ echo 'MEASURED'
         let report = compare(&stepped, &built);
         assert!(!report.ok);
         assert_eq!(slight(&report.json), 0);
+    }
+
+    /// A finished shape of its own size: volume, area, center, and box corners.
+    fn finished(volume: f64, area: f64, center: [f64; 3], corners: [[f64; 3]; 2]) -> Value {
+        json!({"source": {"document": "Bush"}, "timeline": [{"id": "t1", "name": "Import", "kind": "base_step"}],
+            "bodies": [{"name": "Body1", "volume_mm3": volume, "area_mm2": area,
+                "center_of_mass_mm": center, "bounds_mm": corners}]})
+    }
+
+    fn built_as(volume: f64, area: f64, center: [f64; 3], corners: [[f64; 3]; 2]) -> Value {
+        json!({"bodies": [{"volume_mm3": volume, "area_mm2": area, "center_of_mass": center,
+            "bbox": {"min": corners[0], "max": corners[1]}}]})
+    }
+
+    #[test]
+    fn a_center_that_the_volume_difference_can_have_moved_is_slight() {
+        // A bush of 8 x 8 x 6 mm. 0.1 mm3 of its 150 can move the center by 0.1 x 6.40 / 150 = 0.0043 mm,
+        // and the center alone may be 0.0013 mm off.
+        let corners = [[-4.0, -4.0, 0.0], [4.0, 4.0, 6.0]];
+        let model = finished(150.0, 400.0, [0.0, 0.0, 3.0], corners);
+        let at = |volume, z| compare(&model, &built_as(volume, 400.0, [0.0, 0.0, z], corners));
+        let report = at(149.9, 3.004);
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(slight(&report.json), 1);
+        assert_eq!(
+            slight_notes(&report.json),
+            ["Bush/Body1: this body came from Fusion as a finished shape. Its volume in SolidCraft differs from Fusion's by 0.100 mm3 (0.067%), about 0.25 micrometers over its surface. Its center of mass is 0.0040 mm away. Look at it before you use it."]
+        );
+        // Further than the volume difference can move it, also with a smaller difference, and a body that is
+        // only moved.
+        for (volume, z) in [(149.9, 3.0045), (149.95, 3.004), (150.0, 3.002)] {
+            let report = at(volume, z);
+            assert!(!report.ok, "{volume} {z}");
+            assert_eq!(slight(&report.json), 0, "{volume} {z}");
+        }
+        // More than 0.005 mm stays wrong, also where the difference could cause it.
+        assert_eq!(slight(&at(149.85, 3.0049).json), 1);
+        let report = at(149.85, 3.0052);
+        assert!(!report.ok);
+        assert_eq!(slight(&report.json), 0);
+    }
+
+    #[test]
+    fn a_hole_in_another_place_of_a_thin_sheet_stays_wrong() {
+        // 700 x 700 x 1 mm with 900 mm3 less: 0.92 micrometers, which could move the center by 0.9 mm.
+        let corners = [[0.0, 0.0, 0.0], [700.0, 700.0, 1.0]];
+        let model = finished(489000.0, 981000.0, [350.0, 350.0, 0.5], corners);
+        let at = |x| {
+            compare(
+                &model,
+                &built_as(488100.0, 981000.0, [x, 350.0, 0.5], corners),
+            )
+        };
+        assert_eq!(slight(&at(350.0).json), 1);
+        let report = at(350.5);
+        assert!(!report.ok);
+        assert_eq!(slight(&report.json), 0);
+        assert_eq!(report.json["parts"], json!([SINGLE_PART]));
     }
 
     #[test]
