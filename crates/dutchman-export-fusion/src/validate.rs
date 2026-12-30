@@ -42,8 +42,9 @@ const STORED_AREA_TOLERANCE: f64 = 1e-3;
 /// before the body counts as wrong. Such a body doesn't count as matching either: see [`slight`].
 const SLIGHT_MM: f64 = 1e-3;
 
-/// The center of such a body may be off by as much as its volume difference can cause, and never by more than
-/// this, in mm. On a large thin sheet the difference alone would excuse a hole in another place.
+/// Beyond the ordinary tolerance, the center of such a body may be off by as much as its volume difference can
+/// cause, and by no more than this, in mm. On a large thin sheet the difference alone would excuse a hole in
+/// another place.
 const SLIGHT_CENTER_MM: f64 = 5e-3;
 
 /// Where [`run`] puts the part of each component into the assembly it checks.
@@ -1055,7 +1056,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 .map(|k| (ac[k] - ec[k]).abs() / scale)
                 .fold(0.0, f64::max);
             let center_ok = err <= TOLERANCE || meshed.center.is_some();
-            if !center_ok {
+            if err > TOLERANCE {
                 center_off = Some((0..3).map(|k| (ac[k] - ec[k]).powi(2)).sum::<f64>().sqrt());
             }
             body_ok &= center_ok;
@@ -1082,7 +1083,8 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 notes.push(imprecise_note(model, part, own, &mesh));
             }
         }
-        // The size of the volume is all that is left to judge here, and a center that it can have moved.
+        // The size of the volume is all that is left to judge here, and a center that it can have moved. Only
+        // what Fusion states counts for that: a mesh either settles all of it above, or nothing.
         let slight_fit = rest_ok
             || (but_center && center_off.is_some() && fits && entry.get("bounds_mm").is_some());
         if let (true, true, false, Some(ev), Some(av), Some(ea)) =
@@ -1091,7 +1093,10 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             let over = (av - ev).abs() / ea.max(1e-12);
             let can_move = (av - ev).abs() * bbox_diagonal(a) / 2.0 / ev.max(NO_VOLUME_MM3);
             let too_far = center_off.is_some_and(|off| off > can_move.min(SLIGHT_CENTER_MM));
-            if ev > NO_VOLUME_MM3 && over <= SLIGHT_MM && !too_far {
+            let area_fits = entry["area_mm2"]["rel_error"]
+                .as_f64()
+                .is_some_and(|off| off <= STORED_AREA_TOLERANCE);
+            if ev > NO_VOLUME_MM3 && over <= SLIGHT_MM && !too_far && area_fits {
                 entry["ok"] = json!(false);
                 entry["slight"] = json!(true);
                 entry["over_surface_mm"] = json!(over);
@@ -2782,6 +2787,32 @@ echo 'MEASURED'
         let report = at(149.85, 3.0052);
         assert!(!report.ok);
         assert_eq!(slight(&report.json), 0);
+    }
+
+    #[test]
+    fn a_mesh_widens_no_limit_of_a_slightly_different_body() {
+        // A box diagonal of 20 mm.
+        let corners = [[0.0, 0.0, 0.0], [12.0, 12.0, 112.0_f64.sqrt()]];
+        // The mesh confirms an area that is 0.5% off, and says nothing about the center.
+        let mut model = finished(1000.0, 600.0, [6.0, 6.0, 5.0], corners);
+        let body = &mut model["bodies"][0];
+        body["edge_without_curve"] = json!(true);
+        body["mesh_volume_mm3"] = json!(1000.5);
+        body["mesh_area_mm2"] = json!(603.0);
+        let report = compare(&model, &built_as(1000.5, 603.0, [6.0, 6.0, 5.004], corners));
+        assert!(!report.ok, "{}", report.json);
+        assert_eq!(slight(&report.json), 0);
+        // The mesh confirms a center that is 0.015 mm off, and says nothing about the area.
+        let mut model = finished(1000.0, 600.0, [6.0, 6.0, 5.0], corners);
+        let body = &mut model["bodies"][0];
+        body["mesh_volume_mm3"] = json!(1000.2);
+        body["mesh_center_mm"] = json!([6.0, 6.0, 5.015]);
+        let report = compare(&model, &built_as(1000.2, 600.3, [6.0, 6.0, 5.015], corners));
+        assert!(!report.ok, "{}", report.json);
+        assert_eq!(slight(&report.json), 0);
+        // With the center where the volume difference can have moved it, the same body is slightly different.
+        let report = compare(&model, &built_as(1000.5, 600.3, [6.0, 6.0, 5.004], corners));
+        assert_eq!(slight(&report.json), 1, "{}", report.json);
     }
 
     #[test]
