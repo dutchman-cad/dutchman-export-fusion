@@ -2123,7 +2123,7 @@ mod tests {
         assert!(!report.ok);
         assert_eq!(
             differences(&report.json).parts[SINGLE_PART],
-            "body Body1 volume is 18000.00 mm3, not 12000.00 (50.000% off)"
+            "body Body1 volume is 18000.00 mm3, not 12000.00 (50.000% off), body Body1 area agrees (3800.00 mm2), body Body1 center of mass is 0.000 mm away"
         );
     }
 
