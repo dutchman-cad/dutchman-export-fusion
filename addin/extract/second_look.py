@@ -170,6 +170,10 @@ def _spoils(best, tried):
     """Whether a body that was right before isn't any more, or whether that can't be told."""
     if tried is None or tried.validated is None or not tried.check or not tried.check["compared"]:
         return True
+    # A body that differs slightly doesn't match, so a right one must not become one.
+    known = best.check or {}
+    if set(tried.check.get("slight_bodies", [])) - set(known.get("slight_bodies", [])) - set(known.get("wrong_bodies", [])):
+        return True
     if best.validated is not False:
         # Everything was right, or nothing was compared.
         return tried.validated is not True

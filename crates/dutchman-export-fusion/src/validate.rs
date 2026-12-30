@@ -38,6 +38,10 @@ fn mesh_from_stated(expected: &Value) -> f64 {
 /// how far it may be off for a body that is Fusion's own finished shape, when all else is right.
 const STORED_AREA_TOLERANCE: f64 = 1e-3;
 
+/// The volume of a body that is Fusion's own finished shape may be off by this much over its surface, in mm,
+/// before the body counts as wrong. Such a body doesn't count as matching either: see [`slight`].
+const SLIGHT_MM: f64 = 1e-3;
+
 /// Where [`run`] puts the part of each component into the assembly it checks.
 const COMPONENTS: &str = "part_of_component";
 /// The parts whose bodies the script writes as finished shapes, whatever steps the model has for them.
@@ -53,6 +57,7 @@ pub const STOPPED: &str = "stopped";
 const FAILED: &str = "solidcraft-cli eval failed: ";
 
 pub struct Report {
+    /// Nothing is wrong. Some bodies can still differ slightly, and then `json["ok"]` is false.
     pub ok: bool,
     pub json: Value,
 }
@@ -984,6 +989,8 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
     // The placed copies of a part say the same about its bodies.
     let mut noted: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     let mut noted_too: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
+    let mut slight_notes: Vec<String> = Vec::new();
+    let mut noted_slight: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     for (i, (e, a)) in expected.iter().zip(matched.iter()).enumerate() {
         let name = e.get("name").and_then(Value::as_str).unwrap_or("?");
         let part = e.get("part").and_then(Value::as_str);
@@ -1003,6 +1010,10 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let ec = vec3(e.get("center_of_mass_mm"));
         let ac = vec3(a.get("center_of_mass"));
         let mut entry = json!({"index": i, "name": name, "part": part});
+        let finished = only_stored(model, part);
+        if finished {
+            entry["finished_shape"] = json!(true);
+        }
         // Whether everything but the size of the volume is right.
         let mut body_ok = true;
         let mut volume_ok = false;
@@ -1023,7 +1034,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             entry["area_mm2"] = json!({"expected": ea, "actual": aa, "rel_error": err});
             if let Some(off) = meshed.area {
                 entry["area_mm2"]["mesh_rel_error"] = json!(off);
-            } else if err > TOLERANCE && err <= STORED_AREA_TOLERANCE && only_stored(model, part) {
+            } else if err > TOLERANCE && err <= STORED_AREA_TOLERANCE && finished {
                 area_off = Some(err);
             } else {
                 body_ok &= err <= TOLERANCE;
@@ -1059,6 +1070,23 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
             if noted.insert((part, own)) {
                 notes.push(imprecise_note(model, part, own, &mesh));
+            }
+        }
+        // The size of the volume is all that is left to judge here.
+        if let (true, true, false, Some(ev), Some(av), Some(ea)) =
+            (finished, rest_ok, volume_ok, ev, av, ea)
+        {
+            let over = (av - ev).abs() / ea.max(1e-12);
+            if ev > NO_VOLUME_MM3 && over <= SLIGHT_MM {
+                entry["ok"] = json!(false);
+                entry["slight"] = json!(true);
+                entry["over_surface_mm"] = json!(over);
+                let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
+                if noted_slight.insert((part, own)) {
+                    slight_notes.push(slight_note(model, part, own, (av - ev).abs(), ev, over));
+                }
+                bodies.push(entry);
+                continue;
             }
         }
         if rest_ok && volume_ok && area_off.is_none() {
@@ -1162,11 +1190,17 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         }
         extras.push(json!({"name": name, "part": part, "surface": surface}));
     }
-    let ok = problems.is_empty() && bodies.iter().all(|b| b["ok"] == json!(true));
+    let slight_bodies = bodies.iter().filter(|body| is_slight(body)).count();
+    let ok = problems.is_empty()
+        && bodies
+            .iter()
+            .all(|b| b["ok"] == json!(true) || is_slight(b));
     Report {
         ok,
         json: json!({
-            "ok": ok,
+            "ok": ok && slight_bodies == 0,
+            "slight": slight_bodies,
+            "slight_notes": slight_notes,
             "compared": true,
             "tolerance": TOLERANCE,
             "bodies": bodies,
@@ -1176,6 +1210,28 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             "notes": notes,
         }),
     }
+}
+
+/// Whether a report's body is Fusion's own finished shape and differs so little that it counts neither as
+/// matching nor as wrong.
+pub fn is_slight(body: &Value) -> bool {
+    body["slight"] == json!(true)
+}
+
+/// How many bodies of a report differ slightly.
+pub fn slight(report: &Value) -> usize {
+    report["slight"]
+        .as_u64()
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0)
+}
+
+/// What a report says about them.
+pub fn slight_notes(report: &Value) -> Vec<String> {
+    list(report, "slight_notes")
+        .iter()
+        .filter_map(|note| note.as_str().map(str::to_string))
+        .collect()
 }
 
 /// The document of the part with this key.
@@ -1243,6 +1299,30 @@ fn imprecise_note(model: &Value, part: Option<&str>, body: &str, mesh: &MeshVolu
     )
 }
 
+/// `value` with as many decimals as it takes to show two digits of it.
+fn two_digits(value: f64) -> String {
+    let digits = (2..=9).find(|&n| value >= 10f64.powi(1 - n)).unwrap_or(9);
+    format!("{value:.*}", usize::try_from(digits).unwrap_or(9))
+}
+
+/// What to say about a finished shape that differs slightly. It says neither "right" nor "wrong".
+fn slight_note(
+    model: &Value,
+    part: Option<&str>,
+    body: &str,
+    apart: f64,
+    stated: f64,
+    over: f64,
+) -> String {
+    format!(
+        "{}: this body came from Fusion as a finished shape. Its volume in SolidCraft differs from Fusion's by {} mm3 ({}%), about {} micrometers over its surface. Look at it before you use it.",
+        place_of(model, part, body),
+        two_digits(apart),
+        two_digits(apart / stated * 100.0),
+        two_digits(over * 1000.0)
+    )
+}
+
 /// The same for its area and its center of mass, named in `what`.
 fn imprecise_too_note(model: &Value, part: Option<&str>, body: &str, what: &[&str]) -> String {
     format!(
@@ -1279,9 +1359,14 @@ fn called(body: &Value) -> &'static str {
 fn body_differences(body: &Value) -> Vec<String> {
     let name = body["name"].as_str().unwrap_or("?");
     let kind = called(body);
+    if is_slight(body) {
+        return Vec::new();
+    }
     if body["built"] == json!(false) {
         return vec![format!("SolidCraft did not build {kind} {name}")];
     }
+    // No step of ours made such a body, so all its numbers are said, also those that agree.
+    let finished = body["finished_shape"] == json!(true) && body["ok"] != json!(true);
     let mut found = Vec::new();
     // Fusion can state 0 for the volume of a solid, and then its center means nothing either.
     let unmeasured = body["volume_mm3"]["expected"]
@@ -1298,8 +1383,9 @@ fn body_differences(body: &Value) -> Vec<String> {
     let off = |value: &Value| {
         value["rel_error"]
             .as_f64()
-            .filter(|error| *error > TOLERANCE)
+            .filter(|error| finished || *error > TOLERANCE)
     };
+    let mut numbers = Vec::new();
     for (key, label, unit) in [("volume_mm3", "volume", "mm3"), ("area_mm2", "area", "mm2")] {
         if unmeasured && key == "volume_mm3" {
             continue;
@@ -1317,10 +1403,14 @@ fn body_differences(body: &Value) -> Vec<String> {
             let digits = (2..=6)
                 .find(|&n| format!("{actual:.n$}") != format!("{expected:.n$}"))
                 .unwrap_or(6);
-            found.push(format!(
-                "{kind} {name} {label} is {actual:.digits$} {unit}, not {expected:.digits$} ({:.3}% off)",
-                error * 100.0
-            ));
+            numbers.push(if error <= TOLERANCE {
+                format!("{kind} {name} {label} agrees ({actual:.2} {unit})")
+            } else {
+                format!(
+                    "{kind} {name} {label} is {actual:.digits$} {unit}, not {expected:.digits$} ({:.3}% off)",
+                    error * 100.0
+                )
+            });
         }
     }
     let center = &body["center_of_mass_mm"];
@@ -1333,9 +1423,15 @@ fn body_differences(body: &Value) -> Vec<String> {
             .map(|k| (actual[k] - expected[k]).powi(2))
             .sum::<f64>()
             .sqrt();
-        found.push(format!(
+        numbers.push(format!(
             "{kind} {name} center of mass is {apart:.3} mm away"
         ));
+    }
+    if finished && !numbers.is_empty() {
+        // One entry, so that the limit on the entries of a part cuts none of them off.
+        found.push(numbers.join(", "));
+    } else {
+        found.append(&mut numbers);
     }
     if body["bounds_mm"]["ok"] == json!(false) {
         let outside = body["bounds_mm"]["outside_mm"].as_f64().unwrap_or(0.0);
@@ -2526,7 +2622,7 @@ echo 'MEASURED'
         // Nothing else may be off, and the area not by much.
         for (at, value) in [
             ("/bodies/0/area_mm2", json!(3804.0)),
-            ("/bodies/0/volume_mm3", json!(10003.0)),
+            ("/bodies/0/volume_mm3", json!(10004.0)),
             ("/bodies/0/center_of_mass", json!([20.0, 15.1, 5.0])),
             ("/bodies/0/bbox/max", json!([40.0, 31.0, 10.0])),
         ] {
@@ -2560,6 +2656,93 @@ echo 'MEASURED'
         let report = compare(&meshed_model(), &eval(10000.5));
         assert!(report.ok, "{}", report.json);
         assert!(notes(&report.json).is_empty());
+    }
+
+    /// The body of [`eval`] as a finished shape, with 10000 mm3 and 3800 mm2.
+    fn finished_model() -> Value {
+        let mut model = meshed_model();
+        model["bodies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("mesh_volume_mm3");
+        model["timeline"] = json!([{"id": "t1", "name": "Import", "kind": "base_step"}]);
+        model
+    }
+
+    #[test]
+    fn a_finished_shape_just_under_a_micrometer_off_is_neither_right_nor_wrong() {
+        // 3.7 mm3 over 3800 mm2 are 0.97 micrometers, and 3.9 mm3 are 1.03.
+        for volume in [10003.7, 9996.3] {
+            let report = compare(&finished_model(), &eval(volume));
+            assert!(report.ok, "{}", report.json);
+            assert_eq!(report.json["ok"], json!(false));
+            assert_eq!(report.json["bodies"][0]["ok"], json!(false));
+            assert_eq!(slight(&report.json), 1);
+            assert_eq!(report.json["parts"], json!([]));
+            assert!(notes(&report.json).is_empty());
+            assert!(differences(&report.json).parts.is_empty());
+            assert_eq!(
+                slight_notes(&report.json),
+                ["Shell/Body1: this body came from Fusion as a finished shape. Its volume in SolidCraft differs from Fusion's by 3.70 mm3 (0.037%), about 0.97 micrometers over its surface. Look at it before you use it."]
+            );
+        }
+        let report = compare(&finished_model(), &eval(10003.9));
+        assert!(!report.ok);
+        assert_eq!(slight(&report.json), 0);
+        assert!(slight_notes(&report.json).is_empty());
+        assert_eq!(report.json["parts"], json!([SINGLE_PART]));
+    }
+
+    #[test]
+    fn only_the_volume_of_a_finished_shape_may_differ_slightly() {
+        let built = eval(10003.7);
+        // The area may be off as far as before.
+        let mut area = built.clone();
+        area["bodies"][0]["area_mm2"] = json!(3800.9);
+        assert_eq!(slight(&compare(&finished_model(), &area).json), 1);
+        for (at, value) in [
+            ("/bodies/0/area_mm2", json!(3804.0)),
+            ("/bodies/0/center_of_mass", json!([20.0, 15.1, 5.0])),
+            ("/bodies/0/bbox/max", json!([40.0, 31.0, 10.0])),
+        ] {
+            let mut other = built.clone();
+            *other.pointer_mut(at).unwrap() = value;
+            let report = compare(&finished_model(), &other);
+            assert!(!report.ok, "{at}");
+            assert_eq!(slight(&report.json), 0, "{at}");
+        }
+        // A step of ours can have made the difference.
+        let mut stepped = finished_model();
+        stepped["timeline"] = json!([
+            {"id": "t1", "name": "Import", "kind": "base_step"},
+            {"id": "t2", "name": "Fillet1", "kind": "fillet"}
+        ]);
+        let report = compare(&stepped, &built);
+        assert!(!report.ok);
+        assert_eq!(slight(&report.json), 0);
+    }
+
+    #[test]
+    fn a_finished_shape_that_lacks_a_number_stays_wrong() {
+        for missing in ["volume_mm3", "area_mm2", "center_of_mass_mm", "bounds_mm"] {
+            let mut model = finished_model();
+            model["bodies"][0].as_object_mut().unwrap().remove(missing);
+            let report = compare(&model, &eval(10003.7));
+            assert!(!report.ok, "{missing}");
+            assert_eq!(slight(&report.json), 0, "{missing}");
+            assert_eq!(report.json["parts"], json!([SINGLE_PART]), "{missing}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_finished_shape_is_named_with_all_its_numbers() {
+        let mut built = eval(10010.0);
+        built["bodies"][0]["center_of_mass"] = json!([20.0, 15.002, 5.0]);
+        let report = compare(&finished_model(), &built);
+        assert_eq!(
+            differences(&report.json).parts[SINGLE_PART],
+            "body Body1 volume is 10010.00 mm3, not 10000.00 (0.100% off), body Body1 area agrees (3800.00 mm2), body Body1 center of mass is 0.002 mm away"
+        );
     }
 
     #[test]

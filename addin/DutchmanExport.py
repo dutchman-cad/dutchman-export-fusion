@@ -24,7 +24,7 @@ try:
     from extract.runner import MODIFIED, UNRESTORED, ExportStopped, extract_preserving_design  # noqa: E402
     from extract.runner import LINKED_ASKS, LINKED_QUESTION, RECOMPUTED, has_linked  # noqa: E402
     from extract.runner import reading_again, reading_steps  # noqa: E402
-    from extract.runner import export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
+    from extract.runner import check_sentence, export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
     from extract.runner import remove_unfinished, summary_box_text, written_files  # noqa: E402
 except Exception:
     _LOAD_ERROR = traceback.format_exc()
@@ -104,10 +104,9 @@ def _export(app, ui):
             lines.insert(1, sentence)
         else:
             lines.insert(0, sentence)
-    if result["validated"] is True:
-        lines.append("SolidCraft rebuilt the script and the bodies match.")
-    elif result["validated"] is False:
-        lines.append("SolidCraft rebuilt the script and the bodies do NOT match.")
+    checked = check_sentence(result, model)
+    if checked:
+        lines.append(checked)
     lines += result["messages"]
     # In the box itself: the list below it can be cut off.
     lines += [line for line in model["warnings"] if line.startswith(LINKED_ASKS)]

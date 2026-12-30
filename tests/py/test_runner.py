@@ -1324,3 +1324,36 @@ def test_a_new_version_line_stays_visible_above_a_long_summary():
     assert text.splitlines()[0] == "A new version is available."
     assert text.count("A new version is available.") == 1
     assert runner.COPY_QUESTION in text and "75 more lines" in text
+
+
+SLIGHT = ("Nut/Body1: this body came from Fusion as a finished shape. Its volume in SolidCraft differs from Fusion's by "
+          "0.017 mm3 (0.044%), about 0.14 micrometers over its surface. Look at it before you use it.")
+
+
+def test_a_slightly_different_finished_shape_is_neither_matching_nor_wrong():
+    from extract.runner import _COMPLETE_RESULTS, check_sentence, export_summary, slightly_different
+    model = {"assembly": {"documents": {"a": {"source": {"document": "Nut"}, "warnings": [SLIGHT]},
+                                        "b": {"source": {"document": "Plate"}, "warnings": []}}}, "warnings": [SLIGHT]}
+    assert _COMPLETE_RESULTS[4] is True and slightly_different(model) == 1
+    said = check_sentence({"validated": True}, model)
+    assert said == ("SolidCraft rebuilt the script and no body is wrong, but 1 finished shape from Fusion differs "
+                    "slightly. The list names it.")
+    # A design with something wrong says that first.
+    assert check_sentence({"validated": False}, model).endswith("do NOT match.")
+    assert check_sentence({"validated": None}, model) is None
+    counts = export_summary(model).splitlines()[0]
+    assert counts == ("2 components exported, 0 items skipped, 0 kept as stored geometry, 0 Info notices, "
+                      "1 finished shape that differs slightly")
+    plain = {"warnings": []}
+    assert check_sentence({"validated": True}, plain) == "SolidCraft rebuilt the script and the bodies match."
+    assert export_summary(plain).splitlines()[0].endswith("0 Info notices")
+
+
+def test_a_second_reading_may_not_make_a_right_body_slightly_different():
+    from extract.second_look import _spoils
+    seen = lambda validated, wrong=(), slight=(): NS(validated=validated, check={
+        "compared": True, "wrong_bodies": list(wrong), "slight_bodies": list(slight), "extra_bodies": []})
+    assert _spoils(seen(True), seen(True, slight=[2]))
+    assert not _spoils(seen(True, slight=[2]), seen(True, slight=[2]))
+    assert not _spoils(seen(False, wrong=[2]), seen(True, slight=[2]))
+    assert _spoils(seen(True, slight=[2]), seen(False, wrong=[2]))

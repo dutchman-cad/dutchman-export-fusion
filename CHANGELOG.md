@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Give a finished shape from Fusion a message of its own when only its volume differs, by at most 1 micrometer over its surface. Such a body counts neither as matching nor as wrong, and the summary counts it separately. Before, it got the same warning as a wrong shape. A finished shape that is wrong is now named with its volume, area, and center.
 - Pressing Return in **About Dutchman Export...** no longer switches the daily version check off. Only **No** changes that setting; **Yes**, **Cancel**, and Esc keep it.
 - Pressing Return at the installers' question about a running Fusion now ends the installer. Before, it replaced the add-in in use.
 - The add-in has its own icons and starts with Fusion. **About Dutchman Export...** shows the version, the license, and what leaves the computer. Both that window and the export tell people about a newer release; the daily question to GitHub can be switched off.

@@ -328,7 +328,27 @@ def _run(args, runner, cwd=None):
 # The program's sentence that nothing was compared starts with this.
 NOT_CHECKED = "The steps weren't checked against Fusion"
 # What `complete` exits with: every body matches, some differ, or nothing could be compared.
-_COMPLETE_RESULTS = {0: True, 1: False, 3: None}
+_COMPLETE_RESULTS = {0: True, 1: False, 3: None, 4: True}
+# Its 4 means that nothing is wrong, but some finished shapes from Fusion differ slightly. Each has a warning with this.
+DIFFERS_SLIGHTLY = " micrometers over"
+
+
+def slightly_different(model):
+    """How many bodies of the design differ slightly: they count neither as matching nor as wrong."""
+    documents = (model.get("assembly") or {}).get("documents", {}).values()
+    return len({note for part in (model, *documents) for note in part.get("warnings", []) if DIFFERS_SLIGHTLY in note})
+
+
+def check_sentence(result, model):
+    """What the export says about the comparison with Fusion, or None when there was none."""
+    if result["validated"] is None:
+        return None
+    if result["validated"] is False:
+        return "SolidCraft rebuilt the script and the bodies do NOT match."
+    count = slightly_different(model)
+    if not count:
+        return "SolidCraft rebuilt the script and the bodies match."
+    return f"SolidCraft rebuilt the script and no body is wrong, but {count} finished {'shape' if count == 1 else 'shapes'} from Fusion {'differs' if count == 1 else 'differ'} slightly. The list names {'it' if count == 1 else 'them'}."
 
 
 def _say(result, stderr):
@@ -1247,11 +1267,16 @@ def export_summary(model):
                 infos.add((group, note))
             elif as_stored:
                 stored.add(identity)
+            elif DIFFERS_SLIGHTLY in note:
+                pass  # nothing is skipped, and it has a count of its own
             else:
                 skipped.add(identity)
     skipped -= stored
+    slight = slightly_different(model)
     lines = [f"{len(documents)} components exported, {len(skipped)} items skipped, "
              f"{len(stored)} kept as stored geometry, {len(infos)} Info notices"]
+    if slight:
+        lines[0] += f", {slight} finished {'shape' if slight == 1 else 'shapes'} that {'differs' if slight == 1 else 'differ'} slightly"
     for name, notes in groups:
         lines.append(f"\n{name}:")
         lines.extend("  " + note for note in notes)

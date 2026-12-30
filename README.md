@@ -152,8 +152,8 @@ Use `dutchman-export-fusion emit --help` and `validate --help` for options.
 
 `dutchman-export-fusion complete design.model.json -o design.solidcraft.json` emits, validates,
 and switches the parts that come out wrong to their stored shapes, then lists what each part came to.
-One build names every wrong part. It exits with 1 when bodies still differ, and with 3 when nothing
-could be compared. `emit --solidcraft-cli` compares the same way; without it, `emit` says that the
+One build names every wrong part. It exits with 1 when bodies still differ, with 3 when nothing
+could be compared, and with 4 when nothing is wrong but some finished shapes from Fusion differ slightly. `emit --solidcraft-cli` compares the same way; without it, `emit` says that the
 steps weren't checked.
 
 In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its install action.
