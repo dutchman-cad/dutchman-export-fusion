@@ -920,12 +920,30 @@ def test_a_refused_step_whose_bodies_cannot_be_read_joins_the_next_one():
                for note in part['fixed']['warnings'])
 
 
+def test_a_fixed_change_says_what_fusion_has_just_before_it():
+    part = exported(boxed(grow(2), odd(Body1=3))[0])
+    change = part['fixed']['timeline'][-1]
+    assert [(body['name'], body['volume_mm3']) for body in change['before']] == [('Body1', 2000.0)]
+    assert 'before_shapes' not in change and 'tries' not in part['fixed']  # every step before it is proven
+
+
+def test_a_fixed_change_without_the_bodies_before_it_says_nothing_about_them():
+    design, _ = boxed(grow(2), odd(Body1=3))
+    entry = next(entry for entry in design.timeline._items if entry.name == 'Odd1')
+    plain = entry.rollTo
+    entry.rollTo = lambda before: False if before else plain(before)
+    part = exported(design)
+    assert fixed(part)[-1] == ('fixed_change', 'Odd1') and 'before' not in part['fixed']['timeline'][-1]
+
+
 def test_steps_that_are_tried_stay_before_a_refused_one():
     part = exported(moved_faces(rounded(3, 'Round1'), odd('Odd2', Body1=4)))
     tried, own = part['fixed']  # the one with the most steps comes first
     assert rows(tried) == [('sketch', 'Sketch1'), ('extrude', 'Own'), ('offset_faces', 'MoveFace1'),
                            ('chamfer', 'MoveFace1_2'), ('fillet', 'Round1'), ('fixed_change', 'Odd2')]
     assert tried['tries'] == ['MoveFace1'] and 'trial' not in part
+    # Fusion's own shape there has to prove the step that was tried.
+    assert [body['name'] for body in tried['timeline'][-1]['before_shapes']] == ['Body1']
     assert [row for row in rows(own) if row[0] == 'fixed_change'] == [('fixed_change', 'MoveFace1'),
                                                                      ('fixed_change', 'Odd2')]
     record = next(record for record in part['tries'] if record['id'] in tried['try_ids'])

@@ -122,13 +122,23 @@ def _plan(model, check, known, trials):
     have, so that no other one is taken for it. `trials` gets the keys of those that are read for a trial."""
     asks = {}
     trials.clear()
+    # What SolidCraft refused before a fixed change. The part itself never had these steps.
+    before = {lost["part"]: lost for lost in check.get("fixed_refused", ())}
     for lost in check["fell_back"]:
         part = _part_of(model, lost["part"])
         if part is None:
             continue
-        without = known.setdefault(lost["part"], _Known()).next(part, lost)
+        own = known.setdefault(lost["part"], _Known())
+        more = lost["part"] in before and own.learn(before[lost["part"]])
+        without = own.next(part, lost) or (list(own.refused) if more else None)
         if without:
             asks[lost["part"]] = {"document": part["source"].get("document"), "without": without}
+        before.pop(lost["part"], None)
+    for key, lost in before.items():
+        part = _part_of(model, key)
+        own = known.setdefault(key, _Known())
+        if part is not None and own.learn(lost):
+            asks[key] = {"document": part["source"].get("document"), "without": list(own.refused)}
     for lost in check.get("trials", ()):
         part = _part_of(model, lost["part"])
         if part is None or lost["part"] in asks or not part.get("trial"):
@@ -249,7 +259,7 @@ def _not_tried(source, asks, check):
     """[(part's name, part, names of its steps)] of the steps that stay lost because `asks` weren't read: all of
     a part's steps but those that SolidCraft refused and those of the version that is in use."""
     found = []
-    for lost in [*check["fell_back"], *check.get("trials", ())]:
+    for lost in [*check["fell_back"], *check.get("trials", ()), *check.get("fixed_refused", ())]:
         part = _part_of(source, lost["part"])
         if lost["part"] not in asks or any(part is each for _, each, _ in found):
             continue

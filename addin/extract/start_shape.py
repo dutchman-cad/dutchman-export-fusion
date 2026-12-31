@@ -302,6 +302,8 @@ def _replace_inputs(entry, names):
 
 # How many steps of a part can be fixed changes. Each costs the converter several builds.
 MOST_FIXED = 8
+# How many seconds the fine meshes of the bodies before those steps may take in all.
+BEFORE_SECONDS = 30.0
 
 
 class StartShapes:
@@ -653,6 +655,22 @@ class StartShapes:
         finally:
             self.cut = cut
 
+    def _bodies_before(self, change, meshes):
+        """What Fusion says about the bodies just before a step that can't be exported. The steps up to there
+        are compared with it, because the fixed change would hide what is wrong with them."""
+        from .bodies import body_numbers
+        if not self.roll(change.tobj, True):
+            raise features.Unsupported("Fusion couldn't roll its timeline to just before it")
+        present = self._present()
+        if present is None:
+            raise features.Unsupported("Fusion couldn't show the bodies just before it")
+        solids = [body for body in present if getattr(body, "isSolid", True)]
+        found = {"before": [{"name": _name(body), **body_numbers(body, self.component, meshes)[0]} for body in solids]}
+        if self.ctx.tried and solids:  # a step that Fusion doesn't prove is held against the shape itself
+            found["before_shapes"] = self._store(solids, change.tid + "_before", change.name,
+                                                 ("before", change.place))["step_bodies"]
+        return found
+
     def store_changes(self, timeline):
         """Read the version of the part that keeps the steps before those that can't be exported. Each of
         these is a row there with the finished bodies after it, which the converter turns into a fixed
@@ -668,7 +686,8 @@ class StartShapes:
         if not any(map(_changes_body, (row for row in timeline[:ends[-1] + 1] if row["kind"] != "unsupported"))):
             return
         first = max(0, len(self.changes) - MOST_FIXED)
-        rows, begin, joined = [], 0, []
+        from .bodies import MeshVolumes
+        rows, begin, joined, before, meshes = [], 0, [], None, MeshVolumes(seconds=BEFORE_SECONDS)
         try:
             for change, end in list(zip(self.changes, ends))[first:]:
                 own = end >= 0 and timeline[end]["kind"] == "unsupported" and timeline[end]["id"] == change.tid
@@ -677,6 +696,10 @@ class StartShapes:
                 rows += [row for row in between if not _changes_body(row)
                          and row["kind"] not in ("unsupported", "base_step")] if joined else between
                 begin = end + 1
+                try:
+                    before = self._bodies_before(change, meshes) if before is None else before
+                except Exception:
+                    before = {}  # nothing can show that the steps before it are right
                 try:
                     after = self._bodies_after(change)
                 except Exception:
@@ -689,7 +712,8 @@ class StartShapes:
                     self.ctx.warn(f"Info: {owner}/{change.name}: its fixed change also has {', '.join(joined)} and the "
                                   "steps between them, because Fusion doesn't give the bodies there")
                     joined = []
-                rows.append({**after, "kind": "fixed_change", "reason": change.reason})
+                rows.append({**after, **before, "kind": "fixed_change", "reason": change.reason})
+                before = None
         except Exception as exc:
             owner = getattr(self.component, "name", "Component")
             self.ctx.warn(f"Info: {owner}/{change.name}: the steps before it couldn't be kept: "

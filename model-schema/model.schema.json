@@ -4470,6 +4470,68 @@
               }
             ]
           }
+        },
+        "before": {
+          "type": "array",
+          "description": "What the application says about the solid bodies just before the step: the numbers of a body in `bodies`. The steps before it are compared with these.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "volume_mm3",
+              "area_mm2",
+              "center_of_mass_mm"
+            ]
+          }
+        },
+        "before_shapes": {
+          "type": "array",
+          "description": "These bodies as finished shapes. Only there when a step before it was tried and isn't proven.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "step_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "same_as": {
+                "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
+                "type": "object",
+                "required": [
+                  "row",
+                  "body"
+                ],
+                "properties": {
+                  "row": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "step_text"
+                ]
+              },
+              {
+                "required": [
+                  "same_as"
+                ]
+              }
+            ]
+          }
         }
       },
       "additionalProperties": false

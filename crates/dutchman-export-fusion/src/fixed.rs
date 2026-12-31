@@ -2,9 +2,9 @@
 //! Every proposed replacement is rebuilt at its own place before it becomes a version candidate.
 
 use crate::runs::{self, Folder, Ran};
-use crate::{validate, versions};
+use crate::{trials, validate, versions};
 use serde_json::{json, Value};
-use solidcraft_emit::part_name;
+use solidcraft_emit::{part_name, ParameterNames};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -15,6 +15,8 @@ const MOST: usize = 8;
 // still applies, and every subprocess here shares this deadline rather than getting a fresh one.
 const SECONDS: u64 = 300;
 const MARGINS: [f64; 3] = [0.237, 0.613, 1.37];
+const NO_BEFORE: &str =
+    "Fusion doesn't show the bodies just before it, so nothing proves the steps up to there";
 const DIFFERENT: &str = "the replacement does not match the stored bodies";
 const NO_BOXES: &str = "the changed faces give no boxes that leave part of the body outside";
 
@@ -26,9 +28,54 @@ pub fn dropped(part: &str, why: &str) -> String {
     format!("{part}: the version with fixed changes was dropped: {why}")
 }
 
+/// The versions of a part with fixed changes: one, or several with the one that has the most steps first.
+pub fn all(document: &Value) -> Vec<&Value> {
+    match &document["fixed"] {
+        Value::Array(versions) => versions.iter().collect(),
+        Value::Object(_) => vec![&document["fixed"]],
+        _ => Vec::new(),
+    }
+}
+
 /// Only a checked replacement is offered to the ordinary version chooser.
+pub fn prepared(document: &Value) -> Vec<&Value> {
+    let mut versions = all(document);
+    versions.retain(|version| version["prepared"] == true);
+    versions
+}
+
 pub fn ready(document: &Value) -> bool {
-    document["fixed"]["prepared"] == true
+    !prepared(document).is_empty()
+}
+
+/// Why steps can't be kept, and the ones that SolidCraft refused, as `Versions::fell_back` names them.
+#[derive(Debug)]
+struct Lost {
+    why: String,
+    refused: Vec<Value>,
+}
+
+impl From<String> for Lost {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            refused: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for Lost {
+    fn from(why: &str) -> Self {
+        why.to_string().into()
+    }
+}
+
+/// What [`prepare`] did.
+pub struct Prepared {
+    /// Whether a part had such a version.
+    pub any: bool,
+    /// The steps that SolidCraft refused before a fixed change, by part. The part's own reading never had them.
+    pub refused: Vec<Value>,
 }
 
 pub fn count(document: &Value) -> usize {
@@ -47,16 +94,18 @@ fn note(part: &str, row: &Value) -> String {
 
 /// Prepare candidates once, without changing any part's current timeline. A failed preparation
 /// leaves that timeline, its stored shape, and its other versions available exactly as before.
-pub fn prepare(model: &mut Value, cli: &str, forced: &BTreeMap<String, String>) -> bool {
+pub fn prepare(model: &mut Value, cli: &str, forced: &BTreeMap<String, String>) -> Prepared {
     let keys: Vec<String> = solidcraft_emit::parts(model)
         .into_iter()
-        .filter(|(key, part)| part["fixed"].is_object() && !forced.contains_key(*key))
+        .filter(|(key, part)| !all(part).is_empty() && !forced.contains_key(*key))
         .map(|(key, _)| key.to_string())
         .collect();
-    let changed = !keys.is_empty();
+    let any = !keys.is_empty();
+    let mut said = Vec::new();
     let cli = crate::alone::from_anywhere(cli);
+    let names = solidcraft_emit::parameter_names(model);
     for key in keys {
-        let schema = model["schema"].clone();
+        let home = trials::home_of(model, &names, &key);
         let Some(document) = crate::document_mut(model, &key) else {
             continue;
         };
@@ -65,27 +114,51 @@ pub fn prepare(model: &mut Value, cli: &str, forced: &BTreeMap<String, String>) 
         if ready(document) {
             continue;
         }
-        let result = (|| {
-            let mut engine = Engine::new(document, &schema, &cli)?;
-            rewrite(document, &mut engine)
-        })();
-        install(document, result);
-    }
-    changed
-}
-
-fn install(document: &mut Value, result: Result<Value, String>) {
-    match result {
-        Ok(version) => document["fixed"] = version,
-        Err(why) => {
-            let warning = dropped(part_name(document), &why);
-            let mut warnings = list(document, "warnings").to_vec();
-            warnings.push(json!(warning));
-            document["warnings"] = json!(warnings);
-            if let Some(fields) = document.as_object_mut() {
-                fields.remove("fixed");
+        let mut refused: Vec<Value> = Vec::new();
+        let results = all(document)
+            .into_iter()
+            .map(|version| {
+                let mut engine = Engine::new(&home, &names, &key, &cli)?;
+                rewrite(document, version, &mut engine, &mut refused)
+            })
+            .collect();
+        let mut steps: Vec<Value> = Vec::new();
+        for step in refused {
+            if step["name"].is_string() && !steps.iter().any(|known| known["step"] == step["step"])
+            {
+                steps.push(step);
             }
         }
+        if !steps.is_empty() {
+            said.push(json!({"part": key, "refused": steps}));
+        }
+        install(document, results);
+    }
+    Prepared { any, refused: said }
+}
+
+fn install(document: &mut Value, results: Vec<Result<Value, String>>) {
+    let mut kept = Vec::new();
+    let mut warnings = list(document, "warnings").to_vec();
+    for result in results {
+        match result {
+            Ok(version) => kept.push(version),
+            Err(why) => {
+                let warning = json!(dropped(part_name(document), &why));
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+            }
+        }
+    }
+    let Some(fields) = document.as_object_mut() else {
+        return;
+    };
+    fields.insert("warnings".into(), json!(warnings));
+    if kept.is_empty() {
+        fields.remove("fixed");
+    } else {
+        fields.insert("fixed".into(), json!(kept));
     }
 }
 
@@ -129,6 +202,14 @@ struct Pieces {
 }
 
 trait Builder {
+    /// The rows in the way that SolidCraft builds them, when that gives the `bodies` that Fusion states
+    /// there, and `shapes`, if any.
+    fn proven(
+        &mut self,
+        timeline: &[Value],
+        bodies: &Value,
+        shapes: Option<&Value>,
+    ) -> Result<Vec<Value>, Lost>;
     fn build(&mut self, timeline: &[Value]) -> Result<Snapshot, String>;
     fn pieces(
         &mut self,
@@ -145,18 +226,20 @@ struct Names {
     next: usize,
 }
 
+/// Every text in a value.
+fn texts(value: &Value, taken: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            taken.insert(text.clone());
+        }
+        Value::Array(values) => values.iter().for_each(|value| texts(value, taken)),
+        Value::Object(fields) => fields.values().for_each(|value| texts(value, taken)),
+        _ => {}
+    }
+}
+
 impl Names {
     fn new(document: &Value) -> Self {
-        fn texts(value: &Value, taken: &mut BTreeSet<String>) {
-            match value {
-                Value::String(text) => {
-                    taken.insert(text.clone());
-                }
-                Value::Array(values) => values.iter().for_each(|value| texts(value, taken)),
-                Value::Object(fields) => fields.values().for_each(|value| texts(value, taken)),
-                _ => {}
-            }
-        }
         let mut taken = BTreeSet::new();
         texts(document, &mut taken);
         Self { taken, next: 0 }
@@ -254,12 +337,151 @@ fn same_bodies(expected: &Snapshot, actual: &Snapshot) -> bool {
         })
 }
 
-fn rewrite(document: &Value, builder: &mut impl Builder) -> Result<Value, String> {
-    let mut timeline = document["fixed"]["timeline"].clone();
-    let rows = timeline.as_array().ok_or(DIFFERENT)?;
-    let changes = rows
+/// The part from behind a refused step: its finished bodies there, and what draws the later steps.
+fn begin_behind(written: &[Value], step: &Value, later: &[Value]) -> Vec<Value> {
+    let mut used = BTreeSet::new();
+    later.iter().for_each(|row| texts(row, &mut used));
+    let mut rows = Vec::new();
+    for row in written.iter().rev() {
+        let draws = matches!(
+            row["kind"].as_str(),
+            Some("sketch" | "sketch_3d" | "construction_plane")
+        );
+        let named = ["id", "name"]
+            .iter()
+            .any(|key| row[*key].as_str().is_some_and(|text| used.contains(text)));
+        if draws && named {
+            texts(row, &mut used); // a sketch can stand on a plane before it
+            rows.push(row.clone());
+        }
+    }
+    rows.reverse();
+    if !list(step, "step_bodies").is_empty() {
+        let text = |key: &str| step[key].as_str().unwrap_or("step").to_string();
+        rows.push(json!({"kind": "base_step", "id": text("id") + "_start",
+            "name": text("name") + " start", "suppressed": false, "step_bodies": step["step_bodies"]}));
+    }
+    rows
+}
+
+/// Put pieces in the place of the refused `step`, behind the rows `written`. The first `proven` of these
+/// are known to be right. With `tried`, a step before it was only guessed.
+fn replace(
+    written: &mut Vec<Value>,
+    step: &Value,
+    names: &mut Names,
+    builder: &mut impl Builder,
+    proven: usize,
+    tried: bool,
+) -> Result<(), Lost> {
+    step["step_bodies"].as_array().ok_or(DIFFERENT)?;
+    let mut before = None;
+    if written.len() > proven {
+        // The pieces would hide what is wrong with the steps up to here.
+        let bodies = step.get("before").ok_or(NO_BEFORE)?;
+        if list(step, "before").is_empty() {
+            let built = builder.build(written)?;
+            if !built.bodies.is_empty() {
+                return Err(DIFFERENT.into());
+            }
+            before = Some(built);
+        } else {
+            let shapes = step.get("before_shapes");
+            if tried && shapes.is_none() {
+                return Err(NO_BEFORE.into());
+            }
+            *written = builder.proven(written, bodies, shapes)?;
+        }
+    }
+    let before = match before {
+        Some(before) => before,
+        None => builder.build(written)?,
+    };
+    let mut stored = step.clone();
+    stored["kind"] = json!("base_step");
+    stored["fixed"] = json!(true);
+    // An empty list means the step removed the last body.
+    let stored_rows = if list(&stored, "step_bodies").is_empty() {
+        Vec::new()
+    } else {
+        vec![stored]
+    };
+    let after = builder.build(&stored_rows)?;
+    let wanted: BTreeSet<String> = list(step, "step_bodies")
         .iter()
-        .filter(|row| row["kind"] == "fixed_change" && row["suppressed"] != true)
+        .filter_map(|body| body["name"].as_str().map(str::to_string))
+        .collect();
+    if wanted.len() != list(step, "step_bodies").len()
+        || wanted != after.bodies.keys().cloned().collect()
+    {
+        return Err(DIFFERENT.into());
+    }
+    let start = written.len();
+    for body in before
+        .bodies
+        .keys()
+        .filter(|name| !after.bodies.contains_key(*name))
+    {
+        written.push(remove(names, step, body));
+    }
+    for (body, expected) in &after.bodies {
+        let Some(actual) = before.bodies.get(body) else {
+            let shape = list(step, "step_bodies")
+                .iter()
+                .find(|shape| shape["name"] == *body)
+                .ok_or(DIFFERENT)?;
+            let piece = Piece {
+                text: shape["step_text"].as_str().ok_or(DIFFERENT)?.into(),
+                label: shape["label"].as_str().unwrap_or(body).into(),
+            };
+            written.push(base(names, step, body, &piece, "join"));
+            continue;
+        };
+        if validate::same_solid(expected, actual) {
+            continue;
+        }
+        let rows = first_exact(|method| {
+            let pieces = builder.pieces(&before, &after, body, method)?;
+            let rows = replacement(names, step, body, pieces);
+            let mut trial = written.clone();
+            trial.extend(rows.clone());
+            let built = builder.build(&trial)?;
+            if built
+                .bodies
+                .get(body)
+                .is_some_and(|built| validate::same_solid(expected, built))
+            {
+                Ok(rows)
+            } else {
+                Err(DIFFERENT.into())
+            }
+        })?;
+        written.extend(rows);
+    }
+    if written.len() == start {
+        written.push(names.row(step, "empty_base", "unchanged"));
+    }
+    if !same_bodies(&after, &builder.build(written)?) {
+        return Err(DIFFERENT.into());
+    }
+    written[start]["fixed_change"] =
+        json!({"id": step["id"], "name": step["name"], "reason": step["reason"]});
+    Ok(())
+}
+
+/// The version `fixed` of the part with pieces in the place of its fixed changes. Where that can't be done,
+/// the part begins behind that change. `refused` gets the steps that SolidCraft refused on the way.
+fn rewrite(
+    document: &Value,
+    fixed: &Value,
+    builder: &mut impl Builder,
+    refused: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let mut timeline = fixed["timeline"].clone();
+    let is_change = |row: &Value| row["kind"] == "fixed_change" && row["suppressed"] != true;
+    let changes = list(fixed, "timeline")
+        .iter()
+        .filter(|row| is_change(row))
         .count();
     if changes > MOST {
         return Err(format!(
@@ -267,97 +489,62 @@ fn rewrite(document: &Value, builder: &mut impl Builder) -> Result<Value, String
         ));
     }
     versions::fill_texts(&mut timeline, document, |_| true);
-    let mut written = Vec::new();
-    let mut warnings = list(&document["fixed"], "warnings").to_vec();
+    let part = part_name(document);
+    let tried = !list(fixed, "tries").is_empty();
     let mut names = Names::new(document);
-    for step in timeline.as_array().ok_or(DIFFERENT)? {
-        if step["kind"] != "fixed_change" || step["suppressed"] == true {
+    let mut written: Vec<Value> = Vec::new();
+    let mut proven = 0;
+    let mut kept: Vec<String> = Vec::new();
+    let mut begins = None;
+    let mut last = DIFFERENT.to_string();
+    let rows = timeline.as_array().ok_or(DIFFERENT)?;
+    for (at, step) in rows.iter().enumerate() {
+        if !is_change(step) {
             written.push(step.clone());
             continue;
         }
-        let result: Result<(), String> = (|| {
-            step["step_bodies"].as_array().ok_or(DIFFERENT)?;
-            let before = builder.build(&written)?;
-            let mut stored = step.clone();
-            stored["kind"] = json!("base_step");
-            stored["fixed"] = json!(true);
-            // An empty list means the step removed the last body.
-            let stored_rows = if list(&stored, "step_bodies").is_empty() {
-                Vec::new()
-            } else {
-                vec![stored]
-            };
-            let after = builder.build(&stored_rows)?;
-            let wanted: BTreeSet<String> = list(step, "step_bodies")
-                .iter()
-                .filter_map(|body| body["name"].as_str().map(str::to_string))
-                .collect();
-            if wanted.len() != list(step, "step_bodies").len()
-                || wanted != after.bodies.keys().cloned().collect()
-            {
-                return Err(DIFFERENT.into());
+        let mut next = written.clone();
+        match replace(&mut next, step, &mut names, builder, proven, tried) {
+            Ok(()) => {
+                written = next;
+                kept.push(note(part, step));
             }
-            let start = written.len();
-            for body in before
-                .bodies
-                .keys()
-                .filter(|name| !after.bodies.contains_key(*name))
-            {
-                written.push(remove(&mut names, step, body));
+            Err(lost) => {
+                refused.extend(lost.refused);
+                let name = step["name"].as_str().unwrap_or("Step");
+                last = format!("{name}: {}", lost.why);
+                begins = Some(format!(
+                    "Info: {part}/{name}: the steps before it couldn't be kept beside a fixed change: {}",
+                    lost.why
+                ));
+                written = begin_behind(&written, step, &rows[at + 1..]);
+                kept.clear();
             }
-            for (body, expected) in &after.bodies {
-                let Some(actual) = before.bodies.get(body) else {
-                    let shape = list(step, "step_bodies")
-                        .iter()
-                        .find(|shape| shape["name"] == *body)
-                        .ok_or(DIFFERENT)?;
-                    let piece = Piece {
-                        text: shape["step_text"].as_str().ok_or(DIFFERENT)?.into(),
-                        label: shape["label"].as_str().unwrap_or(body).into(),
-                    };
-                    written.push(base(&mut names, step, body, &piece, "join"));
-                    continue;
-                };
-                if validate::same_solid(expected, actual) {
-                    continue;
-                }
-                let rows = first_exact(|method| {
-                    let pieces = builder.pieces(&before, &after, body, method)?;
-                    let rows = replacement(&mut names, step, body, pieces);
-                    let mut trial = written.clone();
-                    trial.extend(rows.clone());
-                    let built = builder.build(&trial)?;
-                    if built
-                        .bodies
-                        .get(body)
-                        .is_some_and(|built| validate::same_solid(expected, built))
-                    {
-                        Ok(rows)
-                    } else {
-                        Err(DIFFERENT.into())
-                    }
-                })?;
-                written.extend(rows);
-            }
-            if written.len() == start {
-                written.push(names.row(step, "empty_base", "unchanged"));
-            }
-            if !same_bodies(&after, &builder.build(&written)?) {
-                return Err(DIFFERENT.into());
-            }
-            written[start]["fixed_change"] =
-                json!({"id": step["id"], "name": step["name"], "reason": step["reason"]});
-            Ok(())
-        })();
-        if let Err(why) = result {
-            return Err(format!(
-                "{}: {why}",
-                step["name"].as_str().unwrap_or("Step")
-            ));
         }
-        warnings.push(json!(note(part_name(document), step)));
+        proven = written.len();
     }
-    Ok(json!({"timeline": written, "warnings": warnings, "prepared": true}))
+    if kept.is_empty() {
+        return Err(last);
+    }
+    if written.len() > proven {
+        if let Some(bodies) = document.get("bodies") {
+            // The finished shapes prove guessed steps here, as they do for a trial.
+            let shapes = document["stored"].get("step_bodies").filter(|_| tried);
+            written = builder.proven(&written, bodies, shapes).map_err(|lost| {
+                refused.extend(lost.refused);
+                lost.why
+            })?;
+        }
+    }
+    let mut warnings = list(fixed, "warnings").to_vec();
+    warnings.extend(begins.into_iter().chain(kept).map(|note| json!(note)));
+    let mut version = json!({"timeline": written, "warnings": warnings, "prepared": true});
+    for key in ["tries", "try_ids"] {
+        if let Some(value) = fixed.get(key) {
+            version[key] = value.clone();
+        }
+    }
+    Ok(version)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -551,15 +738,34 @@ fn cmd(command: &str, params: Value) -> Value {
 struct Engine<'a> {
     folder: Folder,
     cli: &'a Path,
+    home: &'a Value,
+    key: &'a str,
     part: Value,
     deadline: Instant,
     next: usize,
+    /// The command that stopped the last run, and what SolidCraft said.
+    stopped: Option<(usize, String)>,
 }
 
 impl<'a> Engine<'a> {
-    fn new(document: &Value, schema: &Value, cli: &'a Path) -> Result<Self, String> {
+    fn new(
+        home: &'a Value,
+        names: &ParameterNames,
+        key: &'a str,
+        cli: &'a Path,
+    ) -> Result<Self, String> {
+        let document = solidcraft_emit::parts(home)
+            .into_iter()
+            .find(|(known, _)| *known == key)
+            .map(|(_, document)| document)
+            .ok_or("the part for this reading is missing")?;
         let mut part = document.clone();
-        part["schema"] = schema.clone();
+        part["schema"] = home["schema"].clone();
+        let own = names.get(key).cloned().unwrap_or_default();
+        part = solidcraft_emit::with_parameter_names(
+            part,
+            &BTreeMap::from([(solidcraft_emit::SINGLE_PART.to_string(), own)]),
+        );
         if let Some(fields) = part.as_object_mut() {
             for key in [
                 "stored",
@@ -576,9 +782,12 @@ impl<'a> Engine<'a> {
         Ok(Self {
             folder: Folder::new("fixed")?,
             cli,
+            home,
+            key,
             part,
             deadline: Instant::now() + Duration::from_secs(SECONDS),
             next: 0,
+            stopped: None,
         })
     }
 
@@ -620,6 +829,7 @@ impl<'a> Engine<'a> {
             };
         if !output.status.success() {
             let why = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            self.stopped = validate::failed_step(&why).map(|step| (step, why.clone()));
             let name = validate::failed_step(&why)
                 .and_then(|step| step.checked_sub(1))
                 .and_then(|at| commands.get(at))
@@ -883,7 +1093,46 @@ impl Builder for Engine<'_> {
         if let Some(why) = runs::too_many(&emitted.script) {
             return Err(why);
         }
-        self.measured(validate::building_commands(&path), None)
+        // A color, a cosmetic thread, or a constraint that SolidCraft refuses decides no shape.
+        let mut failed = BTreeSet::new();
+        loop {
+            self.stopped = None;
+            let why = match self.measured(validate::building_commands(&path), None) {
+                Ok(built) => return Ok(built),
+                Err(why) => why,
+            };
+            let Some((step, problem)) = self.stopped.take() else {
+                return Err(why);
+            };
+            if crate::drop_label(&mut emitted.script, step, &problem, &mut failed).is_none() {
+                return Err(why);
+            }
+            crate::write_commands(&emitted.script, &path)?;
+        }
+    }
+
+    fn proven(
+        &mut self,
+        timeline: &[Value],
+        bodies: &Value,
+        shapes: Option<&Value>,
+    ) -> Result<Vec<Value>, Lost> {
+        // Its rounds have their own limits, so they don't count against the time for the pieces.
+        let began = Instant::now();
+        let came = trials::steps_before(self.home, self.key, timeline, bodies, shapes, self.cli);
+        self.deadline += began.elapsed();
+        came.map_err(|said| {
+            let refused = list(&said, "refused").to_vec();
+            let step = refused.iter().find(|step| step["name"].is_string());
+            let why = step.or(refused.last()).unwrap_or(&said)["why"]
+                .as_str()
+                .unwrap_or("it gave no reason");
+            let why = match step.and_then(|step| step["name"].as_str()) {
+                Some(name) => format!("SolidCraft refused {name}: {why}"),
+                None => why.to_string(),
+            };
+            Lost { why, refused }
+        })
     }
 
     fn pieces(
@@ -939,7 +1188,7 @@ mod tests {
     }
 
     fn change(name: &str, bodies: &[Value]) -> Value {
-        json!({"kind": "fixed_change", "id": name, "name": name, "suppressed": false,
+        json!({"kind": "fixed_change", "id": name, "name": name, "suppressed": false, "before": [{"name": "Block"}],
             "reason": "the edge could not be rounded", "step_bodies": bodies.iter().map(shape).collect::<Vec<_>>()})
     }
 
@@ -976,7 +1225,28 @@ mod tests {
         }
     }
 
+    /// [`rewrite`] for the only version of the part.
+    fn rewritten(document: &Value, built: &mut impl Builder) -> Result<Value, String> {
+        rewrite(document, &document["fixed"], built, &mut Vec::new())
+    }
+
     impl Builder for Built {
+        fn proven(
+            &mut self,
+            timeline: &[Value],
+            _: &Value,
+            _: Option<&Value>,
+        ) -> Result<Vec<Value>, Lost> {
+            let raised = |row: &Value| row["kind"] == "extrude" && row["name"] == "Raise";
+            if self.ordinary_stops && timeline.iter().any(raised) {
+                return Err(Lost {
+                    why: "Raise: refused".into(),
+                    refused: vec![json!({"step": "t2", "name": "Raise", "why": "refused"})],
+                });
+            }
+            Ok(timeline.to_vec())
+        }
+
         fn build(&mut self, timeline: &[Value]) -> Result<Snapshot, String> {
             let mut bodies = BTreeMap::new();
             for row in timeline {
@@ -985,9 +1255,6 @@ mod tests {
                 }
                 match row["kind"].as_str() {
                     Some("extrude") => {
-                        if self.ordinary_stops {
-                            return Err("Raise: refused".into());
-                        }
                         let body = row["after"].clone();
                         bodies.insert(body["name"].as_str().unwrap().to_string(), body);
                     }
@@ -1054,7 +1321,7 @@ mod tests {
     #[test]
     fn thin_keeps_the_earlier_editable_step_and_writes_cut_before_join() {
         let mut built = Built::default();
-        let version = rewrite(&part(), &mut built).unwrap();
+        let version = rewritten(&part(), &mut built).unwrap();
         assert_eq!(built.tried, [Method::Thin]);
         let rows = list(&version, "timeline");
         assert_eq!(rows[0]["name"], "Raise");
@@ -1088,7 +1355,7 @@ mod tests {
                 thin_wrong: wrong,
                 ..Built::default()
             };
-            rewrite(&part(), &mut built).unwrap();
+            rewritten(&part(), &mut built).unwrap();
             assert_eq!(built.tried, [Method::Thin, Method::Boxes(0.237)]);
         }
         let mut methods = Vec::new();
@@ -1122,9 +1389,9 @@ mod tests {
             boxes_stop: true,
             ..Built::default()
         };
-        let result = rewrite(&document, &mut built);
+        let result = rewritten(&document, &mut built);
         assert!(result.is_err());
-        install(&mut document, result);
+        install(&mut document, vec![result]);
         for key in ["timeline", "stored", "other"] {
             assert_eq!(document[key], original[key]);
         }
@@ -1141,10 +1408,68 @@ mod tests {
             ordinary_stops: true,
             ..Built::default()
         };
-        assert!(rewrite(&part(), &mut built)
+        assert!(rewritten(&part(), &mut built)
             .unwrap_err()
             .contains("Raise: refused"));
         assert!(built.tried.is_empty());
+    }
+
+    #[test]
+    fn a_part_begins_behind_a_change_whose_earlier_steps_are_refused() {
+        let mut document = part();
+        let mut later = change("Fillet2", &[pocket()]);
+        later["id"] = json!("t5");
+        let plane = |id: &str| json!({"kind": "construction_plane", "id": id, "name": id});
+        let sketch =
+            |id: &str, plane: &str| json!({"kind": "sketch", "id": id, "name": id, "plane": plane});
+        let rows = document["fixed"]["timeline"].as_array_mut().unwrap();
+        rows.splice(
+            0..0,
+            [
+                plane("p1"),
+                plane("p2"),
+                sketch("s1", "p1"),
+                sketch("s2", "p2"),
+            ],
+        );
+        rows.push(json!({"kind": "sweep", "id": "t4", "name": "Sweep1", "sketch": "s1"}));
+        rows.push(later);
+        document["fixed"]["tries"] = json!([]);
+        let mut built = Built {
+            ordinary_stops: true,
+            ..Built::default()
+        };
+        let mut refused = Vec::new();
+        let version = rewrite(&document, &document["fixed"], &mut built, &mut refused).unwrap();
+        let rows = list(&version, "timeline");
+        let names: Vec<_> = rows[..4]
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["p1", "s1", "Fillet1 start", "Sweep1"]);
+        assert_eq!(count(&version), 1);
+        assert_eq!(refused[0]["name"], "Raise");
+        let said = list(&version, "warnings")[0].as_str().unwrap();
+        assert!(
+            said.contains("Part/Fillet1: the steps before it couldn't be kept"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn steps_that_nothing_proves_are_not_kept_before_a_fixed_change() {
+        let mut document = part();
+        document["fixed"]["tries"] = json!(["Raise"]);
+        assert!(rewritten(&document, &mut Built::default())
+            .unwrap_err()
+            .contains("nothing proves the steps"));
+        document["fixed"]["timeline"][1]["before_shapes"] = json!([shape(&block("Block"))]);
+        assert!(rewritten(&document, &mut Built::default()).is_ok());
+        document["fixed"]["timeline"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("before");
+        assert!(rewritten(&document, &mut Built::default()).is_err());
     }
 
     #[test]
@@ -1157,7 +1482,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(row);
-        let version = rewrite(&document, &mut Built::default()).unwrap();
+        let version = rewritten(&document, &mut Built::default()).unwrap();
         assert_eq!(count(&version), 2);
         assert_eq!(
             list(&version, "timeline")
@@ -1171,7 +1496,7 @@ mod tests {
         document["fixed"]["timeline"] = json!((0..9)
             .map(|at| change(&format!("Fillet{at}"), &[]))
             .collect::<Vec<_>>());
-        assert!(rewrite(&document, &mut Built::default())
+        assert!(rewritten(&document, &mut Built::default())
             .unwrap_err()
             .contains("at most 8"));
     }
@@ -1181,7 +1506,7 @@ mod tests {
         let mut document = part();
         document["fixed"]["timeline"][1] = change("Remove1", &[]);
         let mut built = Built::default();
-        let version = rewrite(&document, &mut built).unwrap();
+        let version = rewritten(&document, &mut built).unwrap();
         assert_eq!(list(&version, "timeline")[1]["kind"], "remove");
         assert!(built
             .build(list(&version, "timeline"))
@@ -1197,7 +1522,7 @@ mod tests {
         let mut document = part();
         document["fixed"]["timeline"][1] = change("Add1", &[block("Block"), block("Pin")]);
         let mut built = Built::default();
-        let version = rewrite(&document, &mut built).unwrap();
+        let version = rewritten(&document, &mut built).unwrap();
         let bodies = built.build(list(&version, "timeline")).unwrap().bodies;
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies["Block"], block("Block"));
@@ -1211,7 +1536,7 @@ mod tests {
             left: 3,
             ..Built::default()
         };
-        let version = rewrite(&part(), &mut built).unwrap();
+        let version = rewritten(&part(), &mut built).unwrap();
         let cut = list(&version, "timeline")
             .iter()
             .find(|row| row["operation"] == "cut")
@@ -1325,7 +1650,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(suppressed);
-        let version = rewrite(&document, &mut Built::default()).unwrap();
+        let version = rewritten(&document, &mut Built::default()).unwrap();
         assert_eq!(count(&version), 1);
         assert!(!list(&version, "timeline").iter().any(versions::is_step));
     }
@@ -1344,9 +1669,22 @@ mod tests {
         document["timeline"][2]["edge_sets"][0]["radius_mm"] = json!(2);
         document["timeline"][2]["edge_sets"][0]["edges"] = json!([{"point": [0, 0, 5]}]);
         document["timeline"][1]["body_name"] = json!("Body1");
-        let mut engine = Engine::new(&document, &document["schema"], &cli).unwrap();
+        let names = solidcraft_emit::parameter_names(&document);
+        let home = trials::home_of(&document, &names, solidcraft_emit::SINGLE_PART);
+        let mut engine = Engine::new(&home, &names, solidcraft_emit::SINGLE_PART, &cli).unwrap();
         let original = list(&document, "timeline")[..2].to_vec();
         let before = engine.build(&original).unwrap();
+        let block = &before.bodies["Body1"];
+        let numbers = json!([{"name": "Body1", "volume_mm3": block["volume_mm3"],
+            "area_mm2": block["area_mm2"], "center_of_mass_mm": block["center_of_mass"],
+            "bounds_mm": [block["bbox"]["min"], block["bbox"]["max"]]}]);
+        let shapes = json!([{"name": "Body1", "label": "Body1",
+            "step_text": engine.export(&before, "Body1").unwrap().text}]);
+        // The steps before a change are held against Fusion's numbers and shapes there.
+        assert!(engine.proven(&original, &numbers, Some(&shapes)).is_ok());
+        let mut other = numbers.clone();
+        other[0]["volume_mm3"] = json!(block["volume_mm3"].as_f64().unwrap() * 1.01);
+        assert!(engine.proven(&original, &other, None).is_err());
         let rounded = engine.build(list(&document, "timeline")).unwrap();
         let pocketed = engine
             .measured(
@@ -1363,11 +1701,11 @@ mod tests {
             let mut timeline = original.clone();
             timeline.push(
                 json!({"kind": "fixed_change", "id": "t3", "name": "Change1",
-                "reason": "this step was refused", "step_bodies": [
+                "reason": "this step was refused", "before": numbers, "step_bodies": [
                     {"name": "Body1", "label": stored.label, "step_text": stored.text}]}),
             );
             document["fixed"] = json!({"timeline": timeline, "warnings": []});
-            let version = rewrite(&document, &mut engine).unwrap();
+            let version = rewritten(&document, &mut engine).unwrap();
             let rebuilt = engine.build(list(&version, "timeline")).unwrap();
             assert!(same_bodies(&after, &rebuilt));
             assert_eq!(count(&version), 1);

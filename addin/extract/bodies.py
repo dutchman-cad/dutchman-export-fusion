@@ -307,6 +307,30 @@ def apply_looks(rows, looks):
             row["color"] = list(color)
 
 
+def body_numbers(body, component, meshes):
+    """What a body of the rebuilt part is compared with, in the component's own space, and what to say
+    about its center or None."""
+    props = _properties(body)
+    center, doubt = _center(body, props)
+    row = {
+        "volume_mm3": float(props.volume) * units.CM3_TO_MM3,
+        "area_mm2": float(props.area) * units.CM2_TO_MM2,
+        "center_of_mass_mm": [units.cm_to_mm(v) for v in center],
+    }
+    bounds = _bounds(body)
+    if bounds:
+        row["bounds_mm"] = bounds
+    meshed = meshes.of(body, component, props)
+    if meshed is not None:
+        volume, middle, area = meshed
+        row["mesh_volume_mm3"] = volume * units.CM3_TO_MM3
+        row["mesh_center_mm"] = [units.cm_to_mm(v) for v in middle]
+        row["mesh_area_mm2"] = area * units.CM2_TO_MM2
+        if has_edge_without_curve(body):
+            row["edge_without_curve"] = True
+    return row, doubt
+
+
 def extract_bodies(design, ctx):
     components = items(design.allComponents)
     if len(components) > 1:
@@ -331,15 +355,12 @@ def extract_bodies(design, ctx):
             if not getattr(body, "isSolid", True):
                 continue
             try:
-                props = _properties(body)
-                center, doubt = _center(body, props)
+                numbers, doubt = body_numbers(body, comp, meshes)
                 row = {
                     "name": str(body.name),
                     # A hidden body is still part of the design: it is written, then hidden.
                     "visible": bool(getattr(body, "isLightBulbOn", True)),
-                    "volume_mm3": float(props.volume) * units.CM3_TO_MM3,
-                    "area_mm2": float(props.area) * units.CM2_TO_MM2,
-                    "center_of_mass_mm": [units.cm_to_mm(v) for v in center],
+                    **numbers,
                 }
                 opacity, color, differs, faces, notes, _ = _look(body, comp, opacities, colors, here, screen)
                 if opacity < 1:
@@ -348,19 +369,8 @@ def extract_bodies(design, ctx):
                     row["color"] = list(color)
                 if differs:
                     uneven.append(row["name"])
-                bounds = _bounds(body)
-                if bounds:
-                    row["bounds_mm"] = bounds
                 if faces:
                     row["face_colors"] = faces
-                meshed = meshes.of(body, comp, props)
-                if meshed is not None:
-                    volume, middle, area = meshed
-                    row["mesh_volume_mm3"] = volume * units.CM3_TO_MM3
-                    row["mesh_center_mm"] = [units.cm_to_mm(v) for v in middle]
-                    row["mesh_area_mm2"] = area * units.CM2_TO_MM2
-                    if has_edge_without_curve(body):
-                        row["edge_without_curve"] = True
                 out.append(row)
                 if doubt:
                     ctx.warn(f"Info: {getattr(comp, 'name', 'part')}/{row['name']}: {doubt}")

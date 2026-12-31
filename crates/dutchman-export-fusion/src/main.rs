@@ -456,7 +456,17 @@ fn complete_with(
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
     surfaces::save_marks(model_path, &model)?;
     let trials = trials::settle(&mut model, output, cli, &forced, runs.max(1));
-    let had_fixed = fixed::prepare(&mut model, &validate::find_cli(cli), &forced);
+    let had_trials = trials.is_some();
+    let fixed::Prepared {
+        any: had_fixed,
+        refused: fixed_refused,
+    } = fixed::prepare(&mut model, &validate::find_cli(cli), &forced);
+    // The add-in has to hear of these, also when nothing else was refused.
+    let trials = if fixed_refused.is_empty() {
+        trials
+    } else {
+        Some(trials.unwrap_or_default())
+    };
     let start = || Found {
         forced: forced.clone(),
         ..Found::default()
@@ -560,8 +570,7 @@ fn complete_with(
     let notes = verdict(&model, &emitted, &report.json, outcome);
     emitted.warnings.extend(notes);
     let text = summary(&model, &emitted, &report.json);
-    let had_trials = trials.is_some();
-    let check = check_of(
+    let mut check = check_of(
         &model,
         &emitted,
         &report.json,
@@ -569,6 +578,9 @@ fn complete_with(
         &versions,
         trials,
     );
+    if let (Some(check), false) = (&mut check, fixed_refused.is_empty()) {
+        check["fixed_refused"] = json!(fixed_refused);
+    }
     let changed = had_check || had_trials || had_fixed || check.is_some() || versions.any_in_use();
     if let (Some(check), Some(fields)) = (check, model.as_object_mut()) {
         fields.insert(CHECK.into(), check);

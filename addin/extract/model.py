@@ -1142,7 +1142,8 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
     leftovers = ctx.starts.leftovers() if fixed is not None or after_cut is not None else []
     if fixed is not None:  # its notes are those of the steps, without what the cut costs
         fixed = {"timeline": fixed + copy.deepcopy(leftovers),
-                 "warnings": ctx.warnings[:said_before] + ctx.starts.notes}
+                 "warnings": ctx.warnings[:said_before] + ctx.starts.notes,
+                 **({"tries": list(ctx.tried)} if ctx.tried else {})}
     if after_cut is not None:
         timeline = after_cut + leftovers
         for note in ctx.starts.notes:

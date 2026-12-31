@@ -82,9 +82,7 @@ pub fn of(document: &Value) -> Vec<&Value> {
         version => vec![version],
     };
     // Keep the indices of `other`: the add-in uses them when it reads a part again.
-    if crate::fixed::ready(document) {
-        versions.push(&document["fixed"]);
-    }
+    versions.extend(crate::fixed::prepared(document));
     versions
 }
 
@@ -489,7 +487,11 @@ impl Versions {
                 continue;
             }
             let count = |timeline: &Value| rows(timeline).filter(|row| is_step(row)).count();
-            if count(&document["fixed"]["timeline"]) <= count(&document["timeline"]) {
+            let most = crate::fixed::prepared(document)
+                .iter()
+                .map(|version| count(&version["timeline"]))
+                .max();
+            if most <= Some(count(&document["timeline"])) {
                 continue;
             }
             let choices = of(document);
@@ -1335,7 +1337,11 @@ fn shared_text<'a>(body: &'a Value, document: &'a Value) -> Option<&'a str> {
     let all: Vec<&Value> = list(document, "timeline")
         .iter()
         .chain(document.get("stored"))
-        .chain(list(&document["fixed"], "timeline"))
+        .chain(
+            crate::fixed::all(document)
+                .into_iter()
+                .flat_map(|version| list(version, "timeline")),
+        )
         .chain(
             of(document)
                 .into_iter()
