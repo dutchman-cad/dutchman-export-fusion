@@ -379,7 +379,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
             return features.Reads(entity)
 
         share = None if suppressed else starts.shared.get(id(tobj))
-        ctx.own_part = ctx.cut_bodies = ctx.offset_part = ctx.home = None
+        ctx.own_part = ctx.cut_bodies = ctx.offset_part = ctx.home = ctx.placement_ways = None
         ctx.checked_sketches = set()
         ctx.later_steps = lambda first=i + 1: [
             native(item.entity) for item in map(tl.item, range(first, min(marker, tl.count)))
@@ -444,7 +444,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 uncomputed_try = False
                 setup_refusal = None
                 try:
-                    ctx.home = starts.borrowed(share, entity, ftype)
+                    ctx.home = starts.borrowed(share, entity, ftype, name)
                 except (features.Unsupported, AttributeError, RuntimeError, TypeError, ValueError) as why:
                     if ftype != "ExtrudeFeature" or suppressed or health != failed_step.NOT_COMPUTED or read_only:
                         raise
@@ -502,7 +502,6 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         setup_refusal = features.LostInput(str(why))
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component
-                ctx.placement_ways = None
                 options = {}
                 ctx.face_volume_rows = []
                 ctx.face_hole_rows = []
@@ -525,6 +524,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                              _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
                     if lost:
                         entry["_lost_profile"]["plate_only"] = cached_profile
+                    if (ctx.trying and share is not None and ctx.cut_bodies and "targets" in entry
+                            and starts.takes_cut(entry)):
+                        entry["targets"] = [str(body.name) for body in ctx.cut_bodies]
                     features.placement_ways(entry, ctx)
                     if ctx.trying and entry.get("kind") == "offset_faces":
                         ctx.offset_makers[tid] = features.makers_of(
@@ -987,6 +989,22 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     row = next(iter(entry.get("_path_sketches", [])), None) or ctx.sketch_entries.get(entry.get("sketch"))
                     if row and features.side_without_curve(finished("the faces it made"), entry, row):
                         raise _lost_profile(troubles[i])
+                if ftype == "ExtrudeFeature" and getattr(ctx.home, "other_homes", None):
+                    at, was_after = tl.markerPosition, rolled_after
+                    def read_borrowed(before):
+                        nonlocal entity, rolled_after
+                        if before:
+                            if not _roll(tl, tobj, True, marker):
+                                raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
+                                                           "this feature")
+                            entity, rolled_after = native(tobj.entity), False
+                            return features.Reads(entity)
+                        return finished("where it ends")
+                    try:
+                        features.borrowed_ways(read_borrowed, tid, name, entry, ctx)
+                    finally:
+                        tl.markerPosition = at
+                        entity, rolled_after = native(tobj.entity), was_after
                 more_steps = entry.pop("_more_steps", [])
                 if ctx.trying and entry.get("kind") == "offset_faces":
                     ctx.offset_rows[entry["id"]] = [entry, *more_steps]

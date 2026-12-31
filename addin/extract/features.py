@@ -307,7 +307,8 @@ def _from_other_component(raw, profile, rolled, lead, strict=False, direction=Fa
         # A step of another component that this part gets says through which occurrence.
         home_at = getattr(profile, "home_at", None)
         relative = compose(inverse(placement(here, home_at)), placement(there, picked, True))
-        if stray.apart(root, component_key(here), component_key(there),
+        if not getattr(profile, "timeline_placement", False) and stray.apart(
+                       root, component_key(here), component_key(there),
                        *(None if each is None else occurrence_path(each) for each in (home_at, picked))):
             # The top component itself can't be moved.
             names = " or ".join(str(getattr(each, "name", "unnamed")) for each in (there, here)
@@ -505,10 +506,20 @@ def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppress
         before = ctx.copied_sketches[found]
         if any(abs(a - b) > 1e-9 for a, b in zip(before or _IDENTITY, relative or _IDENTITY)):
             owner = getattr(_owner_component(native(raw)), "name", "unnamed")
-            raise Unsupported(f"{what}: it is in another component ({owner}) and doesn't stand where it "
-                              "did for the earlier step that uses it")
-        return None
+            why = (f"{what}: it is in another component ({owner}) and doesn't stand where it "
+                   "did for the earlier step that uses it")
+            if suppressed or read_only or not _tries(ctx, step, why):
+                raise Unsupported(why)
+        else:
+            return None
     row = _copy_sketch(sketch, sid, ctx, relative)
+    if found is not None:
+        number = 2
+        names = {entry.get("name") for entry in ctx.sketch_entries.values()}
+        while f"{sketch.name} ({number})" in names:
+            number += 1
+        row["name"] = f"{sketch.name} ({number})"
+        ctx.checked_sketches.add(sid)
     if candidates:
         from .assembly import compose
         from .joints import inverse
@@ -590,8 +601,82 @@ def _in_feature_space(profile, feature, ctx):
     home = getattr(ctx, "home", None)
     if home is not None:
         # Even a sketch that isn't moved now stands for this part, which the targets are read for.
-        return _MovedProfile(profile, relative or _IDENTITY, home.parentComponent, home.home_at, True)
+        moved = _MovedProfile(profile, relative or _IDENTITY, home.parentComponent, home.home_at, True)
+        moved.timeline_placement = getattr(home, "timeline_placement", False)
+        return moved
     return profile if relative is None else _MovedProfile(profile, relative, feature.parentComponent)
+
+
+def _finish_borrowed(entry, ctx, finished):
+    """Finish an occurrence reading with the same measured extrude checks as its first reading."""
+    from . import extrude_ends, extrude_taper, object_end, thin_walls, through_side
+    proof = entry.pop("_object_end", None)
+    if proof:
+        object_end.fill(finished(), entry, proof)
+    frame, last = entry.pop("_ends_on_model", None), entry.pop("_last_faces", None)
+    if frame:
+        fill_through_all_end(finished(), entry, frame, last)
+    either = entry.pop("_either_way", None)
+    if either:
+        extrude_ends.settle_way(finished(), entry, either)
+    sided = entry.pop("_through_side", None)
+    if sided:
+        through_side.settle(finished(), entry, sided, ctx)
+    started = entry.pop("_through_start", None)
+    if started:
+        through_side.settle_start(finished(), entry, started, ctx)
+    heights = entry.pop("_end_heights", None)
+    if heights:
+        extrude_ends.check_heights(finished(), heights)
+    if "_thin_wall" in entry:
+        thin_walls.settle(finished(), entry, entry.pop("_thin_wall"), ctx)
+    leaning = entry.pop("_walls", None)
+    if leaning:
+        return extrude_taper.settle(finished(), entry, leaning, ctx.sketch_entries[entry["sketch"]]["plane"])
+    return None
+
+
+def borrowed_ways(read, tid, name, entry, ctx):
+    """Read the other receiving occurrences afresh, including their sketches and extrude ends.
+    Each reading has its own reference maps so later steps keep the first reading's references."""
+    homes = getattr(getattr(ctx, "home", None), "other_homes", [])
+    if not ctx.trying or getattr(ctx, "read_only", False) or entry.get("suppressed"):
+        return
+    for index, home in enumerate(homes, 2):
+        other = copy.copy(ctx)
+        for key, value in vars(ctx).items():
+            if isinstance(value, (dict, list, set)):
+                setattr(other, key, value.copy())
+        other.home, other.placement_ways = home, None
+        rows = []
+        try:
+            from . import surfaces
+            feature = read(True)
+            other.cut_bodies = other.starts.changed_bodies() or None
+            for raw, sketch in surfaces.profile_sketches(feature.profile):
+                sid = f"{tid}_occurrence{index}_profile"
+                found = other.resolve(other.sketch_ids, sketch)
+                other.sketch_ids = {key: value for key, value in other.sketch_ids.items() if value != found}
+                row = input_sketch(feature, raw, sketch, sid, name, "profile sketch", other, False, False)
+                if row:
+                    rows.extend([row, *row.pop("_more_sketches", [])])
+                    other.sketch_entries.update((drawn["id"], drawn) for drawn in rows)
+            made = extract_extrude(feature, tid, name, False, other)
+            snapshot = _finish_borrowed(made, other, lambda: read(False))
+            if snapshot:
+                rows = [row for row in rows if row["id"] != snapshot["id"]]
+                rows.append(snapshot)
+            more = made.pop("_more_steps", [])
+            if any(key.startswith("_") for key in made):
+                continue  # an unknown geometry check cannot be left unfinished
+            if other.cut_bodies:
+                made["targets"] = [str(body.name) for body in other.cut_bodies]
+            from .start_shape import _replace_inputs
+            _replace_inputs(made, other.starts.body_aliases)
+        except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError):
+            continue
+        rows.extend([made, *more])
+        entry.setdefault("other_ways", []).append({"if_shape_differs": True, "steps": rows})
 
 
 def _outward_offset(definition, profile, target, point, way, relative=None):

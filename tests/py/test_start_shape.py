@@ -2622,6 +2622,146 @@ def test_a_cut_through_two_moved_parts_is_a_cut_of_its_own_in_each():
         assert any('only its cut is exported' in note for note in part['warnings'])
 
 
+@pytest.mark.parametrize('operation', [1, 2])
+def test_a_cut_of_its_owner_and_two_other_parts_keeps_each_parts_frame(operation):
+    sketch = top_sketch()
+    design = combined(
+        ('CutSketch', lambda body: sketch, 'Arm', {}),
+        ('Cut1', top_cut(sketch, 'Arm', 'Plate', 'Rib', operation=operation), 'Arm',
+         {('Arm', 'Body1'): 2, ('Plate', 'Body1'): 3, ('Rib', 'Body1'): 4}),
+        bodies=(('Arm', 'Body1', 3), ('Plate', 'Body1', 4), ('Rib', 'Body1', 5)),
+        parts=('Arm', 'Plate', 'Rib'), Plate=TURNED, Rib=AT_END)
+    for document, origin in [('Arm', [0, 0, 0]), ('Plate', [-20, 50, -30]), ('Rib', [-90, 0, 0])]:
+        part = exported(design, document)
+        row = part['timeline'][-1]
+        moved = next(s for s in part['timeline'] if s['id'] == row['sketch'])
+        assert moved['plane']['origin'] == pytest.approx(origin)
+        assert row['operation'] == {1: 'cut', 2: 'intersect'}[operation]
+        assert row['targets'] == ['Body1']
+
+
+@pytest.mark.parametrize('count', [2, 10])
+def test_a_trial_tries_receiving_occurrences_in_fusions_order(count):
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm', participantBodies=lambda: []), {'Arm': 2}),
+                         sketch=sketch, turned=())
+    for index in range(2, count + 1):
+        cells = [1, 0, 0, index, *CELLS[4:]]
+        design.root.occurrences.append(NS(name=f'Arm:{index}', component=design.parts['Arm'],
+                                          transform2=NS(asArray=lambda cells=cells: cells),
+                                          isLightBulbOn=True, isGrounded=False))
+    part = exported(design, 'Arm')
+    assert kinds(part) == ['base_step']
+    why = (f'it stands in component Root and changes Body1 of this part; the component is placed {count} '
+           "times and Fusion doesn't say through which occurrence the step reaches it")
+    assert any(why in note for note in part['warnings'])
+    trial = part['trial']
+    assert trial['tries'] == ['Cut1']
+    assert kinds(trial) == ['sketch', 'extrude', 'sketch', 'extrude']
+    cut = trial['timeline'][-1]
+    assert cut['targets'] == ['Body1']
+    assert trial['timeline'][-2]['plane']['origin'] == [0, 0, 0]
+    ways = cut['other_ways']
+    assert len(ways) == min(count, 8) - 1
+    for index, way in enumerate(ways, 2):
+        moved, row = way['steps']
+        assert moved['plane']['origin'] == [-10 * index, 0, 0]
+        assert row['sketch'] == moved['id'] and row['targets'] == ['Body1']
+        assert row['extent'] == cut['extent'] and way['if_shape_differs']
+        assert 'other_ways' not in row
+
+
+def test_an_uncertain_shared_cut_is_borrowed_only_in_the_trial(monkeypatch):
+    first = shared_steps.share_steps
+    def unsure(*args, **kwargs):
+        shared = first(*args, **kwargs)
+        for share in shared.values():
+            share.unsure = True
+        return shared
+    monkeypatch.setattr(shared_steps, 'share_steps', unsure)
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2}), sketch=sketch)
+    part = exported(design, 'Arm')
+    assert any("it stands in component Root and also changes Body1 of this part, and Fusion didn't show "
+               "the bodies around each step, so it isn't known which step did it" in note
+               for note in part['warnings'])
+    trial = part['trial']
+    assert trial['tries'] == ['Cut1']
+    assert_moved_into_the_turned_part(trial['timeline'][-2])
+    assert trial['timeline'][-1]['targets'] == ['Body1']
+
+
+@pytest.mark.parametrize('through_all', [False, True])
+def test_occurrence_readings_recompute_the_end_in_the_receiving_parts_space(through_all):
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2}), sketch=sketch, turned=())
+    cells = [*CELLS[:11], 2, *CELLS[12:]]
+    design.root.occurrences.append(NS(name='Arm:2', component=design.parts['Arm'],
+                                      transform2=NS(asArray=lambda: cells),
+                                      isLightBulbOn=True, isGrounded=False))
+    face = obj('BRepFace', body=design.body('Arm', 'Body1'),
+               geometry=NS(origin=pt(0, 0, 1), normal=pt(0, 0, 1)), pointOnFace=pt(0, 0, 1))
+    if through_all:
+        design.body('Arm', 'Body1').boundingBox = NS(minPoint=pt(-1, -1, 0), maxPoint=pt(1, 1, 2))
+    design.steps[-1][1].late['extentDefinition'] = (
+        obj('ThroughAllExtentDefinition', direction=0, isFlipDirection=False) if through_all
+        else obj('ToEntityExtentDefinition', entity=face))
+    part = exported(design, 'Arm')
+    cut = part['trial']['timeline'][-1]
+    assert cut['extent']['distance_mm'] == pytest.approx(21 if through_all else 10)
+    moved, other = cut['other_ways'][0]['steps']
+    assert moved['plane']['origin'] == [0, 0, -20]
+    assert other['extent']['distance_mm'] == pytest.approx(41 if through_all else 30)
+
+
+def test_receiving_occurrence_readings_follow_existing_sketch_placement_readings():
+    sketch = top_sketch()
+    design = combined(
+        ('CutSketch', lambda body: sketch, 'Arm', {}),
+        ('Cut1', top_cut(sketch, 'Arm', 'Plate', participantBodies=lambda: []), 'Arm',
+         {('Arm', 'Body1'): 2, ('Plate', 'Body1'): 3}),
+        bodies=(('Arm', 'Body1', 3), ('Plate', 'Body1', 4)), parts=('Arm', 'Plate'))
+    for part, x in [('Arm', 2), ('Plate', 5)]:
+        cells = [1, 0, 0, x, *CELLS[4:]]
+        design.root.occurrences.append(NS(name=part + ':2', component=design.parts[part],
+                                          transform2=NS(asArray=lambda cells=cells: cells),
+                                          isLightBulbOn=True, isGrounded=False))
+    part = exported(design)
+    trial = part['trial']
+    copied, cut = trial['timeline'][-2:]
+    older, newer = cut['other_ways']
+    assert copied['plane']['origin'] == [0, 0, 0]
+    assert older['steps'][0]['plane']['origin'] == [20, 0, 0]
+    assert newer['steps'][0]['plane']['origin'] == [-50, 0, 0]
+    assert all(way['steps'][-1]['targets'] == ['Body1'] for way in (older, newer))
+    assert all('other_ways' not in way['steps'][-1] for way in (older, newer))
+
+
+def test_a_suppressed_shared_cut_does_not_try_receiving_occurrences():
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm'), {}), sketch=sketch)
+    placed_twice(design)
+    design.timeline.item(CUT).isSuppressed = True
+    part = exported(design, 'Arm')
+    assert kinds(part) == ['sketch', 'extrude']
+    assert 'trial' not in part
+
+
+def test_a_linked_part_does_not_try_to_borrow_an_uncertain_cut():
+    from extract.common import Context, component_key
+    from extract.start_shape import StartShapes
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2}), sketch=sketch)
+    key = component_key(design.parts['Arm'])
+    share = NS(owner=component_key(design.root), changed={key: {'Body1'}}, unsure=True)
+    ctx = Context()
+    ctx.trying = ctx.read_only = True
+    part = NS(allComponents=[design.parts['Arm']], shared={1: share})
+    starts = StartShapes(part, ctx, design.timeline, lambda *_: False, True)
+    assert starts.borrowed(share, design.steps[-1][1], 'ExtrudeFeature', 'Cut1') is None
+    assert ctx.tried == []
+
+
 def test_a_join_that_changes_two_moved_parts_is_refused_by_name():
     sketch = top_sketch()
     design, _ = from_top(('Join1', top_cut(sketch, 'Arm', 'Plate', operation=0), {'Arm': 3.5, 'Plate': 4.5}),
@@ -2655,6 +2795,25 @@ def test_a_cut_that_also_makes_a_body_elsewhere_is_refused():
     part = exported(design, 'Arm')
     assert kinds(part) == ['base_step']
     assert any('also makes a body in component Plate' in note for note in part['warnings']), part['warnings']
+    assert part['trial']['tries'] == ['Cut1']
+    assert part['trial']['timeline'][-1]['targets'] == ['Body1']
+
+
+def test_a_trial_can_borrow_a_cut_when_another_components_bodies_are_unreadable(monkeypatch):
+    first = shared_steps.share_steps
+    def blind(*args, **kwargs):
+        shared = first(*args, **kwargs)
+        for share in shared.values():
+            share.blind = {'Plate'}
+        return shared
+    monkeypatch.setattr(shared_steps, 'share_steps', blind)
+    sketch = top_sketch()
+    design, _ = from_top(('Cut1', top_cut(sketch, 'Arm'), {'Arm': 2}), sketch=sketch)
+    part = exported(design, 'Arm')
+    assert any("the bodies of component Plate can't be read, so it isn't known that it changes no other"
+               in note for note in part['warnings'])
+    assert part['trial']['tries'] == ['Cut1']
+    assert_moved_into_the_turned_part(part['trial']['timeline'][-2])
 
 
 # The places of a step are the ones at the step, not the ones at the end of the timeline.
@@ -2847,6 +3006,17 @@ def test_a_shared_cut_of_a_part_moved_without_a_captured_position_is_refused():
     part = guarded(design)
     assert any('Step1' in note and 'without a captured position' in note for note in part['warnings']), \
         part['warnings']
+
+
+def test_a_trial_borrows_a_shared_cut_using_its_readable_timeline_placements():
+    design = stand(drawn_in_arm(two_parts(through, 3, 2)), loose={'Arm': AT_END})
+    part = guarded(design)
+    assert kinds(part) == ['base_step']
+    assert any('without a captured position' in note for note in part['warnings'])
+    trial = part['trial']
+    assert trial['tries'] == ['Step1']
+    assert trial['timeline'][-1]['kind'] == 'extrude'
+    assert trial['timeline'][-1]['targets'] == ['Body1']
 
 
 # A Combine changes its target in one component and takes its tools from others.

@@ -306,6 +306,14 @@ MOST_FIXED = 8
 BEFORE_SECONDS = 30.0
 
 
+def _borrowed_cut(entity):
+    """Whether a trial can borrow this operation. An unread value keeps the original refusal."""
+    try:
+        return int(native(entity).operation) in (1, 2)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 class StartShapes:
     """Follows the bodies of one part along its timeline."""
 
@@ -449,27 +457,63 @@ class StartShapes:
             return ""
         return f" (the step stands in component {share.where})"
 
-    def borrowed(self, share, entity, ftype):
+    def borrowed(self, share, entity, ftype, name=None):
         """What a step of another component is read against when the two components don't stand at
         the same place: this part's component, and the occurrence the step reaches it through. None
         when the step isn't such a one. Its sketch and targets are then stated in this part's own
         frame. An extrude that changes bodies of several components is moved over only when it cuts:
         each part then takes the cut on its own bodies."""
         if (share is None or ftype != "ExtrudeFeature" or self.read_only or self.component is None
-                or self.above is not None or self.key == share.owner or self.key in share.same_space
-                or share.unsure or self.key not in share.changed):
+                or self.above is not None or self.key == share.owner or self.key not in share.changed):
             return None
-        if len(share.changed) > 1 and int(native(entity).operation) not in (1, 2):  # cut or intersect
+        if self.key in share.same_space and not (share.unsure or self.key in share.strayed):
+            return None
+        cut = _borrowed_cut(entity)
+        trial = False
+        if cut and (share.unsure or self.key in share.strayed or share.gained or share.blind):
+            trial = self.ctx.tries(name, "the cut's bodies or uncaptured placements aren't proven; "
+                                   "the placements at this step are tried")
+        if (share.unsure and not trial) or (self.key in share.same_space and not trial):
+            return None
+        if len(share.changed) > 1 and int(native(entity).operation) not in (1, 2):
             return None
         mine = ", ".join(sorted(share.changed[self.key]))
         lead = f"it stands in component {share.where} and changes {mine} of this part"
-        if share.gained:
+        if share.gained and not trial:
             raise features.Unsupported(f"{lead}, and it also makes a body in component "
                                        f"{', '.join(sorted(share.gained))}")
-        if share.blind:
+        if share.blind and not trial:
             raise features.Unsupported(f"{lead}, and the bodies of component {', '.join(sorted(share.blind))} "
                                        "can't be read, so it isn't known that it changes no other")
-        return SimpleNamespace(parentComponent=self.component, home_at=self._reached(entity, lead))
+        try:
+            reached = self._reached(entity, lead)
+        except features.Unsupported as why:
+            reached = self._trial_reaches(entity, name, str(why))
+            if not reached:
+                raise
+        choices = reached if isinstance(reached, list) else [reached]
+        homes = [SimpleNamespace(parentComponent=self.component, home_at=each, timeline_placement=trial)
+                 for each in choices]
+        homes[0].other_homes = homes[1:]
+        return homes[0]
+
+    def _trial_reaches(self, entity, name, why):
+        """Readable receiving placements, in Fusion's order, when no single one was proven."""
+        if not _borrowed_cut(entity):
+            return None
+        try:
+            placed = places.placed(self.component.parentDesign.rootComponent, self.component)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+        if len(placed) < 2 or not self.ctx.tries(name, why):
+            return None
+        found = []
+        for path, _matrix in placed[:8]:
+            context = None
+            for part in path:
+                context = SimpleNamespace(name=part, assemblyContext=context)
+            found.append(context)
+        return found
 
     def _reached(self, entity, lead):
         """The occurrence of this part's component that the step works through, when the component is
@@ -503,7 +547,7 @@ class StartShapes:
         self.share_names = share.changed.get(self.key, set())
         mine = ", ".join(sorted(self.share_names))
         lead = f"it stands in component {share.where} and also changes {mine} of this part"
-        if share.unsure and mine:
+        if share.unsure and mine and not (moved and self.ctx.trying):
             raise features.Unsupported(f"{lead}, and Fusion didn't show the bodies around each step, "
                                        "so it isn't known which step did it")
         if self.key != share.owner and self.given.get(id(tobj)) != self.key:

@@ -7666,6 +7666,50 @@ def test_a_later_step_uses_the_carried_sketch_only_where_it_was(later, kinds):
         assert reason.startswith("Step2: ") and "doesn't stand where it did for the earlier step" in reason
 
 
+@pytest.mark.parametrize("later, origin, distance", [
+    (_moved_by(z=7), [0, 0, 70], 20),
+    (_moved_by(), [0, 0, 0], 50),
+])
+def test_a_trial_copies_a_sketch_again_at_its_later_place(later, origin, distance):
+    from extract.model import _extract_timeline
+    design, feature, sketch, (base, _other) = _sketch_beside()
+    feature.extentDefinition = obj("ToEntityExtentDefinition", offset=fakes.param(0.0),
+                                   entity=_flat_target(base, 5))
+    _second_step(design, feature, later)
+    ctx = Context()
+    ctx.trying = True
+    timeline = _extract_timeline(design, ctx, design.timeline.markerPosition)
+    assert [row['kind'] for row in timeline] == ['sketch', 'extrude', 'sketch', 'extrude']
+    first, cut1, second, cut2 = timeline
+    assert (first['name'], second['name']) == ('Outline', 'Outline (2)')
+    assert first['id'] != second['id']
+    assert first['plane']['origin'] == [0, 0, 20]
+    assert second['plane']['origin'] == origin
+    assert cut1['sketch'] == first['id'] and cut2['sketch'] == second['id']
+    assert cut1['extent']['distance_mm'] == pytest.approx(30)
+    assert cut2['extent']['distance_mm'] == pytest.approx(distance)
+    assert ctx.resolve(ctx.sketch_ids, sketch) == second['id']
+    assert ctx.tried == ['Step2']
+
+
+def test_a_suppressed_step_does_not_try_a_new_place_of_a_carried_sketch():
+    from extract.model import _append_sketch
+    design, feature, sketch, _components = _sketch_beside(sketch_rows=_moved_by(z=2))
+    ctx = Context()
+    ctx.trying = True
+    design.timeline.markerPosition = 0
+    first = features.input_sketch(feature, feature.profile, sketch, 's1', 'Step1', 'profile sketch',
+                                 ctx, False, False)
+    _append_sketch([], first, ctx)
+    _second_step(design, feature, _moved_by())
+    design.timeline.markerPosition = 1
+    with pytest.raises(features.Unsupported, match="doesn't stand where it did for the earlier step"):
+        features.input_sketch(feature, feature.profile, sketch, 's2', 'Step2', 'profile sketch',
+                              ctx, False, True)
+    assert ctx.tried == []
+    assert ctx.resolve(ctx.sketch_ids, sketch) == 's1'
+
+
 def _revolve_beside(extent=None, **change):
     change.setdefault("axis", None)
     design, feature, sketch, components = _sketch_beside(

@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try shared cuts at their timeline placements and up to eight receiving occurrences, and copy a reused sketch at its later place, keeping each reading only when every rebuilt body matches Fusion's.
 - Try full rounds with other edge descriptions or nonsquare ends from their three flat faces, and then successive straight edge rounds 0.0005 mm under half the wall thickness after the existing readings, keeping them only when the rebuilt part matches.
 - Try variable radius fillets along sampled curves with parameter positions inside each edge, both chain directions, and smooth radius changes, after the existing readings. Keep them only when every rebuilt body matches Fusion's.
 - When one step of a part can't be exported, the steps before it now stay editable as well. What that step cut away or added comes as a fixed change. It is used only where the steps before it and the finished part both match Fusion; elsewhere the part begins behind that step, as before. The result window, the list you can copy, and the file with the steps that aren't editable now count editable, fixed, and lost steps separately. A fixed step stays where it is when you edit an earlier step, and SolidCraft may not say so.
