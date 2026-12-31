@@ -3267,7 +3267,7 @@ def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
         except Unsupported as why:
             if suppressed or getattr(ctx, "read_only", False) or not _tries(ctx, str(getattr(feature, "name", "")), str(why)):
                 raise
-            if any(edge.kind not in ("", "Line3D", "Arc3D") for edge in chain):
+            if any(edge.kind not in ("Line3D", "Arc3D") for edge in chain):
                 chain = _curve_trial(chain, radii, ctx)
             proof, guess = None, (radii, chain)
         found.append((units.point3_mm(picked.pointOnEdge), radius, {
@@ -3490,9 +3490,51 @@ def _law_ways(step, radii, chain):
 
 
 
+def _curve_parameter_law(chain, radii, backward):
+    """A trial law with length shares between edges and parameter shares inside each edge.
+
+    Fusion gives no parameter for a whole chain. Keep its measured lengths as the edge intervals,
+    and try each edge's own parameter inside its interval, walking from either end of the chain.
+    """
+    walked = list(reversed(chain)) if backward else chain
+    total = sum(edge.length for edge in walked)
+    converted = []
+    for position, radius in radii:
+        distance, before = position * total, 0.0
+        for number, edge in enumerate(walked):
+            if distance <= edge.length or number == len(walked) - 1:
+                share = min(distance / edge.length, 1.0)
+                if 0 < share < 1 and edge.kind != "Line3D":
+                    sampled = edge if isinstance(edge, _SampledRoundedEdge) else _SampledRoundedEdge(edge)
+                    # The evaluator's low parameter can be at either end of the walked edge.
+                    reverse_parameter = (sampled.parameter_share(0) > .5) != backward
+                    share = sampled.parameter_share(1 - share if reverse_parameter else share)
+                    if backward:
+                        share = 1 - share
+                converted.append(((before + share * edge.length) / total, radius))
+                break
+            distance -= edge.length
+            before += edge.length
+    if any(not math.isfinite(t) for t, _ in converted) or any(
+            b[0] - a[0] <= 1e-9 for a, b in zip(converted, converted[1:])):
+        raise Unsupported("an edge can't be evaluated")
+    return converted
+
+
 def _curve_law_ways(step, radii, chain, borders=()):
+    """Keep the earlier curve readings first, then add parameter walks and smooth changes."""
+    def reading(law, backward, smooth=False):
+        own = {k: v for k, v in step.items()
+               if k not in ("_guess", "other_ways", "_more_steps", "mid", "smooth", "start", "radius2_mm")}
+        ends = (chain[0].start, chain[-1].end)
+        radius, fields = _law_fields(law, *(ends[::-1] if backward else ends))
+        own.update(fields, **({"smooth": True} if smooth else {}))
+        own["edge_sets"] = [{**step["edge_sets"][0], "radius_mm": radius}]
+        return {"steps": [own], "if_shape_differs": True,
+                "note": f"Info: {step['name']}: its radii run another way than read first"}
+
     laws = [radii]
-    # For a chain only the established whole-chain length reading is offered.
+    # These were the original curve readings. Keep their order, including the border ranking.
     if len(chain) == 1:
         try:
             converted = [(chain[0].parameter_share(t), r) for t, r in radii]
@@ -3504,12 +3546,6 @@ def _curve_law_ways(step, radii, chain, borders=()):
     ranked = []
     for law in laws:
         for backward in (False, True):
-            own = {k: v for k, v in step.items()
-                   if k not in ("_guess", "other_ways", "mid", "start", "radius2_mm")}
-            ends = (chain[0].start, chain[-1].end)
-            radius, fields = _law_fields(law, *(ends[::-1] if backward else ends))
-            own.update(fields)
-            own["edge_sets"] = [{**step["edge_sets"][0], "radius_mm": radius}]
             score = math.inf
             try:
                 places = _proof_places(chain, law)
@@ -3519,9 +3555,31 @@ def _curve_law_ways(step, radii, chain, borders=()):
                         score = min(score, _worst_place(chain, law, places, shown, False, backward)[1][0])
             except (Unsupported, ImportError, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
                 pass
-            ranked.append((score, {"steps": [own], "if_shape_differs": True,
-                                  "note": f"Info: {step['name']}: its radii run another way than read first"}))
-    return [way for _, way in sorted(ranked, key=lambda row: row[0])]
+            ranked.append((score, reading(law, backward)))
+    ways = [way for _, way in sorted(ranked, key=lambda row: row[0])]
+
+    def append(way):
+        own = dict(way["steps"][0])
+        mid = own.pop("mid", [])
+        for known in ways:
+            row = dict(known["steps"][0])
+            other_mid = row.pop("mid", [])
+            if own == row and len(mid) == len(other_mid) and all(
+                    abs(t - u) <= 1e-9 and r == s for (t, r), (u, s) in zip(mid, other_mid)):
+                return
+        ways.append(way)
+
+    # _law_ways already supplies the reversed length law and smooth length laws.
+    for way in _law_ways(step, radii, chain):
+        append(way)
+    for backward in (False, True):
+        try:
+            law = _curve_parameter_law(chain, radii, backward)
+        except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+            continue  # The length readings remain usable without a readable parameter law.
+        for smooth in (False, True) if len(radii) > 2 else (False,):
+            append(reading(law, backward, smooth))
+    return ways
 
 
 def guess_variable_fillets(entry):
