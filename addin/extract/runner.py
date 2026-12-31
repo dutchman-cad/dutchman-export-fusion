@@ -1313,6 +1313,8 @@ def export_summary(model):
     for name, notes in groups:
         lines.append(f"\n{name}:")
         lines.extend("  " + note for note in notes)
+    from .step_counts import table
+    lines.extend(table(model))
     lines.append("\nOpen the bundle in Dutchman, select its result, and choose Review and send report "
                  "to review and send a private report. Include the model.json containing this list.")
     return "\n".join(lines)

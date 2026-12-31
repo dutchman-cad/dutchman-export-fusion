@@ -623,7 +623,12 @@ fn check_of(
         .filter(|(key, _)| !emitted.stored.iter().any(|part| part.key == *key))
         .map(|(_, document)| fixed::count(document))
         .sum();
-    if fell_back.is_empty() && trials.is_none() && tries.is_empty() && fixed == 0 {
+    if fell_back.is_empty()
+        && trials.is_none()
+        && tries.is_empty()
+        && fixed == 0
+        && emitted.stored.is_empty()
+    {
         return None;
     }
     let editable: usize = parts
@@ -643,10 +648,15 @@ fn check_of(
         .filter(|body| validate::is_slight(body))
         .map(|body| &body["index"])
         .collect();
+    let finished: Vec<&str> = emitted
+        .stored
+        .iter()
+        .map(|part| part.key.as_str())
+        .collect();
     let extra: Vec<&Value> = listed("extra").iter().map(|body| &body["name"]).collect();
     Some(
         json!({"compared": report["compared"] == json!(true), "wrong_bodies": wrong,
-        "slight_bodies": slight, "extra_bodies": extra, "editable_steps": editable, "fixed_steps": fixed, "fell_back": fell_back,
+        "slight_bodies": slight, "extra_bodies": extra, "editable_steps": editable, "fixed_steps": fixed, "finished_parts": finished, "fell_back": fell_back,
         "trials": trials.unwrap_or_default(), "tries": tries}),
     )
 }

@@ -25,6 +25,7 @@ try:
     from extract.runner import LINKED_ASKS, LINKED_QUESTION, RECOMPUTED, has_linked  # noqa: E402
     from extract.runner import reading_again, reading_steps  # noqa: E402
     from extract.runner import check_sentence, export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
+    from extract import step_counts  # noqa: E402
     from extract.runner import remove_unfinished, summary_box_text, written_files  # noqa: E402
 except Exception:
     _LOAD_ERROR = traceback.format_exc()
@@ -112,6 +113,8 @@ def _export(app, ui):
     checked = check_sentence(result, model)
     if checked:
         lines.append(checked)
+    if result["validated"] is not None:
+        lines += step_counts.lines(model)
     lines += result["messages"]
     # In the box itself: the list below it can be cut off.
     lines += [line for line in model["warnings"] if line.startswith(LINKED_ASKS)]

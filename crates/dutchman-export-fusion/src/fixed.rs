@@ -464,8 +464,11 @@ fn replace(
     if !same_bodies(&after, &builder.build(written)?) {
         return Err(DIFFERENT.into());
     }
-    written[start]["fixed_change"] =
-        json!({"id": step["id"], "name": step["name"], "reason": step["reason"]});
+    let mut change = json!({"id": step["id"], "name": step["name"], "reason": step["reason"]});
+    if let Some(with) = step.get("with") {
+        change["with"] = with.clone();
+    }
+    written[start]["fixed_change"] = change;
     Ok(())
 }
 

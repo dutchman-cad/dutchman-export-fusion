@@ -687,7 +687,7 @@ class StartShapes:
             return
         first = max(0, len(self.changes) - MOST_FIXED)
         from .bodies import MeshVolumes
-        rows, begin, joined, before, meshes = [], 0, [], None, MeshVolumes(seconds=BEFORE_SECONDS)
+        rows, begin, joined, left, before, meshes = [], 0, [], [], None, MeshVolumes(seconds=BEFORE_SECONDS)
         try:
             for change, end in list(zip(self.changes, ends))[first:]:
                 own = end >= 0 and timeline[end]["kind"] == "unsupported" and timeline[end]["id"] == change.tid
@@ -695,6 +695,7 @@ class StartShapes:
                 # Behind a step whose bodies can't be read, only what makes no body can be kept.
                 rows += [row for row in between if not _changes_body(row)
                          and row["kind"] not in ("unsupported", "base_step")] if joined else between
+                left += between if joined else []
                 begin = end + 1
                 try:
                     before = self._bodies_before(change, meshes) if before is None else before
@@ -705,13 +706,15 @@ class StartShapes:
                 except Exception:
                     if change is self.changes[-1]:
                         raise
-                    joined.append(change.name)
+                    joined.append(change)
                     continue
                 if joined:
                     owner = getattr(self.component, "name", "Component")
-                    self.ctx.warn(f"Info: {owner}/{change.name}: its fixed change also has {', '.join(joined)} and the "
+                    self.ctx.warn(f"Info: {owner}/{change.name}: its fixed change also has "
+                                  f"{', '.join(each.name for each in joined)} and the "
                                   "steps between them, because Fusion doesn't give the bodies there")
-                    joined = []
+                    after["with"] = [each.tid for each in joined] + [row["id"] for row in left if _changes_body(row)]
+                    joined, left = [], []
                 rows.append({**after, **before, "kind": "fixed_change", "reason": change.reason})
                 before = None
         except Exception as exc:

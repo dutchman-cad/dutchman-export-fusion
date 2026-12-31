@@ -158,7 +158,10 @@
           }
         ],
         "surface_bodies": [],
-        "warnings": []
+        "warnings": [],
+        "step_numbers": [
+          2
+        ]
       }
     },
     "occurrences": [

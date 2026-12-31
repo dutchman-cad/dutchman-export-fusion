@@ -1137,6 +1137,8 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
     said = len(ctx.warnings)
     refused = [item for item in timeline if item.get("kind") == "unsupported"
                and not item.get("suppressed")]
+    from .step_counts import numbers_of
+    numbers = numbers_of(timeline)
     fixed, said_before = copy.deepcopy(ctx.starts.fixed) if refused else None, len(ctx.warnings)
     after_cut = ctx.starts.after_cut(timeline) if refused else None
     leftovers = ctx.starts.leftovers() if fixed is not None or after_cut is not None else []
@@ -1225,6 +1227,7 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
         "surface_bodies": extract_surface_bodies(design, ctx),
         "warnings": ctx.warnings,
         **({"fixed": fixed} if fixed is not None else {}),
+        **({"step_numbers": numbers} if numbers else {}),
     }
 
 

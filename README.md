@@ -179,6 +179,15 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
    If steps couldn't stay editable, `<design>.steps-to-report.json` describes them without names.
    They can then be rebuilt from it. Read it before you share it: nothing is sent by itself.
 
+The result window counts the steps in three groups:
+
+- **Editable**: you can change the step in SolidCraft, as in Fusion.
+- **Fixed**: the step itself couldn't be exported. A finished piece makes the same change in its place. The
+  steps before and after it stay editable. The piece doesn't: when you edit an earlier step, it stays where it is.
+  SolidCraft shows a warning when the piece no longer touches the part. When it still does, but in the wrong
+  place, SolidCraft says nothing. Look at that place after every edit.
+- **Lost**: the step is part of a finished shape.
+
 The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
 full path) chooses another one; without either, it looks on `PATH`.
 It uses the newest SolidCraft it finds on `PATH` or where the SolidCraft installer puts it, and says

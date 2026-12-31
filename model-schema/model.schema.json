@@ -240,6 +240,13 @@
     },
     "fixed": {
       "$ref": "#/$defs/fixedVersions"
+    },
+    "step_numbers": {
+      "type": "array",
+      "description": "The numbers of the timeline steps that change a body, those that couldn't be read too.",
+      "items": {
+        "type": "integer"
+      }
     }
   },
   "additionalProperties": true,
@@ -4531,6 +4538,13 @@
                 ]
               }
             ]
+          }
+        },
+        "with": {
+          "type": "array",
+          "description": "The ids of further steps whose changes are in this one, because the application doesn't give the bodies between them.",
+          "items": {
+            "type": "string"
           }
         }
       },
