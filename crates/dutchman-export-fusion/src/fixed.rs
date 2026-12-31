@@ -1730,7 +1730,8 @@ mod tests {
         let mut refused = Vec::new();
         let version = rewrite(&document, &document["fixed"], &mut built, &mut refused);
         assert_eq!(refused[0]["name"], "Raise");
-        assert_eq!(count(&version.unwrap()), 1);
+        // No step is left before the only change that could be kept.
+        assert!(version.is_err());
     }
 
     #[test]
