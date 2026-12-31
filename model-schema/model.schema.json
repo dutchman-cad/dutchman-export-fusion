@@ -667,6 +667,35 @@
               "$ref": "#/$defs/point3"
             }
           }
+        },
+        "recomputed": {
+          "type": "object",
+          "description": "The same numbers after the application computed an outdated linked design again, where they changed. A finished shape of the part can be that one.",
+          "required": [
+            "volume_mm3",
+            "area_mm2",
+            "center_of_mass_mm"
+          ],
+          "properties": {
+            "volume_mm3": {
+              "type": "number"
+            },
+            "area_mm2": {
+              "type": "number"
+            },
+            "center_of_mass_mm": {
+              "$ref": "#/$defs/point3"
+            },
+            "bounds_mm": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/point3"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "additionalProperties": false
         }
       },
       "allOf": [

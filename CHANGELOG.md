@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Compare the finished shape of an outdated linked part with what Fusion computes for it when it writes the shape, and say that the design has that shape. It counted as wrong.
 - Say in the result window that a design is made for SolidCraft 0.78.0 or newer.
 - When the time for reading parts again runs out, say how many steps weren't tried, and name them. **Time Limit...** in the Add-Ins panel can turn the limit off.
 - Don't call a body wrong when SolidCraft agrees with Fusion's volume, area, and mesh, and only the center of mass that Fusion states is somewhere else. A second copy of a body in one component is compared with the center at its own place.

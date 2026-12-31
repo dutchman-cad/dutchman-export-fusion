@@ -804,6 +804,38 @@ def _changed_by_linked(design, named, marker, count, places, poses, was_modified
             f"{_advice(was_modified)}")
 
 
+def _note_recomputed(design, model):
+    """Give each body row the numbers that Fusion has for the body now, where they changed while the linked
+    designs were read. A finished shape can be the new one: Fusion computes an outdated part when it writes it."""
+    from . import units
+    from .bodies import _bounds
+    from .common import items
+    try:
+        named = {}
+        for component in items(design.allComponents):
+            named.setdefault(str(component.name), []).append(component)
+        for part in ((model.get("assembly") or {}).get("documents") or {}).values():
+            found = named.get(str(part.get("source", {}).get("document")), [])
+            if len(found) != 1:
+                continue
+            for row in part.get("bodies", []):
+                same = [body for body in items(found[0].bRepBodies) if str(body.name) == row.get("name")]
+                if len(same) != 1 or "volume_mm3" not in row:
+                    continue
+                now, props = measure_body(same[0])
+                before = (row["volume_mm3"] / units.CM3_TO_MM3, row["area_mm2"] / units.CM2_TO_MM2,
+                          tuple(value / 10 for value in row["center_of_mass_mm"]))
+                if props is None or not how_much(before, now):
+                    continue
+                row["recomputed"] = {"volume_mm3": now[0] * units.CM3_TO_MM3, "area_mm2": now[1] * units.CM2_TO_MM2,
+                                     "center_of_mass_mm": [units.cm_to_mm(value) for value in now[2]]}
+                box = _bounds(same[0])
+                if box:
+                    row["recomputed"]["bounds_mm"] = box
+    except Exception:
+        return  # the body is compared with what Fusion said first
+
+
 MODIFIED = ("Nothing in this design changed. Fusion only marks it as modified because the export "
             "rolled its timeline back and forward, so you can close it without saving.")
 
@@ -1183,6 +1215,7 @@ def _extract_guarded(app, design, extractor, open_linked, was_modified, stands, 
             raise canceled
         if recomputed:
             model["warnings"].append(recomputed)
+            _note_recomputed(design, model)
     if outermost and isinstance(model, dict):
         said = on_screen.notes()
         if at_first:

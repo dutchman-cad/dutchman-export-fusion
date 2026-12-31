@@ -281,19 +281,9 @@ fn placed_bodies(
                 body["name"] = json!(format!("{part}/{name}"));
                 body["own_name"] = json!(name);
                 body["part"] = json!(id);
-                for key in ["center_of_mass_mm", "mesh_center_mm"] {
-                    if let Some(c) = vec3(body.get(key)) {
-                        let at = |r: usize| {
-                            world[r] * c[0]
-                                + world[r + 1] * c[1]
-                                + world[r + 2] * c[2]
-                                + world[r + 3]
-                        };
-                        body[key] = json!([at(0), at(4), at(8)]);
-                    }
-                }
-                if let Some(own) = bounds(body.get("bounds_mm")) {
-                    body["bounds_mm"] = json!(placed_bounds(own, &world));
+                place_numbers(&mut body, &world);
+                if let Some(again) = body.get_mut("recomputed").filter(|again| again.is_object()) {
+                    place_numbers(again, &world);
                 }
                 out.push(body);
             }
@@ -307,6 +297,32 @@ fn placed_bodies(
             out,
         );
     }
+}
+
+/// Put the points and the box of a body row where the assembly has the part.
+fn place_numbers(row: &mut Value, world: &[f64; 12]) {
+    for key in ["center_of_mass_mm", "mesh_center_mm"] {
+        if let Some(c) = vec3(row.get(key)) {
+            let at = |r: usize| {
+                world[r] * c[0] + world[r + 1] * c[1] + world[r + 2] * c[2] + world[r + 3]
+            };
+            row[key] = json!([at(0), at(4), at(8)]);
+        }
+    }
+    if let Some(own) = bounds(row.get("bounds_mm")) {
+        row["bounds_mm"] = json!(placed_bounds(own, world));
+    }
+}
+
+/// The body as Fusion has it since it computed an outdated linked design again, when that is the shape
+/// that SolidCraft built and the one from before isn't.
+fn as_recomputed(expected: &Value, actual: &Value) -> Option<Value> {
+    let again = expected.get("recomputed")?.as_object()?;
+    let mut row = expected.clone();
+    let own = row.as_object_mut()?;
+    own.retain(|key, _| key != "recomputed" && key != "bounds_mm" && !key.starts_with("mesh_"));
+    own.extend(again.clone());
+    (distance(expected, actual) > TOLERANCE && distance(&row, actual) <= TOLERANCE).then_some(row)
 }
 
 /// The bodies the script must build: the part's own, or those of every placed part. An
@@ -1023,6 +1039,9 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 .push(json!({"index": i, "name": name, "part": part, "ok": false, "built": false}));
             continue;
         };
+        let finished = only_stored(model, part);
+        let again = if finished { as_recomputed(e, a) } else { None };
+        let e = again.as_ref().unwrap_or(e);
         let ev = e.get("volume_mm3").and_then(Value::as_f64);
         let av = a.get("volume_mm3").and_then(Value::as_f64);
         let ea = e.get("area_mm2").and_then(Value::as_f64);
@@ -1030,7 +1049,6 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let ec = vec3(e.get("center_of_mass_mm"));
         let ac = vec3(a.get("center_of_mass"));
         let mut entry = json!({"index": i, "name": name, "part": part});
-        let finished = only_stored(model, part);
         if finished {
             entry["finished_shape"] = json!(true);
         }
@@ -1169,6 +1187,13 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         }
         let mass_ok = body_ok && volume_ok;
         body_ok = mass_ok && fits;
+        if body_ok && again.is_some() {
+            let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
+            let note = recomputed_note(model, part, own);
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
         if !mass_ok {
             problems.push(format!("body {name}: mass properties differ from Fusion (tolerance {TOLERANCE}); see body comparison"));
         }
@@ -1386,6 +1411,14 @@ fn center_note(model: &Value, part: Option<&str>, body: &str, off: f64) -> Strin
         "Info: {}: SolidCraft's body agrees with a fine mesh of Fusion's. Only the center of mass that Fusion states is {} mm away, so the body counts as right",
         place_of(model, part, body),
         two_digits(off)
+    )
+}
+
+/// What to say about a finished shape that Fusion computed again when it wrote it.
+fn recomputed_note(model: &Value, part: Option<&str>, body: &str) -> String {
+    format!(
+        "{}: the linked design is outdated in Fusion. Fusion computed this body again when it was exported, and the design has that shape, not the one on screen before. Update the linked design in Fusion to see it",
+        place_of(model, part, body)
     )
 }
 
@@ -2969,6 +3002,35 @@ echo 'MEASURED'
             model["bodies"][0].as_object_mut().unwrap().remove(key);
             assert!(!compare(&model, &built).ok, "{key}");
         }
+    }
+
+    #[test]
+    fn a_shape_that_fusion_computed_again_is_compared_with_its_new_numbers() {
+        let mut model = finished_model();
+        model["bodies"][0]["recomputed"] = json!({"volume_mm3": 12000.0, "area_mm2": 4600.0,
+            "center_of_mass_mm": [20.0, 18.0, 5.0],
+            "bounds_mm": [[0.0, 0.0, 0.0], [40.0, 30.0, 10.0]]});
+        let mut built = eval(12000.0);
+        built["bodies"][0]["area_mm2"] = json!(4600.0);
+        built["bodies"][0]["center_of_mass"] = json!([20.0, 18.0, 5.0]);
+        let report = compare(&model, &built);
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(notes(&report.json).len(), 1);
+        assert!(notes(&report.json)[0].contains("outdated in Fusion"));
+        // Any other shape stays wrong, and the one from before is right without a note.
+        assert!(!compare(&model, &eval(11000.0)).ok);
+        let mut before = model.clone();
+        before["bodies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("recomputed");
+        let volume = before["bodies"][0]["volume_mm3"].as_f64().unwrap();
+        let (with, without) = (
+            compare(&model, &eval(volume)),
+            compare(&before, &eval(volume)),
+        );
+        assert_eq!(with.ok, without.ok);
+        assert_eq!(notes(&with.json), notes(&without.json));
     }
 
     #[test]
