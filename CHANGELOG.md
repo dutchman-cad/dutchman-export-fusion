@@ -4,7 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
-- Keep editable steps before and after a refused step by storing its fixed cut and joined pieces, only when each replacement and the finished part match.
+- When one step of a part can't be exported, the steps before it now stay editable as well. What that step cut away or added comes as a fixed change. It is used only where the steps before it and the finished part both match Fusion; elsewhere the part begins behind that step, as before.
 - Compare the finished shape of an outdated linked part with what Fusion computes for it when it writes the shape, and say that the design has that shape. It counted as wrong.
 - Say in the result window that a design is made for SolidCraft 0.78.0 or newer.
 - When the time for reading parts again runs out, say how many steps weren't tried, and name them. **Time Limit...** in the Add-Ins panel can turn the limit off.
