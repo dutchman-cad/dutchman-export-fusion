@@ -2050,9 +2050,8 @@ fn corner_cut_name(name: &str) -> String {
     format!("{name} (corners)")
 }
 
-/// The names of the steps that a pattern or mirror repeats, with the corner cut of each chamfer that
-/// has one before it.
-fn with_corner_cuts(features: &Value, cut: &HashSet<String>) -> Value {
+/// The names a pattern or mirror repeats, including a chamfer's corner or opposite reference cut.
+fn with_chamfer_cuts(features: &Value, cut: &HashSet<String>, opposite: &HashSet<String>) -> Value {
     let Some(names) = features.as_array() else {
         return features.clone();
     };
@@ -2062,6 +2061,9 @@ fn with_corner_cuts(features: &Value, cut: &HashSet<String>) -> Value {
             all.push(json!(corner_cut_name(step)));
         }
         all.push(name.clone());
+        if let Some(step) = name.as_str().filter(|step| opposite.contains(*step)) {
+            all.push(json!(format!("{step} (opposite)")));
+        }
     }
     Value::Array(all)
 }
@@ -2112,6 +2114,24 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if let Some(body) = body {
         params["body"] = json!(body);
     }
+    let opposite = if let Some(edges) = item.get("opposite_edges") {
+        if !(two || angle)
+            || edges
+                .as_array()
+                .map_or(true, |edges| edges.is_empty() || !edges.iter().all(is_point))
+        {
+            return Err(
+                "chamfer: opposite reference edges need two sizes and complete points".into(),
+            );
+        }
+        let mut next = params.clone();
+        next["name"] = json!(format!("{} (opposite)", need_str(item, "name", "chamfer")?));
+        next["edges"] = edges.clone();
+        next["flip"] = json!(params["flip"] != json!(true));
+        Some(next)
+    } else {
+        None
+    };
     if let Some(corners) = item.get("flat_corners") {
         let given = corners.as_array().map_or(&[][..], Vec::as_slice);
         if given.is_empty() || !given.iter().all(is_point) {
@@ -2129,6 +2149,9 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         ));
     }
     out.push(cmd("solid.chamfer", params));
+    if let Some(next) = opposite {
+        out.push(cmd("solid.chamfer", next));
+    }
     Ok(())
 }
 
@@ -5137,6 +5160,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     let mut infos = Vec::new();
     // The chamfers with a command of their own for their flat corners.
     let mut corner_cuts: HashSet<String> = HashSet::new();
+    let mut opposite_cuts: HashSet<String> = HashSet::new();
 
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
     let mut formulas = formulas::Formulas::new(arr_of(model, "parameters"), &commands);
@@ -5329,6 +5353,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if item.get("flat_corners").is_some() {
                         corner_cuts.insert(name.to_string());
                     }
+                    if item.get("opposite_edges").is_some() {
+                        opposite_cuts.insert(name.to_string());
+                    }
                 }
                 "extrude" => {
                     // SolidCraft finds the object by the point. The name only shows that the
@@ -5351,7 +5378,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     }
                     let mut params = params.clone();
                     if let Some(features) = params.get_mut("features") {
-                        *features = with_corner_cuts(features, &corner_cuts);
+                        *features = with_chamfer_cuts(features, &corner_cuts, &opposite_cuts);
                     }
                     commands.push(if kind == "circular_pattern" {
                         cmd("solid.pattern.circular", params)
@@ -5373,7 +5400,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     params.insert(
                         selection.into(),
                         if selection == "features" {
-                            with_corner_cuts(selected, &corner_cuts)
+                            with_chamfer_cuts(selected, &corner_cuts, &opposite_cuts)
                         } else {
                             selected.clone()
                         },
@@ -7208,6 +7235,63 @@ mod refusal_tests {
     }
 
     #[test]
+    fn opposite_reference_groups_are_cut_together_in_each_trial_reading() {
+        for (size, key, value) in [
+            ("distance2_mm", "distance2", 1.0),
+            ("angle_deg", "angle", 30.0),
+        ] {
+            for chain in [true, false] {
+                for flip in [false, true] {
+                    let mut item = json!({"name":"Chamfer1", "distance_mm":3,
+                        "body":"Body1", "reference_flip":flip, "tangent_chain":chain,
+                        "edges":[[20,30,10]], "opposite_edges":[[20,0,10]]});
+                    item[size] = json!(value);
+                    let mut commands = Vec::new();
+                    emit_chamfer(&item, &mut commands).unwrap();
+                    assert_eq!(commands.len(), 2);
+                    for (i, command) in commands.iter().enumerate() {
+                        assert_eq!(command["command"], "solid.chamfer");
+                        assert_eq!(command["params"]["distance"], 3.0);
+                        assert_eq!(command["params"][key], value);
+                        assert_eq!(command["params"]["body"], "Body1");
+                        assert_eq!(command["params"]["tangent_chain"], chain);
+                        assert_eq!(command["params"]["flip"], if i == 0 { flip } else { !flip });
+                    }
+                    assert_eq!(commands[0]["params"]["name"], "Chamfer1");
+                    assert_eq!(commands[1]["params"]["name"], "Chamfer1 (opposite)");
+                    assert_eq!(commands[0]["params"]["edges"], item["edges"]);
+                    assert_eq!(commands[1]["params"]["edges"], item["opposite_edges"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_reference_groups_require_two_sizes_and_complete_points() {
+        let row = json!({"name":"Chamfer1", "distance_mm":3, "distance2_mm":1,
+            "reference_flip":false, "edges":[[20,30,10]], "opposite_edges":[[20,0,10]]});
+        for edges in [json!([]), json!([[20, 0]]), json!([[20, "zero", 10]]), json!(null)] {
+            let mut item = row.clone();
+            item["opposite_edges"] = edges;
+            let mut commands = Vec::new();
+            assert!(emit_chamfer(&item, &mut commands).is_err());
+            assert!(commands.is_empty());
+        }
+        let mut item = row;
+        item.as_object_mut().unwrap().remove("distance2_mm");
+        assert!(emit_chamfer(&item, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_pattern_or_mirror_repeats_both_reference_groups() {
+        let opposite = HashSet::from(["Chamfer1".to_string()]);
+        assert_eq!(
+            with_chamfer_cuts(&json!(["Boss", "Chamfer1"]), &HashSet::new(), &opposite),
+            json!(["Boss", "Chamfer1", "Chamfer1 (opposite)"])
+        );
+    }
+
+    #[test]
     fn chamfer_edges_with_opposite_first_faces_are_two_commands() {
         let mut commands = Vec::new();
         for (name, y, flip) in [("Chamfer1_s1", 30, false), ("Chamfer1_s2", 0, true)] {
@@ -7273,10 +7357,13 @@ mod refusal_tests {
     fn a_pattern_repeats_the_corner_cut_with_its_chamfer() {
         let cut = HashSet::from(["Chamfer1".to_string()]);
         assert_eq!(
-            with_corner_cuts(&json!(["Boss", "Chamfer1"]), &cut),
+            with_chamfer_cuts(&json!(["Boss", "Chamfer1"]), &cut, &HashSet::new()),
             json!(["Boss", "Chamfer1 (corners)", "Chamfer1"])
         );
-        assert_eq!(with_corner_cuts(&json!(["Boss"]), &cut), json!(["Boss"]));
+        assert_eq!(
+            with_chamfer_cuts(&json!(["Boss"]), &cut, &HashSet::new()),
+            json!(["Boss"])
+        );
     }
 
     #[test]

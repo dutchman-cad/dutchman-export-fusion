@@ -6225,9 +6225,32 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
     """Edge sets as one step for each of their parts: `sets` holds (edge set, its parts). Fusion makes them
     together, so this needs proof from the edges that no chamfer changes an edge of another step.
     Without that proof, only a trial may keep the readable sets in definition order."""
+    mixed = len(sets) == 1 and len(sets[0][1]) == 2
+    may_try = mixed and not entry.get("suppressed") and not getattr(ctx, "read_only", False)
+    if (any(len(parts) == 2 for _, parts in sets) and getattr(ctx, "trying", False)
+            and not entry.get("suppressed") and not getattr(ctx, "read_only", False)
+            and entry["name"] not in getattr(ctx, "tried", [])):
+        # A trial of another step must not change a split that the older checks already prove.
+        proven = copy.copy(ctx)
+        proven.trying = False
+        proven.tries = lambda name, why: False
+        try:
+            return _split_chamfer_sets(feature, sets, entry, proven)
+        except Unsupported:
+            pass
+    if (len(sets) > 1 and any(len(parts) == 2 for _, parts in sets)
+            and getattr(ctx, "trying", False) and not entry.get("suppressed")
+            and not getattr(ctx, "read_only", False)):
+        return _mixed_chamfer_sets_trial(sets, entry, ctx)
+    if may_try and getattr(ctx, "trying", False):
+        return _mixed_chamfer_steps(feature, sets[0], entry, ctx)
     if len(sets) == 1 and type_name(sets[0][0]) == "TwoDistancesChamferEdgeSet":
         try:
             special = _mixed_chamfer_steps(feature, sets[0], entry, ctx)
+        except Unsupported as why:
+            if may_try:
+                _tries(ctx, entry["name"], str(why))
+            raise
         except (AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
             special = None
         if special is not None:
@@ -6237,7 +6260,7 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
     def unproven(why):
         if noted:  # one note for the step says enough
             return
-        if len(sets) < 2 or not _tries(ctx, entry["name"], why):
+        if (len(sets) < 2 and not may_try) or not _tries(ctx, entry["name"], why):
             raise Unsupported(why)
         noted.append(why)
 
@@ -6250,8 +6273,11 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
                               "so the sets can't be made one by one")
         for fields, edges, reaches, _ in parts:
             if None in reaches:
-                raise Unsupported(f"{label}: how far its angle cuts along the second face can't be worked out, "
-                                  "so the sets can't be made one by one")
+                why = (f"{label}: how far its angle cuts along the second face can't be worked out, "
+                       "so the sets can't be made one by one")
+                if may_try:
+                    _tries(ctx, entry["name"], why)
+                raise Unsupported(why)
             shapes = []
             for edge, reach in zip(edges, reaches):
                 try:
@@ -6286,6 +6312,12 @@ def _mixed_chamfer_steps(feature, own, entry, ctx):
     edge_set, parts = own
     if len(parts) != 2:
         return None
+    if (getattr(ctx, "trying", False) and not entry.get("suppressed")
+            and not getattr(ctx, "read_only", False)):
+        why = (f"{label}: its edges need opposite reference faces and are too close together "
+               "to be cut one after the other")
+        if _tries(ctx, entry["name"], why):
+            return _mixed_chamfer_trial(parts, entry)
     rows = [[SimpleNamespace(edge=e, ends=sides._ends(e)) for e in part[1]] for part in parts]
     if any(row.ends is None for group in rows for row in group):
         return None
@@ -6326,6 +6358,70 @@ def _mixed_chamfer_steps(feature, own, entry, ctx):
         points.append(safe)
     fields["edges"] = points
     return _split_steps(entry, [("s1", first[0]), ("s2", fields)], ctx)
+
+
+def _chamfer_after(first, second):
+    """Pick surviving points for the second group, or the farthest candidates in an unproven trial."""
+    from . import chamfer_sides as sides
+    points = []
+    for edge in second[1]:
+        candidates = [edge.pointOnEdge, *sides._points(edge)]
+        ranked = []
+        for candidate in candidates:
+            at = units.vector3(candidate)
+            gaps = [math.hypot(*(max(units.vector3(other.boundingBox.minPoint)[i] - at[i],
+                                     at[i] - units.vector3(other.boundingBox.maxPoint)[i], 0.0)
+                                 for i in range(3)))
+                    for other in first[1]]
+            clearance = min(gap if reach is None else gap - reach
+                            for gap, reach in zip(gaps, first[2]))
+            proven = all(reach is not None and gap > reach + 1e-6
+                         for gap, reach in zip(gaps, first[2]))
+            ranked.append((proven, clearance, candidate))
+        # Keep the older selection when a candidate is proven safe. Otherwise maximize the
+        # smallest clearance from an earlier cut. An unknown reach gives only a ranking, not proof.
+        chosen = next((candidate for proven, _, candidate in ranked if proven), None)
+        if chosen is None:
+            chosen = max(ranked, key=lambda row: row[1])[2]
+        points.append(units.point3_mm(chosen))
+    return points
+
+
+def _mixed_chamfer_trial(parts, entry):
+    """Four ordered readings of one mixed set, each kept together so a way replaces both cuts."""
+    first, second = sorted(parts, key=lambda part: -len(part[1]))
+    forward, reverse = _chamfer_after(first, second), _chamfer_after(second, first)
+    base = {key: value for key, value in entry.items() if key != "other_ways" and not key.startswith("_")}
+
+    def reading(one, points, chain):
+        return {**base, **one[0], "opposite_edges": points, "tangent_chain": chain}
+
+    readings = [reading(first, forward, True), reading(second, reverse, True),
+                reading(first, forward, False), reading(second, reverse, False)]
+    row = {**entry, **readings[0]}
+    row["other_ways"] = [*entry.get("other_ways", []),
+                         *({"if_shape_differs": True, "steps": [way]} for way in readings[1:])]
+    return row
+
+
+def _mixed_chamfer_sets_trial(sets, entry, ctx):
+    """Keep each set's two reference cuts together, while retaining the order of several sets."""
+    steps = []
+    for number, (_, parts) in enumerate(sets, 1):
+        suffix = f"s{number}"
+        own = {**entry, "id": entry["id"] if number == 1 else f"{entry['id']}_{suffix}",
+               "name": f"{entry['name']}_{suffix}"}
+        if len(parts) == 2:
+            label = f"chamfer set {number}"
+            why = (f"{label}: its edges need opposite reference faces and are too close together "
+                   "to be cut one after the other")
+            if not _tries(ctx, entry["name"], why):
+                raise Unsupported(why)
+            own = _mixed_chamfer_trial(parts, own)
+        else:
+            own.update(parts[0][0])
+        steps.append((suffix, own))
+    return _split_steps(entry, steps, ctx)
 
 
 def _chamfer_set_edges(edge_set, label, ctx=None):
@@ -6509,6 +6605,10 @@ _CHAMFER_SETS = ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "D
 
 
 def _chamfer_entry(feature, sets, tid, name, suppressed, ctx):
+    if suppressed or getattr(ctx, "read_only", False):
+        ctx = copy.copy(ctx)
+        ctx.trying = False
+        ctx.tries = lambda name, why: False
     kinds = [type_name(edge_set) for edge_set in sets]
     if not kinds or any(kind not in _CHAMFER_SETS for kind in kinds):
         raise Unsupported("chamfer " + ", ".join(kinds) + ": only sets with Equal distance, Two distances, or "
