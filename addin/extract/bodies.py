@@ -20,6 +20,9 @@ MESH_TOLERANCES = 1e-5, 1e-6  # in cm, the coarse one first
 MESHES_AGREE = 1e-4           # how far apart the two may be, as a part of the volume
 MESH_MATTERS = 2e-5           # a mesh that is no further from Fusion's volume tells nothing new
 MESH_SECONDS = 60.0           # for all bodies of a design together
+EDGE_SECONDS = 240.0          # beside that, for solids with an edge without a curve, whose numbers are often wrong
+CENTER_MATTERS = 1e-4         # the same for its center, as a part of the body's size
+SAME_BOX = 1e-6               # in cm, how far the boxes of two copies may differ in size
 MESH_TRIANGLES = 2_000_000    # the most that the coarse mesh may have
 
 
@@ -93,32 +96,41 @@ def _mesh_center(body, tolerance, most=None, check=lambda: None):
 class MeshVolumes:
     """The volume, center, and area that fine meshes give for solids with spline faces, where they show that
     Fusion's own volume is imprecise, and for solids that have an edge without a curve. One of these serves a whole export: it measures no shape twice, and stops after
-    MESH_SECONDS in all."""
+    MESH_SECONDS in all, and after EDGE_SECONDS for the solids with such an edge."""
 
     def __init__(self, clock=time.monotonic, seconds=None):
-        self._clock, self._left = clock, MESH_SECONDS if seconds is None else seconds
-        self._known = {}  # component, volume, and area -> what was found
+        self._clock = clock
+        self._left = {False: MESH_SECONDS, True: EDGE_SECONDS} if seconds is None else {False: seconds, True: seconds}
+        self._known = {}  # component, volume, and area -> [(the body's box, what was found)]
 
     def of(self, body, component, props):
         """(volume, center, area) in cm to compare with beside the stated ones, or None. Never raises an error."""
-        began = self._clock()
+        began, bare = self._clock(), False
         try:
             stated = float(props.volume)
             if not stated > 0:
                 return None
             # Copies of a body in one component have the same numbers up to rounding.
             key = component_key(component), f"{stated:.9g}", f"{float(props.area):.9g}"
-            if key not in self._known:
-                self._known[key] = None  # also when it fails below
-                if self._left > 0 and (_has_spline_face(body) or has_edge_without_curve(body)):
-                    self._known[key] = self._measure(body, stated, began, began + self._left)
-            return self._known[key]
+            box, center = _corners(body), _point(props.centerOfMass)
+            known = self._known.setdefault(key, [])
+            for other, found in known:
+                if found is None:
+                    return None
+                middle = _center_of_copy(other, box, found[1], center)
+                if middle is not None:
+                    return found[0], middle, found[2]
+            known.append((box, None))  # also when it fails below
+            bare = has_edge_without_curve(body)
+            if self._left[bare] > 0 and (bare or _has_spline_face(body)):
+                known[-1] = box, self._measure(body, stated, center, began, began + self._left[bare])
+            return known[-1][1]
         except Exception:  # Fusion makes no mesh of it, or it takes too long
             return None
         finally:
-            self._left -= self._clock() - began
+            self._left[bare] -= self._clock() - began
 
-    def _measure(self, body, stated, began, until):
+    def _measure(self, body, stated, center, began, until):
         def check():
             progress.current().check()
             if self._clock() > until:
@@ -130,9 +142,34 @@ class MeshVolumes:
         if now + (now - began) * coarse / fine > until:
             return None
         second, *rest = _mesh_center(body, fine, check=check)
-        if abs(first - second) > MESHES_AGREE * second or abs(second - stated) <= MESH_MATTERS * stated:
+        if abs(first - second) > MESHES_AGREE * second:
+            return None
+        if abs(second - stated) <= MESH_MATTERS * stated and math.dist(rest[0], center) <= CENTER_MATTERS * _size(body):
             return None
         return (second, *rest)
+
+
+def _point(point):
+    return [float(point.x), float(point.y), float(point.z)]
+
+
+def _corners(body):
+    return _point(body.boundingBox.minPoint), _point(body.boundingBox.maxPoint)
+
+
+def _size(body):
+    return math.dist(*_corners(body))
+
+
+def _center_of_copy(box, other, center, stated):
+    """The center that a measured body with the box `box` has as the copy with the box `other`, or None when the
+    copy is turned another way. A copy can be mirrored or turned by half a turn too. Its box doesn't show that,
+    so on each axis the side counts on which Fusion's own center is."""
+    (low, high), (low2, high2) = box, other
+    if any(abs((b - a) - (d - c)) > SAME_BOX for a, b, c, d in zip(low, high, low2, high2)):
+        return None
+    return [min((c + at - a, d - (at - a)), key=lambda place: abs(place - said))
+            for a, c, d, at, said in zip(low, low2, high2, center, stated)]
 
 
 def _has_spline_face(body):

@@ -111,10 +111,14 @@ fn volume_off(expected: &Value, stated: f64, built: f64) -> VolumeOff {
 struct ByMesh {
     area: Option<f64>,
     center: Option<f64>,
+    /// The center is further off than an imprecise one can be. Only the mesh is right about it then.
+    center_misstated: bool,
 }
 
 /// The mesh speaks for the area and the center when it has the built volume. It has to be as close to Fusion's
-/// own numbers as it has to be for the volume.
+/// own numbers as it has to be for the volume. A center can be off by any amount, though, where the volume and
+/// the area that Fusion states agree with both SolidCraft and the mesh: Fusion then measured the same shape, and
+/// two of three put its center in one place.
 fn by_mesh(expected: &Value, actual: &Value) -> ByMesh {
     let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
     let confirmed = match (
@@ -129,7 +133,7 @@ fn by_mesh(expected: &Value, actual: &Value) -> ByMesh {
     if !confirmed || expected.get("bounds_mm").is_none() {
         return ByMesh::default();
     }
-    let area = match (
+    let areas = match (
         number(expected, "area_mm2"),
         number(expected, "mesh_area_mm2"),
         number(actual, "area_mm2"),
@@ -161,9 +165,19 @@ fn by_mesh(expected: &Value, actual: &Value) -> ByMesh {
     let only_mesh = |(stated, mesh, between): (f64, f64, f64)| {
         (stated > TOLERANCE && mesh <= MESH_TOLERANCE && between <= most).then_some(mesh)
     };
+    let same_shape = areas.is_some_and(|(stated, mesh, between)| {
+        stated <= TOLERANCE && mesh <= TOLERANCE && between <= TOLERANCE
+    }) && match (number(expected, "volume_mm3"), number(actual, "volume_mm3")) {
+        (Some(stated), Some(built)) => rel_error(built, stated) <= TOLERANCE,
+        _ => false,
+    };
+    let misstated = center
+        .filter(|&(_, mesh, between)| same_shape && mesh <= MESH_TOLERANCE && between > most)
+        .map(|(_, mesh, _)| mesh);
     ByMesh {
-        area: area.and_then(only_mesh),
-        center: center.and_then(only_mesh),
+        area: areas.and_then(only_mesh),
+        center: center.and_then(only_mesh).or(misstated),
+        center_misstated: misstated.is_some(),
     }
 }
 
@@ -994,6 +1008,7 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
     // The placed copies of a part say the same about its bodies.
     let mut noted: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     let mut noted_too: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
+    let mut noted_center: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     let mut slight_notes: Vec<String> = Vec::new();
     let mut noted_slight: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     for (i, (e, a)) in expected.iter().zip(matched.iter()).enumerate() {
@@ -1128,10 +1143,16 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 entry[key]["imprecise"] = json!(true);
                 label
             })
+            .filter(|label| *label != "center" || !meshed.center_misstated)
             .collect();
             let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
             if !too.is_empty() && noted_too.insert((part, own)) {
                 notes.push(imprecise_too_note(model, part, own, &too));
+            }
+            if let (true, Some(off)) = (meshed.center_misstated, center_off) {
+                if noted_center.insert((part, own)) {
+                    notes.push(center_note(model, part, own, off));
+                }
             }
         }
         if let Some(off) = area_off {
@@ -1356,6 +1377,15 @@ fn imprecise_too_note(model: &Value, part: Option<&str>, body: &str, what: &[&st
         "Info: {}: Fusion states an imprecise {} for this body, which counts as right: a fine mesh of it agrees with SolidCraft",
         place_of(model, part, body),
         what.join(" and ")
+    )
+}
+
+/// The same for a center that Fusion states in a wrong place, `off` mm away.
+fn center_note(model: &Value, part: Option<&str>, body: &str, off: f64) -> String {
+    format!(
+        "Info: {}: SolidCraft's body agrees with a fine mesh of Fusion's. Only the center of mass that Fusion states is {} mm away, so the body counts as right",
+        place_of(model, part, body),
+        two_digits(off)
     )
 }
 
@@ -2885,6 +2915,60 @@ echo 'MEASURED'
         built["bodies"][0]["area_mm2"] = json!(3801.05);
         built["bodies"][0]["center_of_mass"] = json!([20.0, 15.0205, 5.0]);
         (model, built)
+    }
+
+    /// Fusion states a center 0.5 mm away, and the right volume and area.
+    fn misstated_center() -> (Value, Value) {
+        let mut model = meshed_model();
+        let stated = model["bodies"][0]["volume_mm3"].as_f64().unwrap();
+        let area = model["bodies"][0]["area_mm2"].as_f64().unwrap();
+        model["bodies"][0]["mesh_volume_mm3"] = json!(stated);
+        model["bodies"][0]["mesh_area_mm2"] = json!(area);
+        model["bodies"][0]["mesh_center_mm"] = json!([20.0, 15.5, 5.0]);
+        let mut built = eval(stated);
+        built["bodies"][0]["area_mm2"] = json!(area);
+        built["bodies"][0]["center_of_mass"] = json!([20.0, 15.5, 5.0]);
+        (model, built)
+    }
+
+    #[test]
+    fn a_center_that_fusion_states_in_a_wrong_place_is_no_fault_of_the_body() {
+        let (model, built) = misstated_center();
+        let report = compare(&model, &built);
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(report.json["problems"], json!([]));
+        assert_eq!(
+            notes(&report.json),
+            ["Info: Shell/Body1: SolidCraft's body agrees with a fine mesh of Fusion's. Only the center of mass that Fusion states is 0.50 mm away, so the body counts as right"]
+        );
+    }
+
+    #[test]
+    fn a_misstated_center_needs_the_mesh_the_volume_and_the_area() {
+        // SolidCraft's center isn't where the mesh has it.
+        let (model, mut built) = misstated_center();
+        built["bodies"][0]["center_of_mass"] = json!([20.0, 15.4, 5.0]);
+        assert!(!compare(&model, &built).ok);
+        for (key, by) in [
+            ("volume_mm3", 1.0005),
+            ("area_mm2", 1.0005),
+            ("mesh_area_mm2", 1.0005),
+        ] {
+            let (mut model, built) = misstated_center();
+            let was = model["bodies"][0][key].as_f64().unwrap();
+            model["bodies"][0][key] = json!(was * by);
+            assert!(!compare(&model, &built).ok, "{key}");
+        }
+        for key in [
+            "mesh_volume_mm3",
+            "mesh_area_mm2",
+            "mesh_center_mm",
+            "bounds_mm",
+        ] {
+            let (mut model, built) = misstated_center();
+            model["bodies"][0].as_object_mut().unwrap().remove(key);
+            assert!(!compare(&model, &built).ok, "{key}");
+        }
     }
 
     #[test]

@@ -259,6 +259,26 @@ def test_one_shape_is_measured_once():
     assert [body.asked for body in failed] == [[1e-5], []]
 
 
+def test_a_copy_beside_the_first_one_gets_the_center_at_its_own_place():
+    # The first body is the block between 1 and 3, 2 and 5, and 3 and 7 cm.
+    box = (1.0, 2.0, 3.0), (3.0, 5.0, 7.0)
+    beside = (11.0, 2.0, 3.0), (13.0, 5.0, 7.0)
+    assert bodies._center_of_copy(box, beside, [1.5, 3.0, 4.0], [11.6, 3.0, 4.1]) == pytest.approx([11.5, 3.0, 4.0])
+    # Turned by half a turn about the last axis, its center is on the other side.
+    assert bodies._center_of_copy(box, beside, [1.5, 3.0, 4.0], [12.4, 4.1, 4.0]) == pytest.approx([12.5, 4.0, 4.0])
+    # Turned by a quarter, it has to be measured itself.
+    assert bodies._center_of_copy(box, ((0.0, 0.0, 0.0), (3.0, 2.0, 4.0)), [1.5, 3.0, 4.0], [1.0, 1.0, 1.0]) is None
+
+
+def test_a_center_that_fusion_states_in_a_wrong_place_is_measured_too():
+    body = meshed(volume=24.0)
+    assert mesh_volume(body) is None
+    body = meshed(volume=24.0)
+    where = body.physicalProperties.centerOfMass
+    where.x += 0.05
+    assert mesh_volume(body) == pytest.approx(24000.0)
+
+
 def test_measuring_stops_after_its_time():
     clock, part = Clock(), NS(name="Part", entityToken="Part")
     volumes = bodies.MeshVolumes(clock)
