@@ -182,7 +182,8 @@ In Dutchman: **Settings > Modules**, add the Fusion exporter, then use its insta
 The add-in runs the program that `install-addin` put beside it. `DUTCHMAN_EXPORT_FUSION` (a
 full path) chooses another one; without either, it looks on `PATH`.
 It uses the newest SolidCraft it finds on `PATH` or where the SolidCraft installer puts it, and says
-which version it used. It needs SolidCraft 0.62 or newer. Set `SOLIDCRAFT_CLI` to the full path of a
+which version it used. It's made for SolidCraft 0.78.0 or newer; an older one can
+refuse steps, or fail to open the design. Set `SOLIDCRAFT_CLI` to the full path of a
 `solidcraft-cli` to choose one yourself. Without SolidCraft, build the script later with
 `solidcraft-cli run design.solidcraft.json --save design.sc`.
 

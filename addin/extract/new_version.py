@@ -90,7 +90,8 @@ class Checker:
         self._lock = threading.RLock()
         self._disk_lock = threading.Lock()
         self._running = False
-        self._state = {"enabled": True, "asked_at": 0, "release": None, "offered": None, "startup_asked": False}
+        self._state = {"enabled": True, "asked_at": 0, "release": None, "offered": None, "startup_asked": False,
+                       "no_time_limit": False}
         with contextlib.suppress(Exception):
             with self.path.open(encoding="utf-8") as file:
                 state = json.loads(file.read(_LIMIT + 1))
@@ -103,6 +104,7 @@ class Checker:
                 if isinstance(state.get("offered"), str):
                     self._state["offered"] = state["offered"]
                 self._state["startup_asked"] = state.get("startup_asked") is True
+                self._state["no_time_limit"] = state.get("no_time_limit") is True
 
     @property
     def enabled(self):
@@ -119,9 +121,22 @@ class Checker:
             temporary.write_text(json.dumps(snapshot), encoding="utf-8")
             os.replace(temporary, self.path)
 
-    def set_enabled(self, enabled):
+    @property
+    def no_time_limit(self):
+        """Whether an export may look for more editable steps for as long as it takes. It's kept in this file
+        so that the add-in has only one."""
         with self._lock:
-            self._state["enabled"] = bool(enabled)
+            return self._state["no_time_limit"]
+
+    def set_enabled(self, enabled):
+        return self._set("enabled", enabled)
+
+    def set_no_time_limit(self, on):
+        return self._set("no_time_limit", on)
+
+    def _set(self, key, value):
+        with self._lock:
+            self._state[key] = bool(value)
         try:
             self._save()
             return True

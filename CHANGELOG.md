@@ -4,6 +4,9 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Say in the result window that a design is made for SolidCraft 0.78.0 or newer.
+- When the time for reading parts again runs out, say how many steps weren't tried, and name them. **Time Limit...** in the Add-Ins panel can turn the limit off.
+- Don't call a body wrong when SolidCraft agrees with Fusion's volume, area, and mesh, and only the center of mass that Fusion states is somewhere else. A second copy of a body in one component is compared with the center at its own place.
 - Copy a Fusion sketch again for the next extrude when the one before it took its outline from the faces it left. The next one could get that outline instead of the sketch.
 - Say in the progress window that Cancel keeps the result there is already, while parts are read again.
 - Give a finished shape from Fusion a message of its own when only its volume differs, by at most 1 micrometer over its surface. Its center may be off by as much as that can cause, up to 0.005 mm. Such a body counts neither as matching nor as wrong, and the summary counts it separately. Before, it got the same warning as a wrong shape. A finished shape that is wrong is now named with its volume, area, and center.

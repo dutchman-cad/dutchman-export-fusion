@@ -1649,14 +1649,24 @@ def test_a_design_that_takes_long_to_check_is_not_read_again(looked, monkeypatch
     converter = Converter(refused=['Round3'])
     made = looked(converter)
     assert made.steps == [] and len(converter.models) == 1
-    assert ("Info: parts weren't read again without the steps that SolidCraft refused, because checking this design "
-            'once more would take too long') in made.model['warnings']
+    # The window says how many steps weren't tried, and each of them has that as its reason.
+    assert "Info: Plate: not tried, because the time ran out: Round1, Round2, Round4, Round5, Round6" in made.model['warnings']
+    line, = [line for line in made.result['messages'] if line.startswith('The time ran out: ')]
+    assert "5 steps weren't tried, so they aren't editable." in line and 'Time Limit...' in line
+    told = {each['step']: (each['outcome'], each['reason']) for each in made.model['check']['tries']}
+    assert all(told[f'Round{number}'] == ('not reached', 'time ran out') for number in (1, 2, 4, 5, 6))
 
 
 def test_a_design_with_a_long_first_run_still_gets_a_second_look():
     from extract import second_look
     # A run of 78 minutes had no time left for a second look, whatever that could have brought back.
     assert [second_look._limit(took) for took in (0, 60, 600, 4692)] == [1800, 1800, 1800, 14076]
+
+
+def test_without_a_time_limit_nothing_ends_the_second_look_or_a_trial(monkeypatch):
+    from extract import new_version, second_look
+    monkeypatch.setattr(new_version, 'checker', lambda: NS(no_time_limit=True))
+    assert second_look._limit(60) == versions._trial_time(60) == math.inf
 
 
 def test_the_converter_runs_only_so_often(looked, monkeypatch):

@@ -17,6 +17,7 @@ at most.
 """
 
 import copy
+import math
 import re
 import time
 from itertools import accumulate
@@ -25,7 +26,7 @@ from types import SimpleNamespace
 from .common import type_name
 from .features import Unsupported
 from .start_shape import _changes_body
-from . import try_log
+from . import new_version, try_log
 
 # The kinds of rows that SolidCraft refuses, and how likely it is for one of them against the others.
 # These are judgments, not measurements: moved and offset faces were refused most often, and in printer
@@ -314,6 +315,8 @@ class Budget:
 
 def _trial_time(took):
     """How many seconds the trial of a part may take whose first reading took so many."""
+    if new_version.checker().no_time_limit:
+        return math.inf
     return max(min(TIMES * max(took, 1.0), LONGEST), min(TRY_TIMES * took, TRY_LONGEST))
 
 

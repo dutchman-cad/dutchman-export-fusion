@@ -20,7 +20,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from . import describe, progress, versions, try_log
+from . import describe, new_version, progress, versions, try_log
 from .start_shape import _changes_body, _makes_only
 
 # How often the converter runs on a model in all, the first time included.
@@ -34,6 +34,8 @@ SECONDS = 1800.0
 # A design whose first run alone takes that long would never get a second look, so it may always add this
 # many times its first run.
 FIRST_RUNS = 3
+# The reason of a step that this left no time for.
+TIME_RAN_OUT = "time ran out"
 
 
 def _number(step):
@@ -238,7 +240,31 @@ def _reading(count):
 
 def _limit(took):
     """The seconds that reading parts again may add to an export whose first run lasted `took`."""
+    if new_version.checker().no_time_limit:
+        return math.inf
     return max(SECONDS, FIRST_RUNS * took)
+
+
+def _not_tried(source, asks, check):
+    """[(part's name, part, names of its steps)] of the steps that stay lost because `asks` weren't read: all of
+    a part's steps but those that SolidCraft refused and those of the version that is in use."""
+    found = []
+    for lost in [*check["fell_back"], *check.get("trials", ())]:
+        part = _part_of(source, lost["part"])
+        if lost["part"] not in asks or any(part is each for _, each, _ in found):
+            continue
+        used = _at(versions.of(part), lost) if "version" in lost else None
+        gone = {_number(ref["step"]) for ref in asks[lost["part"]]["without"]}
+        gone |= {number for number, _ in _steps(used["timeline"])} if used else set()
+        rows = {}
+        for each in versions.every(part):
+            for number, row in _steps(each["timeline"]):
+                if row["kind"] not in ("unsupported", "fixed_change"):
+                    rows.setdefault(number, row["name"])
+        names = [name for number, name in sorted(rows.items()) if number not in gone]
+        if names:
+            found.append((asks[lost["part"]]["document"] or "part", part, names))
+    return found
 
 
 def look_again(result, model, source, again, complete, took=0.0, clock=time.monotonic):
@@ -270,9 +296,17 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 record["part"] = key
                 ask["try_ids"] = [record["id"]]
             if clock() - began + took > limit:
-                try_log.finish(active, "not reached", "checking this design once more would take too long")
-                notes.append("Info: parts weren't read again without the steps that SolidCraft refused, because "
-                             "checking this design once more would take too long")
+                try_log.finish(active, "not reached", TIME_RAN_OUT)
+                left = _not_tried(source, asks, latest.check)
+                for name, part, steps in left:
+                    try_log.finish([try_log.start(part, step, "kept beside a refused step") for step in steps],
+                                   "not reached", TIME_RAN_OUT)
+                    notes.append(f"Info: {name}: not tried, because the time ran out: {', '.join(steps)}")
+                count = sum(len(steps) for _, _, steps in left)
+                said.append(f"The time ran out: looking for more editable steps may take {limit / 60:.0f} minutes for this "
+                            f"design. {count} step{'s' if count != 1 else ''} {'were' if count != 1 else 'was'}n't tried, so "
+                            f"{'they are' if count != 1 else 'it is'}n't editable. To give a large design all the time it "
+                            "needs, turn the limit off with Time Limit... in the Add-Ins panel, and export again.")
                 break
             told.again(_reading(len(asks)))
             try:
