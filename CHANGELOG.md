@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try full rounds with other edge descriptions or nonsquare ends from their three flat faces, and then successive straight edge rounds 0.0005 mm under half the wall thickness after the existing readings, keeping them only when the rebuilt part matches.
 - When one step of a part can't be exported, the steps before it now stay editable as well. What that step cut away or added comes as a fixed change. It is used only where the steps before it and the finished part both match Fusion; elsewhere the part begins behind that step, as before.
 - Compare the finished shape of an outdated linked part with what Fusion computes for it when it writes the shape, and say that the design has that shape. It counted as wrong.
 - Say in the result window that a design is made for SolidCraft 0.78.0 or newer.
