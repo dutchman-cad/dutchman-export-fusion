@@ -4,6 +4,7 @@ The profile is a square of 20 x 20 mm around the path, on XY, and the path runs 
 test says otherwise. The end faces are the ones worked out by hand for the shape the test names.
 """
 
+import copy
 import math
 
 import pytest
@@ -508,3 +509,234 @@ def test_a_profile_before_the_path_starts_the_sweep_there(monkeypatch, share, fl
     entry["path"] = path.refs()
     with pytest.raises(Unsupported, match="end faces don't show"):
         reader._carried_path(feature, entry, check, NS(tries=lambda *args: True))
+
+
+def _straight_end_case(share=1.0, far_end=False, normal_sign=1):
+    """An 8 mm line, a radius 6 quarter circle, and a 5 mm line, with a square profile.
+
+    The profile is half a millimeter outside either end. These are sketch snapshots,
+    as the edge reader supplies them; no body or live geometry is needed for a trial.
+    """
+    way = {"id": "way", "name": "Way", "kind": "sketch", "suppressed": False,
+           "plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]},
+           "lines": [{"id": "a", "start": [0, 0], "end": [0, 8]},
+                     {"id": "b", "start": [6, 14], "end": [11, 14]}],
+           "arcs": [{"id": "c", "start": [0, 8], "end": [6, 14], "center": [6, 8],
+                     "radius_mm": 6, "sweep_deg": -90}],
+           "circles": [], "points": [], "constraints": [], "dimensions": []}
+    plane = {"origin": [0, 0, -.5], "x_dir": [normal_sign, 0, 0], "y_dir": [0, 1, 0]}
+    if far_end:
+        plane = {"origin": [11.5, 0, 14], "x_dir": [0, normal_sign, 0], "y_dir": [0, 0, 1]}
+    profile = {"id": "profile", "name": "Profile", "kind": "sketch", "suppressed": False, "plane": plane,
+               "lines": [{"id": f"l{i}", "start": a, "end": b} for i, (a, b) in enumerate(
+                   zip([[-1, -1], [1, -1], [1, 1], [-1, 1]], [[1, -1], [1, 1], [-1, 1], [-1, -1]]))],
+               "arcs": [], "circles": [], "points": [], "constraints": [], "dimensions": []}
+    sketches = {"way": way, "profile": profile}
+    path = Path([{"sketch": "way", "curve": c} for c in ("a", "c", "b")], sketches)
+    entry = {"id": "s", "name": "Sweep", "kind": "sweep", "suppressed": False, "sketch": "profile",
+             "profiles": [{"loops": [{"curves": [f"l{i}" for i in range(4)], "outer": True}]}],
+             "path": path.refs(), "operation": "cut", "orientation": "perpendicular", "twist_deg": 0}
+    asked = NS(one=min(share, 1), two=None, shares=(share, None), twist=0, taper=0, rail=[], partial=share != 1)
+    check = NS(displaced=True, path=path, sketches=sketches, plane=plane, asked=asked, own={},
+               reason="its path doesn't meet the plane of its profile, so it isn't known where the sweep starts")
+    return entry, check
+
+
+@pytest.mark.parametrize("share", [1.0, 1.05])
+@pytest.mark.parametrize("far_end", [False, True])
+@pytest.mark.parametrize("normal_sign", [-1, 1])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_straight_end_readings_have_independent_sketches(share, far_end, normal_sign, reverse):
+    from extract import sweep_kinds as reader
+    entry, check = _straight_end_case(share, far_end, normal_sign)
+    if reverse:
+        check.path.reverse()
+        entry['path'] = check.path.refs()
+    saved = copy.deepcopy((entry, check.sketches))
+    ways = reader._straight_end_ways(entry, check)
+    assert len(ways) == (3 if share > 1 else 2)
+    total = 13 + 3 * math.pi
+    lengths = [total + .5, total * share + .5, total] if share > 1 else [total + .5, total]
+    seen = set()
+    for way, expected in zip(ways, lengths):
+        assert way['if_shape_differs'] is True
+        steps = way['steps']
+        ids = {row['id'] for row in steps[:-1]}
+        assert not seen.intersection(ids)
+        seen.update(ids)
+        sweep = steps[-1]
+        sketches = {**check.sketches, **{row['id']: row for row in steps[:-1]}}
+        path = Path(sweep['path'], sketches)
+        assert path.length == pytest.approx(expected)
+        normal = [0, 0, 1] if not far_end else [1, 0, 0]
+        origin = sketches[sweep['sketch']]['plane']['origin']
+        assert sum((p - o) * n for p, o, n in zip(path.point(0), origin, normal)) == pytest.approx(0)
+        assert sweep['profiles'] == entry['profiles']
+        assert 'other_ways' not in sweep
+    moved = ways[-1]['steps'][0]
+    assert moved['plane']['origin'] == pytest.approx([11, 0, 14] if far_end else [0, 0, 0])
+    assert (entry, check.sketches) == saved
+
+
+def test_missing_plane_keeps_the_refusal_until_a_trial():
+    from extract import sweep_kinds as reader
+    entry, check = _straight_end_case(1.05)
+    saved = copy.deepcopy(check.sketches)
+    notes, tried = [], []
+    ctx = NS(sketch_entries=check.sketches, warn=notes.append,
+             tries=lambda *args: tried.append(args) or False)
+    feature = NS(startFaces=[], endFaces=[], faces=[], profile=[], isDirectionFlipped=True)
+    reader.plan(feature, entry, check.asked, ctx, [])
+    assert entry['_sweep'].displaced
+    before = copy.deepcopy(entry)
+    with pytest.raises(Unsupported):
+        reader.settle(feature, entry, entry['_sweep'], ctx)
+    assert tried and 'other_ways' not in entry
+    assert entry['path'] == before['path']
+    ctx.tries = lambda *args: True
+    rows = reader.settle(feature, entry, entry.pop('_sweep'), ctx)
+    assert Path(entry['path'], {**saved, **{row['id']: row for row in rows}}).length == pytest.approx(
+        check.path.length + .5)
+    assert len(entry['other_ways']) == 2
+    assert all(way['if_shape_differs'] for way in entry['other_ways'])
+    assert check.sketches == saved
+    model = _export()
+    model['timeline'] = [*saved.values(), *rows, entry]
+    validate(model)
+
+
+def test_the_existing_whole_path_reading_precedes_the_new_trials():
+    from extract import sweep_kinds as reader
+    entry, check = _straight_end_case(1.0)
+    original = copy.deepcopy(entry)
+    # A standard plane and its offset must not override the moved copy's origin.
+    check.plane.update(standard='XY', offset_mm=-.5)
+    ctx = NS(sketch_entries=check.sketches, warn=lambda *args: None)
+    reader.plan(NS(), entry, check.asked, ctx, [])
+    assert {k: v for k, v in entry.items() if k != 'other_ways'} == original
+    ways = entry['other_ways']
+    assert len(ways) == 2 and all(way['if_shape_differs'] for way in ways)
+    moved = ways[-1]['steps'][0]
+    assert moved['plane'] == {'origin': [0, 0, 0], 'x_dir': [1, 0, 0], 'y_dir': [0, 1, 0]}
+    assert check.plane['offset_mm'] == -.5
+
+
+def test_existing_cap_reading_stays_before_the_straight_end_trials(monkeypatch):
+    from extract import sweep_kinds as reader
+    entry, check = _straight_end_case(1.05)
+    total = check.path.length
+    # The existing reading measures the share from the profile, rather than adding the gap.
+    stop = [11 + .05 * total - .5, 0, 14]
+    cap = NS(geometry=obj('Plane', origin=pt(*(v / 10 for v in stop)), normal=pt(1, 0, 0)))
+    feature = NS(startFaces=[], endFaces=[], faces=[cap])
+    monkeypatch.setattr(reader.object_end, '_of_the_step', lambda *args: True)
+    rows = reader._carried_path(feature, entry, check, NS(tries=lambda *args: True))
+    built = Path(entry['path'], {**check.sketches, **{row['id']: row for row in rows}})
+    assert built.length == pytest.approx(total * 1.05)
+    assert len(entry['other_ways']) == 3
+    assert entry['other_ways'][0]['steps'][0]['id'].endswith('_plane')
+
+
+def test_captured_edges_in_later_readings_survive_an_earlier_trim(monkeypatch):
+    from extract import sweep_kinds as reader
+    entry, check = _straight_end_case()
+    original = check.sketches.pop('way')
+    refs = []
+    for kind, curve in [('lines', original['lines'][0]), ('arcs', original['arcs'][0]),
+                        ('lines', original['lines'][1])]:
+        row = {**original, 'id': curve['id'], 'lines': [], 'arcs': [], kind: [copy.deepcopy(curve)]}
+        check.sketches[row['id']] = row
+        refs.append({'sketch': row['id'], 'curve': curve['id']})
+    check.path = Path(refs, check.sketches)
+    check.own = {key: row for key, row in check.sketches.items() if key != 'profile'}
+    entry['path'] = refs
+    cap = NS(geometry=obj('Plane', origin=pt(1.05, 0, 1.4), normal=pt(1, 0, 0)))
+    feature = NS(startFaces=[], endFaces=[], faces=[cap])
+    monkeypatch.setattr(reader.object_end, '_of_the_step', lambda *args: True)
+    reader._carried_path(feature, entry, check, NS(tries=lambda *args: True))
+    assert check.own['b']['lines'][0]['end'] == pytest.approx([10.5, 14])
+    used = set()
+    for way, length in zip(entry['other_ways'], [check.path.length + .5, check.path.length]):
+        steps = way['steps']
+        snapshots = {row['id']: row for row in steps[:-1]}
+        assert not used.intersection(snapshots)
+        used.update(snapshots)
+        assert Path(steps[-1]['path'], {**check.sketches, **snapshots}).length == pytest.approx(length)
+
+
+@pytest.mark.parametrize('kind', ['curved', 'oblique', 'far', 'partial', 'too_long', 'twist', 'taper', 'rail',
+                                 'two_sides', 'parallel', 'suppressed'])
+def test_ineligible_straight_end_trials_are_refused(kind):
+    from extract import sweep_kinds as reader
+    entry, check = _straight_end_case()
+    if kind == 'curved':
+        check.path = Path(check.path.refs()[1:], check.sketches)
+    elif kind == 'oblique':
+        check.plane['x_dir'] = [math.sqrt(.5), 0, math.sqrt(.5)]
+    elif kind == 'far':
+        check.plane['origin'][2] = -2 * check.path.length
+    elif kind == 'partial':
+        check.asked.shares = (.5, None)
+    elif kind == 'too_long':
+        check.asked.shares = (3, None)
+    elif kind in ('twist', 'taper', 'two_sides', 'rail'):
+        setattr(check.asked, {'two_sides': 'two'}.get(kind, kind), [NS()] if kind == 'rail' else .5)
+    elif kind == 'parallel':
+        entry['orientation'] = 'parallel'
+    else:
+        entry['suppressed'] = True
+    assert reader._straight_end_ways(entry, check) == []
+
+
+def test_a_curved_far_end_is_not_continued():
+    from extract import sweep_kinds as reader
+    entry, check = _straight_end_case(1.05)
+    check.path = Path(check.path.refs()[:-1], check.sketches)
+    entry['path'] = check.path.refs()
+    ways = reader._straight_end_ways(entry, check)
+    assert len(ways) == 2  # reach the plane, or move the profile; never extend a curved end
+    assert all(not row['id'].endswith('_extra') for way in ways for row in way['steps'])
+
+
+@pytest.mark.parametrize('share', [1.0, 1.05])
+def test_a_path_meeting_the_plane_keeps_its_existing_reading(share):
+    model = _export([_face(40)], distanceOne=share)
+    assert [row['kind'] for row in model['timeline']] == ['sketch', 'sketch', 'sweep']
+    assert 'other_ways' not in model['timeline'][-1]
+
+
+@pytest.mark.parametrize('share', [1.0, 1.05])
+def test_a_path_starting_just_behind_the_plane_keeps_the_existing_reading(share):
+    model = _export([_face(40)], path=[((0, -.5), (0, 40))], distanceOne=share)
+    sweep = model['timeline'][-1]
+    assert sweep['kind'] == 'sweep' and 'other_ways' not in sweep
+    sketches = {row['id']: row for row in model['timeline'] if row['kind'] == 'sketch'}
+    path = Path(sweep['path'], sketches)
+    assert path.length == pytest.approx(40.5 if share == 1 else 40)
+
+
+def test_a_far_path_keeps_the_refusal_in_a_trial():
+    from extract import sweep_kinds as reader
+    entry, check = _straight_end_case(1.05)
+    check.plane['origin'][2] = -2 * check.path.length
+    feature = NS(startFaces=[], endFaces=[], faces=[], profile=[])
+    with pytest.raises(Unsupported, match="end faces don't show"):
+        reader._carried_path(feature, entry, check, NS(tries=lambda *args: True))
+    assert 'other_ways' not in entry
+
+
+def test_unreadable_finished_faces_can_only_offer_a_trial():
+    from extract import sweep_kinds as reader
+    class Gone:
+        @property
+        def faces(self):
+            raise RuntimeError('unavailable')
+
+        startFaces = faces
+        endFaces = faces
+
+    entry, check = _straight_end_case()
+    with pytest.raises(Unsupported):
+        reader._carried_path(Gone(), entry, check, NS(tries=lambda *args: False))
+    rows = reader._carried_path(Gone(), entry, check, NS(tries=lambda *args: True))
+    assert rows and entry['other_ways']

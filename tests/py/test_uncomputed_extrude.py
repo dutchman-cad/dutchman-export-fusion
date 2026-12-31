@@ -61,12 +61,27 @@ def test_first_reading_keeps_refusal(monkeypatch):
     refused = RuntimeError("original refusal")
     tried = []
     ctx = NS(tries=lambda name, why: tried.append((name, why)) or False)
-    starts = NS(read_only=False, component=NS(), key='part')
+    starts = NS(read_only=False, component=NS(), key='part', timeline=NS(markerPosition=2),
+                roll=lambda *args: True)
     share = NS(unsure=False, owner='other', changed={'part': {'a'}}, gained=set(), blind=set())
     with pytest.raises(RuntimeError) as caught:
-        reader.read(NS(), 't1', 'Step', ctx, starts, NS(), share, refused)
+        reader.read(NS(), 't1', 'Step', ctx, starts, NS(entity=NS()), share, refused)
     assert caught.value is refused
     assert tried == [('Step', 'original refusal')]
+
+
+def test_the_outline_from_the_faces_replaces_the_sketch_read_before_it():
+    from extract import model
+    ctx = NS(sketch_entries={})
+    rows = [dict(id='t1', kind='sketch', name='Sketch1'), dict(id='t5', kind='extrude', sketch='t1')]
+    timeline = list(rows)
+    model._append_sketch(timeline, dict(id='t6_profile', kind='sketch', name='Sketch1',
+                                        _more_sketches=[dict(id='t6_profile_3d', kind='sketch_3d')]), ctx)
+    faces = dict(id='t6_profile', kind='sketch', name='Model face profile', visible=False)
+    model._append_sketch(timeline, faces, ctx)
+    # Two sketches under one id left the first in the saved design, shown although Fusion hides it.
+    assert timeline == [*rows, faces]
+    assert ctx.sketch_entries['t6_profile'] is faces
 
 
 def test_no_reading_uses_no_try(monkeypatch):
@@ -75,10 +90,11 @@ def test_no_reading_uses_no_try(monkeypatch):
     monkeypatch.setattr(reader, "measured", fail)
     tried = []
     ctx = NS(tries=lambda *args: tried.append(args))
-    starts = NS(read_only=False, component=NS(), key='part')
+    starts = NS(read_only=False, component=NS(), key='part', timeline=NS(markerPosition=2),
+                roll=lambda *args: True)
     share = NS(unsure=False, owner='other', changed={'part': {'a'}}, gained=set(), blind=set())
     with pytest.raises(Unsupported):
-        reader.read(NS(), 't1', 'Step', ctx, starts, NS(), share, Unsupported('refused'))
+        reader.read(NS(), 't1', 'Step', ctx, starts, NS(entity=NS()), share, Unsupported('refused'))
     assert not tried
 
 
@@ -153,10 +169,11 @@ def test_several_real_outlines(monkeypatch, rounds, join, miss):
     sides[0].geometry.radius = .3
     tried = []
     starts.read_only, starts.key = False, 'part'
+    starts.timeline = NS(markerPosition=2)
     ctx = NS(tries=lambda *args: tried.append(args) or True)
     share = NS(unsure=False, owner='other', changed={'part': {'a'}}, gained=set(), blind=set())
     with pytest.raises(Unsupported):
-        reader.read(feature, 't1', 'Step', ctx, starts, NS(), share, Unsupported('refused'))
+        reader.read(feature, 't1', 'Step', ctx, starts, NS(entity=feature), share, Unsupported('refused'))
     assert not tried and not state.after
 
 

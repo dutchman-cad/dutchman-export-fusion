@@ -67,7 +67,7 @@ def _document(component):
         return None
 
 
-def note(design, place, name, kind, said):
+def note(design, place, name, kind, said, component=None):
     """A reader gave up on the step at `place` in the timeline. The first reason stays."""
     if place is None:
         return
@@ -75,7 +75,13 @@ def note(design, place, name, kind, said):
         document = _document(items(design.allComponents)[0])
     except Exception:
         return
-    _steps.setdefault((document, place), {"name": name, "type": kind, "by": "the exporter", "said": said})
+    step = _steps.setdefault((document, place), {"name": name, "type": kind, "by": "the exporter", "said": said,
+                                               "parts": set()})
+    try:
+        if component is not None:
+            step["parts"].add(str(component.name))
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        pass
 
 
 def _parts(model):
@@ -159,11 +165,15 @@ def wanted(design, model, linked=None):
         except Exception:
             continue  # counted as missing below
         seen.add(place)
-        said = next((left.pop(key) for key in asked if alone or home in (None, key[0])), None)
-        if said is not None:
-            found[place] = {"name": name, "type": kind, "by": "SolidCraft", "said": said}
-        elif given_up and not any(same(name, kept) for kept in rows.get(None if alone else home, ())):
-            found[place] = noted[place]
+        parts = {key[0] for key in asked}
+        said = [left.pop(key) for key in asked]
+        if given_up:
+            parts |= {part for part in noted[place].get("parts", ())
+                      if not any(same(name, kept) for kept in rows.get(None if alone else part, ()))}
+        if said:
+            found[place] = {"name": name, "type": kind, "by": "SolidCraft", "said": said[0], "parts": parts}
+        elif given_up and (parts or not any(same(name, kept) for kept in rows.get(None if alone else home, ()))):
+            found[place] = dict(noted[place], parts=parts)
     every = set().union(*rows.values()) if rows else set()
     missing = len(left) + sum(place not in seen and not any(same(step["name"], kept) for kept in every)
                               for place, step in noted.items())
@@ -549,22 +559,21 @@ def _bodies(components):
     return found
 
 
-def _same(a, b):
-    try:
-        return a.revisionId is not None and a.revisionId == b
-    except (AttributeError, RuntimeError):
-        return False
-
-
 def _look(face):
     """What tells a face from another one, across a step."""
+    from .failed_step import face_shape
     try:
-        at = face.pointOnFace
-        area, box = face.area, face.boundingBox
-        return (type_name(face.geometry), round(area, 6), *(round(getattr(end, way), 5) for end in (box.minPoint, box.maxPoint)
-                                                            for way in "xyz"))
-    except (AttributeError, RuntimeError):
+        return face_shape(face)
+    except (AttributeError, RuntimeError, TypeError, ValueError):  # one odd face doesn't cost the description
         return (type_name(getattr(face, "geometry", None)), round(getattr(face, "area", 0.0), 6))
+
+
+def _untouched(body, revision):
+    """Whether Fusion says that nothing changed the body, which saves measuring all its faces again."""
+    try:
+        return body.revisionId is not None and body.revisionId == revision
+    except (AttributeError, RuntimeError):
+        return False
 
 
 class _Before:
@@ -577,8 +586,8 @@ class _Before:
         for key, body in _bodies(components).items():
             reader.check()
             faces = [native(face) for face in items(getattr(body, "faces", None))]
-            self.bodies[key] = (getattr(body, "revisionId", None), measure_body(body)[0],
-                                collections.Counter(map(_look, faces)), {_look(face): self._brief(face) for face in faces})
+            self.bodies[key] = (measure_body(body)[0], collections.Counter(map(_look, faces)),
+                                {_look(face): self._brief(face) for face in faces}, getattr(body, "revisionId", None))
 
     def _brief(self, face):
         """A face as it is now: it can't be read any more after the step."""
@@ -595,21 +604,21 @@ class _Before:
         now = _bodies(components)
         for key, body in now.items():
             old = self.bodies.get(key)
-            if old is not None and _same(body, old[0]):
+            if old is not None and _untouched(body, old[3]):
                 continue
             measured = self.measure(body)[0]
             faces = [native(face) for face in items(getattr(body, "faces", None))]
             looks = collections.Counter(map(_look, faces))
-            if old is not None and measured == old[1] and looks == old[2]:
+            if old is not None and measured == old[0] and looks == old[1]:
                 continue
             row = {"body": "changed" if old else "new"}
             if old:
-                row["before"] = {**self._sizes(old[1]), "faces": sum(old[2].values())}
+                row["before"] = {**self._sizes(old[0]), "faces": sum(old[1].values())}
             row["after"] = {**self._sizes(measured), "faces": len(faces)}
-            gone = list((old[2] - looks).elements()) if old else []
-            added = looks - old[2] if old else looks
+            gone = list((old[1] - looks).elements()) if old else []
+            added = looks - old[1] if old else looks
             if gone:
-                row["faces that are gone"] = self.reader.few(gone, lambda look: old[3][look])
+                row["faces that are gone"] = self.reader.few(gone, lambda look: old[2][look])
             fresh = []
             for face in faces:
                 look = _look(face)
@@ -619,7 +628,8 @@ class _Before:
             if fresh:
                 row["faces that are new"] = self.reader.few(fresh, lambda face: self.reader.face(face, edges=False))
             rows.append(row)
-        rows += [{"body": "gone", "before": {**self._sizes(old[1]), "faces": sum(old[2].values())}}
+        rows += [{"body": "gone", "before": {**self._sizes(old[0]), "faces": sum(old[1].values())},
+                  "faces that are gone": self.reader.few(list(old[1].elements()), lambda look: old[2][look])}
                  for key, old in self.bodies.items() if key not in now]
         return rows
 
@@ -639,16 +649,33 @@ def _health(item, names):
 
 
 def _one(design, timeline, place, step, names, check):
+    marker = timeline.markerPosition
+    try:
+        return _at_step(design, timeline, place, step, names, check)
+    finally:
+        timeline.markerPosition = marker
+
+
+def _at_step(design, timeline, place, step, names, check):
+    timeline.markerPosition = place  # every body is read just before the step
     item = timeline.item(place)
     reader = _Reader(names, check)
     entity = native(item.entity)
     row = {"type": step["type"] or type_name(entity), "refused by": step["by"], "reason": names.hide(step["said"])}
     home = getattr(entity, "parentComponent", None)
     components = [home] if home is not None else items(design.allComponents)
-    timeline.markerPosition = place  # just before the step, where Fusion shows what was picked
-    entity = native(timeline.item(place).entity)
     settings, refused = reader.settings(entity)
-    before = _Before(components, reader)
+    def snapshot(components):
+        try:
+            return _Before(components, reader)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            return {"not described": names.hide(exc)}
+
+    before = snapshot(components)
+    # Keep internal component names only to find them again after the roll. Output uses numbers.
+    wanted_parts = step.get("parts", set())
+    parts = [(str(component.name), snapshot([component])) for component in items(design.allComponents)
+             if str(component.name) in wanted_parts]
     timeline.markerPosition = place + 1
     item = timeline.item(place)
     if refused:
@@ -660,7 +687,21 @@ def _one(design, timeline, place, step, names, check):
     health = _health(item, names)
     if health:
         row["Fusion"] = health
-    row["what it did"] = before.changes(components)
+    def changes(before, components):
+        try:
+            return before if isinstance(before, dict) else reader.few(before.changes(components), lambda row: row)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            return {"not described": names.hide(exc)}
+
+    entity = native(item.entity)
+    home = getattr(entity, "parentComponent", None)
+    components = [home] if home is not None else items(design.allComponents)
+    row["what it did"] = changes(before, components)
+    current = {str(component.name): component for component in items(design.allComponents)}
+    if parts:
+        row["parts in which it was refused"] = reader.few(list(enumerate(parts, 1)), lambda part: {
+            "part": part[0], "what it did": changes(part[1][1], [current[part[1][0]]])
+            or "nothing to the bodies of this part"})
     row["reason"] = reader.placed(row["reason"])
     if not row["what it did"]:
         row["what it did"] = "nothing to the bodies of its own component"
@@ -680,8 +721,8 @@ class Report:
         return len(self.rows) >= MOST or self.clock() - self.began > SECONDS
 
     def read(self, design, linked=None):
-        """The caller guards the design (see `reading_steps` in runner.py): this moves its timeline marker
-        and leaves it where it ends. `linked` is the name of a linked design."""
+        """Read beside each step and restore the marker. The caller also guards the design (see
+        `reading_steps` in runner.py). `linked` is the name of a linked design."""
         steps, missing = wanted(design, self.model, linked)
         self.missing += missing
         # A linked design's own names count too, and those of the assembly stay known.

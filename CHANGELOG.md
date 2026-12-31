@@ -4,6 +4,30 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Copy a Fusion sketch again for the next extrude when the one before it took its outline from the faces it left. The next one could get that outline instead of the sketch.
+- Say in the progress window that Cancel keeps the result there is already, while parts are read again.
+- Give a finished shape from Fusion a message of its own when only its volume differs, by at most 1 micrometer over its surface. Its center may be off by as much as that can cause, up to 0.005 mm. Such a body counts neither as matching nor as wrong, and the summary counts it separately. Before, it got the same warning as a wrong shape. A finished shape that is wrong is now named with its volume, area, and center.
+- Pressing Return in **About Dutchman Export...** no longer switches the daily version check off. Only **No** changes that setting; **Yes**, **Cancel**, and Esc keep it.
+- Pressing Return at the installers' question about a running Fusion now ends the installer. Before, it replaced the add-in in use.
+- The add-in has its own icons and starts with Fusion. **About Dutchman Export...** shows the version, the license, and what leaves the computer. Both that window and the export tell people about a newer release; the daily question to GitHub can be switched off.
+- Add a per-user Windows setup wizard and a Mac installer disk image beside the zips. The Mac program now runs on Intel Macs too.
+- Say in the result window when the saved design has 400 steps or more. Such a design needs the SolidCraft version that saved it, or a newer one: an older one can lose steps.
+- Try every radius that the new rounds of a part show, when a fillet stands in another component. Fusion then lists only the sets with edges there, so a second radius was left out, and the next step stopped at a sharp edge. Kept only when the rebuilt part matches.
+- Read parts again after SolidCraft refused a step also in a design whose first check takes long. That may add 30 minutes, or three times the first check if that is more. Before, a check of more than 30 minutes left no time for it.
+- Leave out the first sketch of an extrude whose outline is then taken from the faces it left. Both had one id, and the unused one was shown in the saved design although Fusion hides it.
+- Give SolidCraft's error as the reason for a step, without its warnings. They were about other bodies and stood in front of the error.
+- Name the pieces of a split also when Fusion can't tell which points lie outside a piece, by a point beside the other pieces' boxes. The split was refused, and the steps around it became a stored shape.
+- Find each hole that a thread resized by its axis. When Fusion listed several holes in another order after the step, the thread was refused, and the steps before it became a stored shape.
+- Try nearby straight sweep ends carried to the profile plane, with an optional straight continuation, then a profile moved to the path end. Keep existing readings first and accept trials only when the rebuilt part matches.
+- Read shared rounds and equal-distance chamfers from their new faces and surviving neighbors, and try listed edges translated or mirrored onto another part after existing readings; identify unexplained faces and edges in refusals.
+- Give each check of stored shapes a temporary folder of its own. An export could stop with "File exists" when a folder was left behind by an earlier one, or when two checks ran at once.
+- Show a small difference from Fusion with enough decimals. The report said "0.57 mm3, not 0.57".
+- Try face patterns of stepped holes with mouth chamfers and holes trimmed by curved tube walls, and keep their independent cuts available to patterns after a stored start. Kept only when every rebuilt body matches.
+- Try whole-end face moves across split surfaces and walls of different heights as cut, move, fill, and join steps, and flat-face groups whose trimmed neighbors change. Kept only when the rebuilt body matches.
+- Try lost through-cut profiles from closed plate rims, including round walls, islands, and separate openings, using the plate thickness. Keep the warning and accept only when the rebuilt part matches.
+- Try a flat face offset that carries its chamfers beside nearby round walls when every face and the body measurements fit the move, with a cut, move, and join as another reading when a separating cut fits. Kept only when the rebuilt part matches.
+- Try complete offset face readings when traveling rounds and a closing gap explain one or more vanished narrow faces. Keep them only when every rebuilt body matches.
+- Compare an uncomputed step in each part before leaving it out, describe every refusing part without names, and try a missing extrude operation and profile from its new faces only when the rebuilt part matches.
 - Read from the finished step which of two overlapping rounds Fusion built first. The order of the picks is mostly right, and where it isn't, the rounds were up to about 0.01 mm off.
 - Round or chamfer the whole edge when SolidCraft has it in several pieces and Fusion in one, such as the rim of a recess that two extrudes cut. SolidCraft took just the piece that was picked, without a word, and the part was kept as a finished shape because it differed. Kept only when the rebuilt part matches.
 - Give bodies and faces with picture appearances the picture's average color, with texture settings. A body whose picture can't be read is plain gray. Only pictures on this computer are read, never one that a design names on another computer. Both came out black.

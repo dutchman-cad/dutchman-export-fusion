@@ -11,6 +11,7 @@ finished sweep, read just after it, have to show which one it is (`settle`). Whe
 step is refused.
 """
 
+import copy
 import math
 from types import SimpleNamespace
 
@@ -68,8 +69,6 @@ def plan(feature, entry, asked, ctx, made, faces=None):
         formulas.leave_out(entry, "taperAngle", asked.taper)
     # Those were always exported. When they can't be checked, they still are, with a note.
     known = not (asked.taper or asked.rail or asked.partial)
-    if known and not asked.twist and asked.two is None:
-        return entry
     if entry["suppressed"]:
         if known:
             return entry
@@ -91,7 +90,14 @@ def plan(feature, entry, asked, ctx, made, faces=None):
             _unchecked(ctx, entry, asked.twist, reason)
         return entry
     if check is not None:
-        entry["_sweep"] = check
+        if known and not asked.twist and asked.two is None:
+            # The whole-path reading was always exported. Keep it first, including
+            # when its profile is displaced, and try the new ways only if it differs.
+            ways = _straight_end_ways(entry, check)
+            if ways:
+                entry["other_ways"] = ways
+        else:
+            entry["_sweep"] = check
     return entry
 
 
@@ -141,7 +147,7 @@ def _check(feature, entry, asked, ctx, made, known, faces):
         path.reverse()
         at = 0.0
     inside = at > JOINT
-    if known and not asked.twist and not inside:
+    if known and not asked.twist and (not inside or asked.two is None):
         return None  # the plain sweep from one end of the path to the other
     if inside and asked.twist and known:
         raise _NoTwist("sweep with a twist whose profile stands part way along its path: SolidCraft's "
@@ -526,6 +532,116 @@ def settle(feature, entry, check, ctx):
 
 
 def _carried_path(feature, entry, check, ctx):
+    """Keep the existing readings first, then offer bounded straight-end trials."""
+    ways = _straight_end_ways(entry, check)
+    try:
+        rows = _carried_reading(feature, entry, check, ctx)
+    except Unsupported:
+        if not ways or not ctx.tries(entry["name"], check.reason):
+            raise
+        steps = ways.pop(0)["steps"]
+        rows, chosen = steps[:-1], steps[-1]
+        entry.update(chosen)
+    if ways:
+        entry.setdefault("other_ways", []).extend(ways)
+    return rows
+
+
+def _straight_end_ways(entry, check):
+    """Independent sketches for three readings of a nearby straight end, never proof.
+
+    Extending back to the plane must not double back over the first line. Moving the
+    profile instead keeps its offset from that line. Neither changes a source sketch.
+    """
+    try:
+        path, asked = check.path, check.asked
+        share = asked.shares[0]
+        if (entry.get("suppressed") or entry.get("orientation") != "perpendicular" or path.closed
+                or not math.isfinite(path.length)
+                or asked.twist or asked.taper or asked.rail or asked.two is not None
+                or not 1.0 <= share <= 2.0):
+            return []
+        normal = geometry.normalize(geometry.cross(check.plane["x_dir"], check.plane["y_dir"]))
+        ends = []
+        for reverse in (False, True):
+            way = copy.deepcopy(path)
+            if reverse:
+                way.reverse()
+            if way.pieces[0].kind != "lines" or not _square(way, normal):
+                continue
+            start, along = way.point(0.0), way.direction(0.0)
+            gap = geometry.dot(sub(start, check.plane["origin"]), normal) / geometry.dot(along, normal)
+            if not JOINT < abs(gap) <= path.length:
+                continue
+            ends.append((abs(gap), way, gap))
+        if not ends:
+            return []
+        # The nearest eligible end comes first.
+        ends.sort(key=lambda end: end[0])
+        ways = []
+        base = {key: copy.deepcopy(value) for key, value in entry.items()
+                if key not in ("other_ways", "_path_sketches", "_sweep")}
+        profile = check.sketches[entry["sketch"]]
+        for number, (_distance, way, gap) in enumerate(ends, 1):
+            prefix = f"{entry['id']}_end{number}"
+            refs = way.refs()
+            if gap > JOINT:
+                # Replace the first straight edge by one that reaches back to the plane.
+                first = _straight_sketch(prefix + "_plane", entry["name"],
+                                         add(way.point(0.0), way.direction(0.0), -gap),
+                                         way.direction(0.0), gap + way.pieces[0].length)
+                extended = [{"sketch": first["id"], "curve": "line"}, *refs[1:]]
+                ways.append({"steps": [first, {**base, "path": extended}], "if_shape_differs": True})
+                extra = (share - 1.0) * path.length
+                if extra > JOINT and way.pieces[-1].kind == "lines":
+                    continued_first = copy.deepcopy(first)
+                    continued_first["id"] = prefix + "_extra_plane"
+                    last = _straight_sketch(prefix + "_extra", entry["name"], way.point(way.length),
+                                             way.direction(way.length), extra)
+                    continued = [{"sketch": continued_first["id"], "curve": "line"}, *refs[1:],
+                                 {"sketch": last["id"], "curve": "line"}]
+                    ways.append({"steps": [continued_first, last, {**base, "path": continued}],
+                                 "if_shape_differs": True})
+            moved = copy.deepcopy(profile)
+            moved.update(id=prefix + "_profile", name=entry["name"] + " moved profile",
+                         constraints=[], dimensions=[])
+            moved.pop("formulas", None)
+            formulas.fix_plane(moved, {
+                "origin": add(profile["plane"]["origin"], way.direction(0.0), gap),
+                "x_dir": list(profile["plane"]["x_dir"]), "y_dir": list(profile["plane"]["y_dir"])})
+            ways.append({"steps": [moved, {**base, "sketch": moved["id"], "path": refs}],
+                         "if_shape_differs": True})
+        # An earlier reading can trim a captured edge in place. Snapshot those sources
+        # now, with distinct ids per way, before asking that reading to settle.
+        for number, reading in enumerate(ways, 1):
+            sweep = reading["steps"][-1]
+            snapshots = {}
+            for ref in sweep["path"]:
+                sid = ref["sketch"]
+                if sid not in check.own or sid in snapshots:
+                    continue
+                row = copy.deepcopy(check.sketches[sid])
+                row.update(id=f"{entry['id']}_way{number}_edge{len(snapshots) + 1}",
+                           name=entry["name"] + " path snapshot", constraints=[], dimensions=[])
+                snapshots[sid] = row
+            sweep["path"] = [{**ref, "sketch": snapshots[ref["sketch"]]["id"]}
+                             if ref["sketch"] in snapshots else dict(ref) for ref in sweep["path"]]
+            reading["steps"] = [*snapshots.values(), *reading["steps"]]
+        return ways
+    except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, KeyError, ZeroDivisionError):
+        return []  # optional readings cannot cost an existing one
+
+
+def _straight_sketch(sid, name, start, direction, length):
+    side = [1.0, 0.0, 0.0] if abs(direction[0]) < .9 else [0.0, 1.0, 0.0]
+    return {"id": sid, "name": name + " path continuation", "kind": "sketch", "suppressed": False,
+            "plane": {"origin": start, "x_dir": direction,
+                      "y_dir": geometry.normalize(geometry.cross(direction, side))},
+            "lines": [{"id": "line", "start": [0, 0], "end": [length, 0]}],
+            "arcs": [], "circles": [], "points": [], "constraints": [], "dimensions": []}
+
+
+def _carried_reading(feature, entry, check, ctx):
     """A translated whole planar path is only a trial, even when both caps agree."""
     reason = "sweep: its end faces don't show a whole flat path carried to its profile"
     try:

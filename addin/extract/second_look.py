@@ -31,6 +31,9 @@ GUESSES = 2
 # long as the longest one so far, and doesn't begin when it wouldn't end in time. The window shows what is
 # being done, and Cancel keeps the best result.
 SECONDS = 1800.0
+# A design whose first run alone takes that long would never get a second look, so it may always add this
+# many times its first run.
+FIRST_RUNS = 3
 
 
 def _number(step):
@@ -167,6 +170,10 @@ def _spoils(best, tried):
     """Whether a body that was right before isn't any more, or whether that can't be told."""
     if tried is None or tried.validated is None or not tried.check or not tried.check["compared"]:
         return True
+    # A body that differs slightly doesn't match, so a right one must not become one.
+    known = best.check or {}
+    if set(tried.check.get("slight_bodies", [])) - set(known.get("slight_bodies", [])) - set(known.get("wrong_bodies", [])):
+        return True
     if best.validated is not False:
         # Everything was right, or nothing was compared.
         return tried.validated is not True
@@ -229,6 +236,11 @@ def _reading(count):
             else "Reading 1 part again without the steps that SolidCraft refused")
 
 
+def _limit(took):
+    """The seconds that reading parts again may add to an export whose first run lasted `took`."""
+    return max(SECONDS, FIRST_RUNS * took)
+
+
 def look_again(result, model, source, again, complete, took=0.0, clock=time.monotonic):
     """Read parts again while that can bring back steps, and keep the best result.
 
@@ -236,7 +248,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
     model as it was read from Fusion, before that run. `again` reads parts (see runner.reading_again), and
     `complete` runs the converter on a model beside another script path. It gives `validated`, `messages`,
     and `model`, or None when the converter failed. Its first run lasted `took` seconds."""
-    began = clock()
+    began, limit = clock(), _limit(took)
     told = progress.current()
     told.check()  # a click during the first run still cancels the export
     script = result["script_path"]
@@ -246,6 +258,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
     known, notes, said, parts, trials = {}, [], [], set(), set()
     try_log.merge(source, model)
     active = []
+    told.holds(True)
     try:
         for _ in range(RUNS - 1):
             asks = _plan(source, latest.check, known, trials) if latest.check else {}
@@ -256,7 +269,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
             for (key, ask), record in zip(asks.items(), active):
                 record["part"] = key
                 ask["try_ids"] = [record["id"]]
-            if clock() - began + took > SECONDS:
+            if clock() - began + took > limit:
                 try_log.finish(active, "not reached", "checking this design once more would take too long")
                 notes.append("Info: parts weren't read again without the steps that SolidCraft refused, because "
                              "checking this design once more would take too long")
@@ -326,6 +339,7 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
         said.append("Reading the parts again without the steps that SolidCraft refused stopped, so the result from "
                     f"before that is kept: {_why(exc)}")
     finally:
+        told.holds(False)
         if aside is not None:
             shutil.rmtree(aside, ignore_errors=True)
     if best is not first:

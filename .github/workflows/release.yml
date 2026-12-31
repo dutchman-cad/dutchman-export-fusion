@@ -8,6 +8,11 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'scripts/package.py'
+      - 'scripts/installers/**'
+      - 'assets/installers/**'
+      - 'scripts/check-release-set.py'
+      - 'tests/py/test_installers.py'
+      - 'tests/py/test_release_set.py'
       - 'scripts/Install.command'
       - 'scripts/Install.bat'
       - 'scripts/test-package.py'
@@ -48,9 +53,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/require-green-main.py
 
+  artwork:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', inputs.tag || github.ref_name) }}
+          persist-credentials: false
+      - name: Render installer artwork from SVG
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy librsvg2-bin fonts-liberation
+          rsvg-convert --version && convert -version | head -1
+          python3 scripts/installers/artwork.py .lane/artwork
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-artwork
+          path: .lane/artwork
+          if-no-files-found: error
+          include-hidden-files: true
+
   package:
-    needs: green-main
+    needs: [green-main, artwork]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -59,12 +85,17 @@ jobs:
           - {runner: windows-latest, os: windows, suffix: '.exe'}
           - {runner: macos-latest, os: macos, suffix: ''}
     env:
+      CARGO_TARGET_DIR: .lane/target
       RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'pull_request' && 'v0.0.0-dryrun') || github.ref_name }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', inputs.tag || github.ref_name) }}
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: installer-artwork
+          path: .lane/artwork
       - name: Select Rust
         run: rustup default 1.85.0
       - name: Check packaging and release notes
@@ -73,26 +104,104 @@ jobs:
           python scripts/test-package.py
           # A pull request dry run has no versioned notes yet; a tag must have them.
           if [ "${{ github.event_name }}" != pull_request ]; then
-            python scripts/release-notes.py "$RELEASE_TAG" > release-body.md
+            python scripts/release-notes.py "$RELEASE_TAG" > .lane/release-body.md
           fi
       - name: Build exporter
+        if: matrix.os != 'macos'
         run: cargo build --release -p dutchman-export-fusion
+      - name: Build universal Mac exporter
+        if: matrix.os == 'macos'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release -p dutchman-export-fusion --target aarch64-apple-darwin
+          cargo build --release -p dutchman-export-fusion --target x86_64-apple-darwin
+          mkdir -p .lane/universal
+          lipo -create .lane/target/aarch64-apple-darwin/release/dutchman-export-fusion .lane/target/x86_64-apple-darwin/release/dutchman-export-fusion -output .lane/universal/dutchman-export-fusion
+          test "$(lipo -archs .lane/universal/dutchman-export-fusion | tr ' ' '\n' | sort | xargs)" = "arm64 x86_64"
+          codesign --force --sign - --timestamp=none .lane/universal/dutchman-export-fusion
+          codesign --verify --strict .lane/universal/dutchman-export-fusion
       - name: Package
         shell: bash
         run: |
-          python scripts/package.py --binary "target/release/dutchman-export-fusion${{ matrix.suffix }}" --version "${RELEASE_TAG#v}" --os '${{ matrix.os }}' --output dist
+          binary=".lane/target/release/dutchman-export-fusion${{ matrix.suffix }}"
+          if [ '${{ matrix.os }}' = macos ]; then binary=.lane/universal/dutchman-export-fusion; fi
+          python scripts/package.py --binary "$binary" --version "${RELEASE_TAG#v}" --os '${{ matrix.os }}' --output .lane/dist
+      - name: Build per-user Windows installer
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          ./scripts/installers/windows.ps1 -Version $version -Binary .lane/target/release/dutchman-export-fusion.exe -Archive ".lane/dist/dutchman-export-fusion-$version-windows.zip" -Artwork .lane/artwork -Output .lane/dist
+      - name: Install checksum-pinned DMG tools
+        if: matrix.os == 'macos'
+        run: |
+          python3 -m venv .lane/dmgtools
+          .lane/dmgtools/bin/python scripts/installers/install-dmgbuild.py
+      - name: Build Mac installer disk image
+        if: matrix.os == 'macos'
+        run: |
+          .lane/dmgtools/bin/python scripts/installers/macos.py --archive ".lane/dist/dutchman-export-fusion-${RELEASE_TAG#v}-macos.zip" --version "${RELEASE_TAG#v}" --artwork .lane/artwork --output ".lane/dist/dutchman-export-fusion-${RELEASE_TAG#v}-macos.dmg" --work .lane/dmg-build
+      - name: Check real installers against the zip
+        if: matrix.os == 'windows' || matrix.os == 'macos'
+        shell: bash
+        run: |
+          suffix=windows-setup.exe
+          python=python
+          if [ '${{ matrix.os }}' = macos ]; then suffix=macos.dmg; python=.lane/dmgtools/bin/python; fi
+          "$python" scripts/installers/check.py --installer ".lane/dist/dutchman-export-fusion-${RELEASE_TAG#v}-$suffix" --archive ".lane/dist/dutchman-export-fusion-${RELEASE_TAG#v}-${{ matrix.os }}.zip" --scratch .lane/installer-check
+      - name: Capture Windows wizard pages when a desktop is available
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          ./scripts/installers/screenshots.ps1 -Installer (Resolve-Path ".lane/dist/dutchman-export-fusion-$version-windows-setup.exe") -Output .lane/wizard-pictures
+      - name: Report unavailable installer evidence
+        if: always() && (matrix.os == 'windows' || matrix.os == 'macos')
+        shell: bash
+        env:
+          JOB_RESULT: ${{ job.status }}
+        run: |
+          python - <<'PYREPORT'
+          import os
+          from pathlib import Path
+          root = Path('.lane')
+          reports = [root / 'installer-check/checks.txt', root / 'installer-check/screenshots.txt', root / 'wizard-pictures/screenshots.txt']
+          lines = ['Job result: ' + os.environ['JOB_RESULT']]
+          for report in reports:
+              if report.is_file():
+                  lines.append(report.read_text())
+          if not any(report.is_file() for report in reports[1:]):
+              lines.append('Screenshots unavailable: an earlier build or check step prevented capture; see the job log.')
+          (root / 'installer-evidence.txt').write_text('\n'.join(lines) + '\n')
+          PYREPORT
+      - name: Save installer checks and pictures
+        if: always() && (matrix.os == 'windows' || matrix.os == 'macos')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-report-${{ matrix.os }}
+          path: |
+            .lane/installer-evidence.txt
+            .lane/installer-check/*.txt
+            .lane/installer-check/*.log
+            .lane/installer-check/*.png
+            .lane/wizard-pictures/*.txt
+            .lane/wizard-pictures/*.png
+          if-no-files-found: warn
+          include-hidden-files: true
       - name: Check installed release archive
         if: matrix.os == 'windows' || matrix.os == 'macos'
         shell: bash
         run: |
           python -m unittest discover -s tests/py -p test_installed_addin.py
-          python scripts/check-installed-addin.py --archive "dist/dutchman-export-fusion-${RELEASE_TAG#v}-${{ matrix.os }}.zip" --scratch build/install-check
+          python scripts/check-installed-addin.py --archive ".lane/dist/dutchman-export-fusion-${RELEASE_TAG#v}-${{ matrix.os }}.zip" --scratch .lane/install-check
       - name: Start the Linux program on older systems
         if: matrix.os == 'linux'
         run: |
-          mkdir -p build/linux-check
-          unzip -q "dist/dutchman-export-fusion-${RELEASE_TAG#v}-linux.zip" -d build/linux-check
-          program=$(find "$PWD/build/linux-check" -type f -path '*/bin/dutchman-export-fusion')
+          mkdir -p .lane/linux-check
+          unzip -q ".lane/dist/dutchman-export-fusion-${RELEASE_TAG#v}-linux.zip" -d .lane/linux-check
+          program=$(find "$PWD/.lane/linux-check" -type f -path '*/bin/dutchman-export-fusion')
           chmod +x "$program"
           for image in debian:12 ubuntu:22.04; do
             echo "== $image"
@@ -101,12 +210,63 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ matrix.os }}
-          path: dist/*.zip
+          path: .lane/dist/*
           if-no-files-found: error
+          include-hidden-files: true
+
+  intel-mac:
+    needs: package
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', inputs.tag || github.ref_name) }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-macos
+          path: .lane/dist
+      - name: Install and start on an Intel Mac
+        env:
+          RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'pull_request' && 'v0.0.0-dryrun') || github.ref_name }}
+        run: |
+          test "$(uname -m)" = x86_64
+          name="dutchman-export-fusion-${RELEASE_TAG#v}-macos"
+          mkdir -p .lane/intel
+          unzip -q ".lane/dist/$name.zip" -d .lane/intel
+          ".lane/intel/$name/bin/dutchman-export-fusion" --version
+          python3 -m venv .lane/dmgtools
+          .lane/dmgtools/bin/python scripts/installers/install-dmgbuild.py
+          .lane/dmgtools/bin/python scripts/installers/check.py --installer ".lane/dist/$name.dmg" --archive ".lane/dist/$name.zip" --scratch .lane/installer-check
+
+  release-set:
+    needs: [package, intel-mac]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', inputs.tag || github.ref_name) }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: .lane/dist
+      - name: Check all release assets and checksum coverage
+        env:
+          RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'pull_request' && 'v0.0.0-dryrun') || github.ref_name }}
+        run: python3 scripts/check-release-set.py --assets .lane/dist --version "${RELEASE_TAG#v}" --write-checksums
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: checked-release-set
+          path: .lane/dist/*
+          if-no-files-found: error
+          include-hidden-files: true
 
   release:
     if: github.event_name == 'push'
-    needs: package
+    needs: release-set
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -116,21 +276,19 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', inputs.tag || github.ref_name) }}
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: release-*
-          merge-multiple: true
-          path: dist
+          name: checked-release-set
+          path: .lane/dist
       - name: Checksums and notes
         run: |
-          cd dist
-          sha256sum *.zip > SHA256SUMS
-          cd ..
-          python scripts/release-notes.py "$RELEASE_TAG" > release-body.md
+          python3 scripts/check-release-set.py --assets .lane/dist --version "${RELEASE_TAG#v}"
+          python scripts/release-notes.py "$RELEASE_TAG" > .lane/release-body.md
       - name: Publish
         shell: bash
         run: |
           flags=()
           if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file release-body.md "${flags[@]}" dist/*.zip dist/SHA256SUMS
+          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file .lane/release-body.md "${flags[@]}" .lane/dist/*

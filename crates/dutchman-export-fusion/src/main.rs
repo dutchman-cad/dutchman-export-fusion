@@ -272,6 +272,8 @@ const NOT_CHECKED: &str = "The steps weren't checked against Fusion";
 #[derive(Clone, Copy, PartialEq)]
 enum Outcome {
     Matches,
+    /// Nothing is wrong, but some finished shapes from Fusion differ slightly.
+    Slightly,
     Differs,
     NotChecked,
 }
@@ -528,7 +530,9 @@ fn complete_with(
         emitted.infos.extend(trials::note(&model, lost));
     }
     emitted.infos.extend(validate::notes(&report.json));
-    let outcome = if report.ok {
+    let outcome = if report.ok && validate::slight(&report.json) > 0 {
+        Outcome::Slightly
+    } else if report.ok {
         Outcome::Matches
     } else if report.json["compared"] == json!(false) {
         Outcome::NotChecked
@@ -600,13 +604,18 @@ fn check_of(
     let listed = |key: &str| report[key].as_array().map_or(&[][..], Vec::as_slice);
     let wrong: Vec<&Value> = listed("bodies")
         .iter()
-        .filter(|body| body["ok"] != json!(true))
+        .filter(|body| body["ok"] != json!(true) && !validate::is_slight(body))
+        .map(|body| &body["index"])
+        .collect();
+    let slight: Vec<&Value> = listed("bodies")
+        .iter()
+        .filter(|body| validate::is_slight(body))
         .map(|body| &body["index"])
         .collect();
     let extra: Vec<&Value> = listed("extra").iter().map(|body| &body["name"]).collect();
     Some(
         json!({"compared": report["compared"] == json!(true), "wrong_bodies": wrong,
-        "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back,
+        "slight_bodies": slight, "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back,
         "trials": trials.unwrap_or_default(), "tries": tries}),
     )
 }
@@ -980,6 +989,7 @@ fn last_problem(report: &Value) -> &str {
 fn verdict(model: &Value, emitted: &Emitted, report: &Value, outcome: Outcome) -> Vec<String> {
     match outcome {
         Outcome::Matches => return Vec::new(),
+        Outcome::Slightly => return validate::slight_notes(report),
         Outcome::NotChecked => return vec![format!("{NOT_CHECKED}: {}", last_problem(report))],
         Outcome::Differs => {}
     }
@@ -1009,6 +1019,7 @@ fn verdict(model: &Value, emitted: &Emitted, report: &Value, outcome: Outcome) -
             last_problem(report)
         ));
     }
+    notes.extend(validate::slight_notes(report));
     notes
 }
 
@@ -1132,7 +1143,7 @@ fn summary(model: &Value, emitted: &Emitted, report: &Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|body| body["ok"] != json!(true))
+        .filter(|body| body["ok"] != json!(true) && !validate::is_slight(body))
         .map(|body| {
             format!(
                 "  {} (part {})",
@@ -1146,6 +1157,10 @@ fn summary(model: &Value, emitted: &Emitted, report: &Value) -> String {
     } else {
         lines.push(format!("bodies still wrong: {}", wrong.len()));
         lines.extend(wrong);
+        lines.push(format!(
+            "finished shapes that differ slightly: {}",
+            validate::slight(report)
+        ));
     }
     if report["ok"] != json!(true) {
         lines.extend(
@@ -1217,7 +1232,7 @@ fn run() -> Result<ExitCode, String> {
                         } else {
                             "Installed the add-in"
                         };
-                        println!("{action} at {}. In Fusion, open Utilities > Add-Ins and run DutchmanExport.", outcome.path.display());
+                        println!("{action} at {}. Start Fusion again, then choose Utilities > Add-Ins > Export to SolidCraft... Not there? Open Scripts and Add-Ins in the same menu, select DutchmanExport, and turn on Run.", outcome.path.display());
                     }
                     Err(reason) => println!("Not installed: {reason}"),
                 }
@@ -1266,6 +1281,7 @@ fn run() -> Result<ExitCode, String> {
                 Outcome::Matches => ExitCode::SUCCESS,
                 Outcome::Differs => ExitCode::from(1),
                 Outcome::NotChecked => ExitCode::from(3),
+                Outcome::Slightly => ExitCode::from(4),
             })
         }
         Cmd::Validate {
@@ -1286,10 +1302,12 @@ fn run() -> Result<ExitCode, String> {
                 "{}",
                 serde_json::to_string_pretty(&report.json).map_err(|e| e.to_string())?
             );
-            Ok(if report.ok {
-                ExitCode::SUCCESS
-            } else {
+            Ok(if !report.ok {
                 ExitCode::from(1)
+            } else if validate::slight(&report.json) > 0 {
+                ExitCode::from(4)
+            } else {
+                ExitCode::SUCCESS
             })
         }
     }

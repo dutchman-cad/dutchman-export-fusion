@@ -2856,15 +2856,73 @@ def find_rounding(feature, tid, name, kind, bodies):
         entry["_round_before"] = unpicked_blend._bodies(SimpleNamespace(bRepBodies=bodies), True, True)
     except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
         pass  # The existing proof can still work when the fuller snapshot cannot be read.
+    from . import shared_blends
+    entry["_round_hints"] = shared_blends.hints(feature)
     return entry
 
 
 def settle_rounding(entry, bodies, ctx=None):
+    """Keep all earlier readings first; append the additional shared-edge readings."""
+    from . import shared_blends
+    before, derived = entry.get("_round_before"), entry["_derived"]
+    listed = entry.pop("_round_hints", ((), False))
+    refused = None
+    try:
+        certain = _rounding_readings(entry, bodies, ctx)
+    except Unsupported as why:
+        refused, certain = why, False
+    if entry.pop("_round_trial_refused", False):
+        # An earlier reading is available, but this pass does not allow trials.
+        # Leave its refusal intact; the trial pass will append the new readings.
+        raise refused
+    if certain or before is None or derived[2]:
+        if refused is not None:
+            raise refused
+        return
+    try:
+        readings = shared_blends.readings(before, bodies, derived[0], entry["kind"], listed)
+    except shared_blends._FAILED as why:
+        if refused is not None:
+            if isinstance(refused, NothingHere):
+                # Keep the specific no-change result only when the added reader
+                # also found no changed edge, rather than an unexplained face.
+                if str(why) == "no edge of this part's solid bodies is gone after it":
+                    raise refused
+            raise Unsupported(f"{refused}; {why}") from None
+        return  # No new reading must disturb an existing trial.
+    if refused is not None:
+        row, proven = readings.pop(0)
+        if not proven and not _tries(ctx, entry["name"], str(refused)):
+            raise refused
+        entry.update(row)
+    own = {k: v for k, v in entry.items() if not k.startswith("_") and k != "other_ways"}
+    fields = ("edge_sets", "edges", "distance_mm", "tangent_chain")
+    known = [own] + [step for way in entry.get("other_ways", []) for step in way["steps"]]
+    for row, _ in readings:
+        candidate = {**own, **row}
+        if any(all(candidate.get(k) == old.get(k) for k in fields) for old in known):
+            continue
+        entry.setdefault("other_ways", []).append({
+            "if_shape_differs": True,
+            "note": "shared edges placed on this part are tried only when the rebuilt body matches",
+            "steps": [candidate]})
+        known.append(candidate)
+        if len(candidate.get("edge_sets", ())) > 1:
+            # It explains a round that every reading with one radius leaves out. Those can't match, and a later
+            # step would stop at the sharp edge without another way of this one being tried. So it comes first.
+            way = entry["other_ways"].pop()
+            way["steps"] = [own]
+            entry.update({key: candidate[key] for key in fields if key in candidate})
+            entry["other_ways"].insert(0, way)
+
+
+def _rounding_readings(entry, bodies, ctx=None):
     """Keep the original proof, or offer a reading from new rounds for a checked trial."""
     before = entry.pop("_round_before", None)
     derived = entry["_derived"]
     if before is None:
-        return _settle_rounding(entry, bodies, ctx)
+        _settle_rounding(entry, bodies, ctx)
+        return True
     try:
         _settle_rounding(entry, bodies, ctx, trying=False)
     except Unsupported as refused:
@@ -2881,8 +2939,10 @@ def settle_rounding(entry, bodies, ctx=None):
                 if isinstance(why, NothingHere):
                     raise why from None
                 entry["_derived"] = derived
-                return _settle_rounding(entry, bodies, ctx)  # the edges that are gone can still be tried
+                _settle_rounding(entry, bodies, ctx)  # the edges that are gone can still be tried
+                return False
             if not _tries(ctx, entry["name"], str(refused)):
+                entry["_round_trial_refused"] = True
                 raise refused
             entry.update(row)
             if certain is not None:
@@ -2890,8 +2950,9 @@ def settle_rounding(entry, bodies, ctx=None):
                     "if_shape_differs": True,
                     "note": "only the edges whose new faces and borders prove them are tried",
                     "steps": [{**entry, **certain}]}]
-            return None
+            return False
         if not _tries(ctx, entry["name"], str(refused)):
+            entry["_round_trial_refused"] = True
             raise refused
         entry.update(row)
         _name_ways(entry, ways)
@@ -2902,6 +2963,8 @@ def settle_rounding(entry, bodies, ctx=None):
             for way in alternatives:
                 for step in way["steps"]:
                     step["tangent_chain"] = len(step["edge_sets"][0]["edges"]) < most
+        return False
+    return True
 
 
 def _settle_rounding(entry, bodies, ctx=None, trying=True):
@@ -5640,17 +5703,27 @@ def _fill_box(pieces, low, high):
 
 
 def _point_only_on(keep, *others):
-    """A point of `keep`, in mm, that Fusion finds outside all `others`, or None."""
+    """A point of `keep`, in mm, that lies outside all `others`, or None. Fusion is asked first. For some
+    bodies it can't tell, but a point outside a body's box is outside the body too."""
     import adsk.core
     outside = 2
-    try:
-        for face in items(getattr(keep, "faces", None)):
-            point = face.pointOnFace
-            if all(int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside
-                   for other in others):
-                return units.point3_mm(point)
-    except (AttributeError, RuntimeError, TypeError, ValueError):
-        pass
+
+    def as_fusion_says(other, point):
+        return int(other.pointContainment(adsk.core.Point3D.create(point.x, point.y, point.z))) == outside
+
+    def beside_its_box(other, point):
+        box = other.boundingBox
+        return any(getattr(point, a) < getattr(box.minPoint, a) - 1e-5
+                   or getattr(point, a) > getattr(box.maxPoint, a) + 1e-5 for a in "xyz")
+
+    for apart in (as_fusion_says, beside_its_box):
+        try:
+            for face in items(getattr(keep, "faces", None)):
+                point = face.pointOnFace
+                if all(apart(other, point) for other in others):
+                    return units.point3_mm(point)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
     return None
 
 
@@ -8293,6 +8366,8 @@ def _settle_chamfers(entry, state, bodies):
                 rows = chamfers(True)
             except Unsupported as other:
                 refusal = f"{why}; {other}"
+                if _offset_chamfer_along_trial(entry, state, after, bodies, refusal):
+                    return
                 try:
                     ways = _offset_blend_ways(entry, state, after)
                 except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
@@ -8320,6 +8395,31 @@ def _settle_chamfers(entry, state, bodies):
     entry["faces"] += [point for _, point in found[len(entry["faces"]):]]
     if "_owners" in entry:
         entry["_owners"] = [name for name, _ in found]
+
+
+def _offset_chamfer_along_trial(entry, state, after, bodies, refusal):
+    """Try measured offsets and, when a cut fits, translate the entire chamfered end."""
+    from . import face_moves, moved_end
+    try:
+        name, _ = state["keys"][0]
+        point = [v / units.CM_TO_MM for v in entry["faces"][0]]
+        ways = face_moves.chamfer_along_ways(
+            state["before"], after, state["distance"], state["keys"][0], point,
+            entry["name"], moved_end.within(bodies[name]))
+    except (Unsupported, AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        return False
+    if not _tries(state["ctx"], entry["name"], refusal):
+        raise Unsupported(refusal)
+    alternatives = []
+    for rows in ways[1:]:
+        made = {"id": entry["id"], "name": entry["name"]}
+        # These rows already name their split, moved, removed, and joined bodies.
+        face_moves.fill_steps(made, rows, False)
+        alternatives.append({"if_shape_differs": True, "steps": [made, *made.pop("_more_steps", [])]})
+    face_moves.fill_steps(entry, ways[0], "body" in entry)
+    if alternatives:
+        entry["other_ways"] = alternatives
+    return True
 
 
 def _offset_blend_ways(entry, state, after):
@@ -8520,6 +8620,31 @@ def _thread_cylinder(face, name):
     return radius, inside, origin, axis
 
 
+def _resized_in_order(before, faces, name):
+    """The resized cylinder of each selected one. Fusion mostly lists both in the same order, but not
+    always when a thread has several holes. Then each has to be on the axis of just one, or, when some
+    share an axis, clearly nearest to it."""
+    made = [_thread_cylinder(face, name) for face in faces]
+
+    def along(old, new):
+        """How far the new cylinder's point went along the old axis, or None when it left that axis."""
+        apart = [b - a for a, b in zip(old[2], new[2])]
+        run = geometry.dot(apart, old[3])
+        same = (old[1] == new[1] and abs(abs(geometry.dot(old[3], new[3])) - 1) <= 1e-9
+                and math.dist(apart, [run * v for v in old[3]]) <= 1e-4)
+        return abs(run) if same else None
+
+    if all(along(old, new) is not None for old, new in zip(before, made)):
+        return made
+    chosen = []
+    for old in before:
+        fits = sorted((run, i) for i, new in enumerate(made) if (run := along(old, new)) is not None)
+        if not fits or fits[0][1] in chosen or (len(fits) > 1 and fits[1][0] - fits[0][0] <= 1e-4):
+            raise Unsupported(f'ThreadFeature {name}: a resized cylinder is not on the axis of the selected one')
+        chosen.append(fits[0][1])
+    return [made[i] for i in chosen]
+
+
 def settle_thread(feature, entry):
     """Size a cosmetic thread from the cylinders Fusion made, read just after the step. No table of
     classes is needed, so this holds for every standard. Returns the rows it takes, one per amount;
@@ -8527,8 +8652,7 @@ def settle_thread(feature, entry):
     name, before = entry['name'], entry.pop('_thread')
     entry.pop('_label', None)
     owners = entry.pop('_owners', None) or [entry.get('body')] * len(before)
-    # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`,
-    # in the same order.
+    # inputCylindricalFaces is readable only before the step. The faces the step made are in `faces`.
     faces = items(getattr(feature, 'faces', None))
     part = entry.pop('_thread_part', None)
     if part is not None:
@@ -8537,13 +8661,7 @@ def settle_thread(feature, entry):
     if len(faces) != len(before) or any(type_name(face.geometry) != 'Cylinder' for face in faces):
         raise Unsupported(f"ThreadFeature {name}: Fusion doesn't give the cylinders it resized")
     amounts = {}
-    for point, old, face, owner in zip(entry['faces'], before, faces, owners):
-        new = _thread_cylinder(face, name)
-        apart = [b - a for a, b in zip(old[2], new[2])]
-        along = geometry.dot(apart, old[3])
-        if (old[1] != new[1] or abs(abs(geometry.dot(old[3], new[3])) - 1) > 1e-9
-                or math.dist(apart, [along * v for v in old[3]]) > 1e-4):
-            raise Unsupported(f'ThreadFeature {name}: a resized cylinder is not on the axis of the selected one')
+    for point, old, new, owner in zip(entry['faces'], before, _resized_in_order(before, faces, name), owners):
         # A face moves outward from the material: a shaft grows, a hole gets smaller.
         amount = old[0] - new[0] if old[1] else new[0] - old[0]
         if abs(amount) > 1e-6:

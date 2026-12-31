@@ -316,6 +316,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn folders_left_behind_are_skipped_and_kept() {
+        let first = Folder::new("left").unwrap();
+        let name = first.path().file_name().unwrap().to_str().unwrap();
+        let (stem, number) = name.rsplit_once('-').unwrap();
+        let number: usize = number.parse().unwrap();
+        // As from a program that was stopped and had the same process number.
+        let left: Vec<PathBuf> = (1..=20)
+            .map(|n| std::env::temp_dir().join(format!("{stem}-{}", number + n)))
+            .collect();
+        for folder in &left {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("old.json"), "{}").unwrap();
+        }
+        let next = Folder::new("left").unwrap();
+        let empty = std::fs::read_dir(next.path()).unwrap().next().is_none();
+        let kept = left.iter().all(|folder| folder.join("old.json").is_file());
+        for folder in &left {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        assert!(empty && kept && !left.iter().any(|folder| folder == next.path()));
+    }
+
+    #[test]
     fn files_that_no_other_body_shares_count_for_the_limit() {
         let one = |id: &str| json!({"command": id, "params": {}});
         let mut commands = Vec::new();

@@ -116,3 +116,106 @@ def test_a_body_that_got_shorter_than_its_volume_says_stays_refused():
 def test_a_round_pin_keeps_its_two_plain_steps():
     from test_face_moves import post
     assert moved_end.plain_pin(moved_end.read(*shapes(post(), post(drop=.4))))
+
+
+def end_trial(before, after, monkeypatch, trying=True):
+    from extract.common import Context
+    from fakes import NS
+    ctx = Context()
+    ctx.trying = trying
+    entry = dict(id='t3', name='Step1')
+    monkeypatch.setattr(moved_end, 'within', lambda body: body.contains_for_test)
+    face_moves.settle_face_move(entry, (NS(bRepBodies=[after]), face_moves.shapes_of([before]), ctx))
+    return entry, ctx
+
+
+def ends_of(entry):
+    """The steps of the reading that cuts the end off, wherever it stands among the tries."""
+    ways = [[entry, *entry.get('_more_steps', [])], *(way['steps'] for way in entry.get('other_ways', []))]
+    return next(steps for steps in ways if steps[0]['kind'] == 'split')
+
+
+def test_a_beveled_plate_end_takes_its_slot_without_deleting_faces(monkeypatch):
+    from face_move_bodies import enclosed_volume, plate
+    before, after = plate(), plate(length=3.2, low=-1.7, pocket_y=-1, split=True)
+    for solid in (before, after):
+        assert enclosed_volume(solid) == pytest.approx(solid.volume)
+    # Added length .2 times the wall cross-section integral: w*h - 2*c^2.
+    assert after.volume-before.volume == pytest.approx(.2*(4*.4-2*.04**2))
+    with pytest.raises(Unsupported):
+        end_trial(before, after, monkeypatch, trying=False)
+    entry, ctx = end_trial(before, after, monkeypatch)
+    rows = ends_of(entry)
+    assert ctx.tried == ['Step1']
+    assert [r['kind'] for r in rows] == ['split', 'move', 'offset_faces', 'combine']
+    assert [r[3] for r in rows[1]['matrix']] == pytest.approx([0, -2, 0, 1])
+    cut = rows[0]['plane']['origin'][1]
+    assert -6.6 < cut < 11
+    assert rows[2]['distance_mm'] == pytest.approx(2)
+    assert rows[2]['faces'][0][1] == pytest.approx(cut)
+    assert after.contains_for_test([v/10 for v in rows[2]['faces'][0]])
+
+
+def test_a_thicker_plate_can_have_round_walls_of_different_heights(monkeypatch):
+    from face_move_bodies import enclosed_volume, plate
+    before, after = plate(unequal=True), plate(height=.7, split=True)
+    for solid in (before, after):
+        assert enclosed_volume(solid) == pytest.approx(solid.volume)
+    # Only the straight middle grows: rounded rectangle area minus capsule area.
+    section = 4*3-(4-math.pi)*.4**2 - (2*.1*.4+math.pi*.1**2)
+    assert after.volume-before.volume == pytest.approx(.3*section)
+    rounds = [f for f in before.faces if f.geometry.objectType.endswith('::Cylinder')]
+    assert len({round(f.area, 6) for f in rounds}) > 2
+    variable = before.faces[-1]  # the small round's edge above it is cut by a sloping plane
+    height = variable.boundingBox.maxPoint.z-variable.boundingBox.minPoint.z
+    assert variable.area != pytest.approx(.1*math.pi/2*height)
+    with pytest.raises(Unsupported):
+        end_trial(before, after, monkeypatch, trying=False)
+    entry, ctx = end_trial(before, after, monkeypatch)
+    rows = ends_of(entry)
+    assert ctx.tried == ['Step1']
+    assert [r['kind'] for r in rows] == ['split', 'move', 'offset_faces', 'combine']
+    assert [r[3] for r in rows[1]['matrix']] == pytest.approx([0, 0, 3, 1])
+    assert .4 < rows[0]['plane']['origin'][2] < 3.6
+    assert rows[2]['distance_mm'] == pytest.approx(3)
+    assert after.contains_for_test([v/10 for v in rows[2]['faces'][0]])
+
+
+def test_a_split_surface_never_hides_an_unrelated_change(monkeypatch):
+    from face_move_bodies import plate
+    before, after = plate(), plate(length=3.2, low=-1.7, pocket_y=-.9, split=True)
+    with pytest.raises(Unsupported):
+        moved_end.read(*shapes(before, after))
+    after = plate(length=3.2, low=-1.7, pocket_y=-1, split=True)
+    after.volume += 1
+    with pytest.raises(Unsupported, match='volume or the box'):
+        moved_end.read(*shapes(before, after))
+
+
+def test_an_unreadable_containment_property_refuses_the_new_end_try(monkeypatch):
+    from face_move_bodies import plate
+    from extract.common import Context
+    from fakes import NS
+    def broken(body):
+        def inside(point):
+            raise RuntimeError('unreadable')
+        return inside
+    monkeypatch.setattr(moved_end, 'within', broken)
+    ctx = Context()
+    ctx.trying = True
+    before, after = plate(), plate(length=3.2, low=-1.7, pocket_y=-1, split=True)
+    assert face_moves._moved_ends('Step1', NS(bRepBodies=[after]),
+                                 face_moves.shapes_of([before]), face_moves.shapes_of([after])) is None
+
+
+def test_a_new_reading_never_takes_the_place_of_an_older_one(monkeypatch):
+    from face_move_bodies import plate
+    before, after = plate(), plate(length=3.2, low=-1.7, pocket_y=-1, split=True)
+    older = [({"kind": "offset_faces", "distance_mm": 2, "faces": [[1, 2, 3]]}, "Body1")]
+    monkeypatch.setattr(face_moves, 'flush_moves', lambda *shapes: [older])
+    entry, _ = end_trial(before, after, monkeypatch)
+    assert entry['kind'] == 'offset_faces' and entry['faces'] == [[1, 2, 3]]
+    assert '_more_steps' not in entry
+    ends = entry['other_ways'][0]
+    assert ends['if_shape_differs'] and ends['note'] == 'the end cut off, moved, and joined again'
+    assert [s['kind'] for s in ends['steps']] == ['split', 'move', 'offset_faces', 'combine']

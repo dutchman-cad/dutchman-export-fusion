@@ -464,3 +464,218 @@ def test_a_refused_wall_property_keeps_the_original_refusal():
     sides = [Refusing(walls()[0], "loops"), *walls()[1:]]
     with pytest.raises(LostInput, match="it left no end face"):
         wall_reading(obj("DistanceExtentDefinition", distance=fakes.param(1)), trying=True, sides=sides)
+
+
+# Plate rims have topology as well as curves. All dimensions below belong to made-up parts.
+def round_rim(x, y, radius, z):
+    return [NS(geometry=obj("Circle3D", center=pt(x, y, z), normal=pt(0, 0, 1), radius=radius))]
+
+
+def slot_rim(z):
+    import math
+    return [NS(geometry=obj("Line3D", startPoint=pt(1, .5, z), endPoint=pt(2, .5, z))),
+            NS(geometry=obj("Arc3D", center=pt(2, 1, z), radius=.5, normal=pt(0, 0, 1),
+                            startPoint=pt(2, .5, z), endPoint=pt(2, 1.5, z),
+                            startAngle=-math.pi/2, endAngle=math.pi/2)),
+            NS(geometry=obj("Line3D", startPoint=pt(2, 1.5, z), endPoint=pt(1, 1.5, z))),
+            NS(geometry=obj("Arc3D", center=pt(1, 1, z), radius=.5, normal=pt(0, 0, 1),
+                            startPoint=pt(1, 1.5, z), endPoint=pt(1, .5, z),
+                            startAngle=math.pi/2, endAngle=3*math.pi/2))]
+
+
+def rim_plate(shape="round", *, distance=2.0, cached=False):
+    """A 40 by 30 by 10 mm plate. Caps and wall edges share the same topology objects."""
+    import math
+    if shape == "slot":
+        rims = [(slot_rim, False)]
+        volume, center = 1 + math.pi/4, (1.5, 1, .5)
+    elif shape == "frame":
+        rims = [(lambda z: round_rim(2, 1.5, .6, z), False),
+                (lambda z: round_rim(2, 1.5, .2, z), True)]
+        volume, center = math.pi * (.6**2 - .2**2), (2, 1.5, .5)
+    elif shape == "three":
+        rims = [(lambda z, x=x: round_rim(x, 1.5, .2, z), False) for x in (1, 2, 3)]
+        volume, center = 3 * math.pi * .2**2, (2, 1.5, .5)
+    else:
+        rims = [(lambda z: round_rim(2, 1.5, .3, z), False)]
+        volume, center = math.pi * .3**2, (2, 1.5, .5)
+    before = joined(PLATE, 0, (0, 0, 0))
+    before.faces = [flat(0, 4, 0, 3, z) for z in (0, 1)]
+    after = joined(before, volume, center, -1)
+    caps = [flat(0, 4, 0, 3, z) for z in (0, 1)]
+    # The material outside the openings has an old outer edge, which must not enter the sketch.
+    for cap in caps:
+        for edge in cap.loops[0].edges:
+            edge.faces = [cap, obj("BRepFace")]
+    sides, islands = [], []
+    for make, island in rims:
+        ends = [make(z) for z in (0, 1)]
+        rim_caps = caps
+        if island:
+            rim_caps = [obj("BRepFace", geometry=cap.geometry, loops=[]) for cap in caps]
+            islands += rim_caps
+        for cap, edges in zip(rim_caps, ends):
+            cap.loops.append(NS(isOuter=island, edges=edges))
+        group = []
+        for a, b in zip(*ends):
+            curve = a.geometry
+            if curve.objectType.endswith("Line3D"):
+                dx, dy = curve.endPoint.x-curve.startPoint.x, curve.endPoint.y-curve.startPoint.y
+                surface = obj("Plane", origin=curve.startPoint, normal=pt(dy, -dx, 0))
+            else:
+                surface = obj("Cylinder", axis=pt(0, 0, 1), origin=curve.center, radius=curve.radius)
+            wall = obj("BRepFace", geometry=surface, loops=[NS(edges=[a, b])])
+            a.faces, b.faces = [rim_caps[0], wall], [rim_caps[1], wall]
+            group.append(wall)
+        # Vertical edges between wall pieces (the seam of a whole cylinder has only one face).
+        if len(group) > 1:
+            for a, b in zip(group, group[1:] + group[:1]):
+                seam = NS(faces=[a, b])
+                a.loops[0].edges.append(seam)
+                b.loops[0].edges.append(seam)
+        sides += group
+    after.faces = caps + islands + sides
+    raw = obj("ExtrudeFeature", operation=1, hasTwoExtents=False, taperAngleOne=fakes.param(0),
+              extentOne=obj("DistanceExtentDefinition", distance=fakes.param(distance)),
+              endFaces=[], startFaces=[], sideFaces=sides, profile=None)
+    feature = raw if cached else Refusing(raw, "profile")
+    return feature, before, after
+
+
+def read_rim_plate(feature, before, after, trying=True):
+    from extract.common import Context
+    ctx = Context()
+    ctx.trying = trying
+    raw = getattr(feature, "_thing", feature)
+    raw.parentComponent = NS(bRepBodies=[before])
+    row = unread.start_extrude(raw, "t3", "Lost1", LOST, ctx, False)
+    raw.parentComponent.bRepBodies = [after]
+    unread.settle_extrude(raw, row, LOST)
+    return row, ctx
+
+
+@pytest.mark.parametrize("shape,count,holes,lines,arcs,circles", [
+    ("round", 1, 0, 0, 0, 1),
+    ("slot", 1, 0, 2, 2, 0),
+    ("frame", 1, 1, 0, 0, 2),
+    ("three", 3, 0, 0, 0, 3),
+])
+def test_plate_rims_supply_exact_curves_and_islands_only_in_a_trial(shape, count, holes, lines, arcs, circles):
+    feature, before, after = rim_plate(shape)
+    with pytest.raises(LostInput, match="it left no end face"):
+        read_rim_plate(feature, before, after, trying=False)
+    row, ctx = read_rim_plate(feature, before, after)
+    assert ctx.tried == ["Lost1"] and row["_profile_try"]
+    assert row["operation"] == "cut" and row["targets"] == ["Body1"]
+    assert row["extent"] == {"type": "distance", "direction": "positive", "distance_mm": 10}
+    assert len(row["profiles"]) == count
+    assert sum(not loop["outer"] for ref in row["profiles"] for loop in ref["loops"]) == holes
+    sketch = row["_path_sketches"][0]
+    assert [len(sketch[k]) for k in ("lines", "arcs", "circles")] == [lines, arcs, circles]
+    assert sketch["plane"]["origin"][2] == 0
+
+
+def test_a_plate_cut_up_to_a_face_uses_the_plate_thickness_without_its_sketch():
+    feature, before, after = rim_plate()
+    feature._thing.extentOne = obj("ToEntityExtentDefinition", entity=after.faces[1])
+    row, ctx = read_rim_plate(feature, before, after)
+    assert row["extent"] == {"type": "distance", "direction": "positive", "distance_mm": 10}
+    assert ctx.tried == ["Lost1"]
+
+
+@pytest.mark.parametrize("distance", [-.9, .9])
+def test_a_stated_cut_shorter_than_the_plate_is_refused(distance):
+    with pytest.raises(LostInput, match="it left no end face"):
+        read_rim_plate(*rim_plate(distance=distance))
+
+
+@pytest.mark.parametrize("fault", ["older", "old_identity", "curved", "tilted", "third", "short_wall", "open", "unread"])
+def test_plate_walls_that_do_not_prove_whole_new_rims_keep_the_refusal(fault):
+    feature, before, after = rim_plate("slot")
+    raw = feature._thing
+    if fault == "older":
+        raw.sideFaces = raw.sideFaces[1:]
+    elif fault == "old_identity":
+        before.faces.append(raw.sideFaces[0])
+    elif fault == "curved":
+        after.faces[1].geometry = obj("Cylinder", axis=pt(0, 0, 1))
+    elif fault == "tilted":
+        after.faces[1].geometry.normal = pt(0, 1, 1)
+    elif fault == "third":
+        cap = flat(0, 4, 0, 3, .5)
+        after.faces.append(cap)
+        raw.sideFaces[0].loops[0].edges.append(NS(faces=[raw.sideFaces[0], cap]))
+    elif fault == "short_wall":
+        raw.sideFaces[0].loops[0].edges.pop(1)
+    elif fault == "open":
+        after.faces[0].loops[1].edges[0].geometry.endPoint = pt(1.8, .5, 0)
+    else:
+        raw.sideFaces[0] = Refusing(raw.sideFaces[0], "loops")
+    with pytest.raises(LostInput, match="it left no end face"):
+        read_rim_plate(feature, before, after)
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("trying", [False, True])
+def test_a_broken_plate_cut_keeps_the_warning_in_both_readings(cached, trying):
+    from extract.model import _extract_part
+    from extract.versions import Reading
+    feature, before, after = rim_plate("three", cached=cached)
+    design = design_with(feature, [before], [after], healthState=1,
+                         errorOrWarningMessage="Profile 1 missing; using cached geometry")
+    if cached:
+        # The readable remainder is not the whole profile, so it must never be the cut's outline.
+        feature.profile = fakes.profile_for(box_design()[1])
+    reading = Reading(trying=trying)
+    model = _extract_part(fakes.fake_app(), design, reading=reading)
+    validate(model)
+    step = model["timeline"][-1]
+    assert step["kind"] == ("extrude" if trying else "unsupported")
+    assert any('Fusion marks it with a warning: "Profile 1 missing; using cached geometry"' in note
+               for note in model["warnings"])
+    assert reading.ctx.tried == ["Lost1"]
+    if trying:
+        assert len(step["profiles"]) == 3
+        assert any("most likely reading" in note for note in model["warnings"])
+        # The depth is the plate's, not one that Fusion gave: whoever edits the plate has to know.
+        assert any("its depth of 10 mm are taken from the opening" in note and "no longer goes through" in note
+                   for note in model["warnings"])
+        assert not any("agree with the volume" in note for note in model["warnings"])
+        assert not any(key.startswith("_") for key in step)
+
+
+def test_a_cached_partial_profile_with_an_end_face_still_refuses():
+    from extract.model import _extract_part
+    from extract.versions import Reading
+    feature, before, after = rim_plate(cached=True)
+    feature.endFaces = [POCKET[0]]
+    feature.profile = fakes.profile_for(box_design()[1])
+    design = design_with(feature, [before], [after], healthState=1,
+                         errorOrWarningMessage="Profile 1 missing")
+    model = _extract_part(fakes.fake_app(), design, reading=Reading(trying=True))
+    assert model["timeline"][-1]["kind"] == "unsupported"
+    assert "one of its profiles is gone" in model["timeline"][-1]["reason"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_rim_cut_frame_can_start_at_either_plate_face(reverse):
+    feature, before, after = rim_plate(distance=-2)
+    # A plane normal and its parametric sense need not point along the original cut.
+    if reverse:
+        for face in before.faces + after.faces[:2]:
+            face.geometry.normal = pt(0, 0, -1)
+    row, _ = read_rim_plate(feature, before, after)
+    sketch = row["_path_sketches"][0]
+    assert sketch["plane"]["origin"][2] == (10 if reverse else 0)
+    assert row["extent"]["distance_mm"] == 10
+
+
+def test_a_failed_plate_trial_keeps_the_original_warning():
+    from extract.model import _extract_part
+    from extract.versions import Reading
+    feature, before, after = rim_plate(distance=.5)
+    design = design_with(feature, [before], [after], healthState=1,
+                         errorOrWarningMessage="Profile 1 missing")
+    model = _extract_part(fakes.fake_app(), design, reading=Reading(trying=True))
+    assert model["timeline"][-1]["kind"] == "unsupported"
+    assert any("it left no end face" in note and "Profile 1 missing" in note for note in model["warnings"])

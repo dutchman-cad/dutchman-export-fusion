@@ -436,6 +436,9 @@
         },
         "path_sketch": {
           "type": "string"
+        },
+        "other_ways": {
+          "$ref": "#/$defs/otherWays"
         }
       },
       "allOf": [

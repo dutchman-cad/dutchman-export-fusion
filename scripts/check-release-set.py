@@ -7,6 +7,7 @@ large. It can't recognize a person's or a project's name inside a part name, so 
 """
 import argparse
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -154,10 +155,81 @@ def check(folder):
         yield f"the set takes {size} bytes; keep it under {MAX_BYTES}"
 
 
+def asset_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def release_names(version):
+    """The zip names stay stable: the desktop app selects them by suffix."""
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?", version):
+        raise ValueError("expected a release version")
+    prefix = f"dutchman-export-fusion-{version}-"
+    return {prefix + suffix for suffix in (
+        "linux.zip", "windows.zip", "macos.zip", "windows-setup.exe", "macos.dmg")}
+
+
+def write_checksums(folder, version):
+    names = release_names(version)
+    present = {p.name for p in folder.iterdir() if p.name != "SHA256SUMS"}
+    if present != names:
+        raise ValueError(f"release assets differ: missing={sorted(names - present)}, extra={sorted(present - names)}")
+    if any(not (folder / name).is_file() or (folder / name).stat().st_size == 0 for name in names):
+        raise ValueError("release assets must be nonempty files")
+    rows = []
+    for name in sorted(names):
+        rows.append(f"{asset_digest(folder / name)}  {name}\n")
+    (folder / "SHA256SUMS").write_text("".join(rows), encoding="utf-8")
+
+
+def check_assets(folder, version):
+    names = release_names(version)
+    present = {p.name for p in folder.iterdir()}
+    if present != names | {"SHA256SUMS"}:
+        yield "release files must be exactly the three zips, setup executable, disk image, and SHA256SUMS"
+    checksums = {}
+    try:
+        for line in (folder / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\]+)", line)
+            if match is None or match[2] in checksums:
+                yield "SHA256SUMS has an invalid or duplicate row"
+                return
+            checksums[match[2]] = match[1]
+    except OSError:
+        yield "SHA256SUMS is missing or unreadable"
+        return
+    if checksums.keys() != names:
+        yield "SHA256SUMS must cover every release asset exactly once"
+    for name in sorted(names):
+        path = folder / name
+        if not path.is_file() or path.stat().st_size == 0:
+            yield f"missing or empty release asset: {name}"
+        else:
+            digest = asset_digest(path)
+            if checksums.get(name) != digest:
+                yield f"checksum mismatch: {name}"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", nargs="?", type=Path, default=FOLDER)
-    found = list(check(parser.parse_args(argv).folder))
+    parser.add_argument("--assets", type=Path, help="check built release files instead of model fixtures")
+    parser.add_argument("--version", help="release version without v, required with --assets")
+    parser.add_argument("--write-checksums", action="store_true")
+    args = parser.parse_args(argv)
+    if args.assets:
+        if not args.version:
+            parser.error("--assets needs --version")
+        if args.write_checksums:
+            write_checksums(args.assets, args.version)
+        found = list(check_assets(args.assets, args.version))
+    else:
+        if args.version or args.write_checksums:
+            parser.error("--version and --write-checksums need --assets")
+        found = list(check(args.folder))
     print("\n".join([*found, f"Release set: {len(found)} problems"]))
     return int(bool(found))
 

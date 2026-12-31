@@ -2,13 +2,14 @@
 
 import itertools
 import math
+from types import SimpleNamespace
 
-from . import extrude_ends, extrude_taper, features, geometry, units
+from . import extrude_ends, extrude_taper, failed_step, features, geometry, units, unread
 from .common import items, native, token, type_name
 from .object_end import _flat_height
 from .shared_steps import _read, _unchanged
 
-_UNREAD = (AttributeError, RuntimeError, TypeError, ValueError, features.Unsupported)
+_UNREAD = (AttributeError, RuntimeError, TypeError, ValueError, ArithmeticError, features.Unsupported)
 
 
 def operation(before, after):
@@ -162,13 +163,88 @@ def _fits(face, outlines, frame, normal, spots):
     return False
 
 
-def read(entity, tid, name, ctx, starts, tobj, share, refused):
-    if (starts.read_only or starts.component is None or share is None or share.unsure
-            or starts.key == share.owner or starts.key not in share.changed
-            or len(share.changed) != 1 or share.gained or share.blind):
+def from_faces(feature, tid, name, ctx, starts, tobj):
+    """Try a missing operation and profile from a new flat end, in this part's coordinates.
+
+    The volume gives its travel and the center must agree, as in unread.py. Ambiguous ends
+    remain refused. The rebuilt part must still pass the usual comparison.
+    """
+    if feature.isSolid is not True or feature.hasTwoExtents or feature.isThinExtrude:
+        raise features.Unsupported("only a solid, one-sided extrude can be measured")
+    before = unread._measured(starts.component)
+    signatures = _read(starts.component, {})
+    if signatures is None:
+        raise features.Unsupported("the bodies before it can't be measured")
+    levels = unread._levels(starts.component)
+    old = {str(body.name): failed_step.face_shapes(body) for body in starts._present()}
+    if not starts.roll(tobj, False):
+        raise features.Unsupported("the bodies after it can't be measured")
+    after = unread._measured(starts.component)
+    if any(not all(map(math.isfinite, (volume, *center))) or volume <= 0
+           for volume, center in (*before.values(), *after.values())):
+        raise features.Unsupported("its measurements aren't numbers of a real body")
+    current = _read(starts.component, {})
+    if current is None:
+        raise features.Unsupported("the bodies after it can't be measured")
+    # Only a single existing body with a clear gain or loss is recoverable here.
+    body_name, op = operation(signatures[0], current[0])
+    body, = [body for body in starts._present() if str(body.name) == body_name]
+    added = failed_step.face_shapes(body) - old[body_name]
+    faces = []
+    for face in items(body.faces):
+        shape = failed_step.face_shape(face)
+        if added[shape] > 0:
+            added[shape] -= 1
+            faces.append(face)
+    groups = {}
+    for face in faces:
+        if type_name(face.geometry) != "Plane":
+            continue
+        try:
+            frame = features._profile_frame(face)
+            normal = geometry.normalize(units.vector3(frame[3]))
+            height = geometry.dot(normal, units.point3_mm(frame[0]))
+            key = tuple(round(value, 6) for value in (*normal, height))
+        except _UNREAD:
+            continue
+        groups.setdefault(key, []).append(face)
+    candidates = []
+    for ends in groups.values():
+        area = sum(float(face.area) for face in ends)
+        distance = abs(after[body_name][0] - before[body_name][0]) / area * units.CM_TO_MM
+        row = {"id": tid, "name": name, "kind": "extrude", "suppressed": False, "sketch": tid + "_profile",
+               "profiles": [], "operation": op, "taper_deg": 0.0, "start_offset_mm": 0.0,
+               "body_name": None, "targets": []}
+        state = {"before": before, "levels": levels, "distance": distance, "ctx": ctx, "trial": False}
+        proxy = SimpleNamespace(parentComponent=starts.component, endFaces=ends, sideFaces=[], startFaces=[])
+        try:
+            unread._settle_extrude(proxy, row, state)
+        except _UNREAD:
+            continue
+        candidates.append(row)
+    if len(candidates) != 1:
+        raise features.Unsupported("its new faces don't show one profile and travel")
+    return candidates[0]
+
+
+def read(entity, tid, name, ctx, starts, tobj, share, refused, *, faces_only=False):
+    if starts.read_only or starts.component is None:
         raise refused
     try:
-        row = measured(features.Reads(native(entity)), tid, name, ctx, starts, tobj)
+        marker = starts.timeline.markerPosition
+        try:
+            if not starts.roll(tobj, True):
+                raise refused
+            try:
+                if faces_only:
+                    raise refused
+                row = measured(features.Reads(native(tobj.entity)), tid, name, ctx, starts, tobj)
+            except _UNREAD:
+                if not starts.roll(tobj, True):
+                    raise refused
+                row = from_faces(features.Reads(native(tobj.entity)), tid, name, ctx, starts, tobj)
+        finally:
+            starts.timeline.markerPosition = marker
     except _UNREAD:
         raise refused from None
     if not ctx.tries(name, str(refused)):

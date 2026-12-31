@@ -1148,12 +1148,12 @@ def test_a_hole_that_the_chamfer_would_cut_into_is_refused():
         lowered(3.5)
 
 
-def blend_trial(before, after, distance=-.5, trying=True):
+def blend_trial(before, after, distance=-.5, trying=True, point=None):
     from extract.common import Context
     ctx = Context()
     ctx.trying = trying
     entry = dict(id='t3', name='Step1', kind='offset_faces', suppressed=False,
-                 distance_mm=10 * distance, faces=[[20, 15, 10]], body='Body1')
+                 distance_mm=10 * distance, faces=[point or [20, 15, 10]], body='Body1')
     state = dict(before=face_moves.shapes_of([before]), keys=[('Body1', 1)],
                  distance=distance, ctx=ctx)
     features._settle_chamfers(entry, state, {'Body1': after})
@@ -1167,16 +1167,17 @@ def test_a_plate_with_a_chamfer_and_a_nearby_hole_has_both_readings():
     entry, ctx = blend_trial(before, after)
     assert ctx.tried == ['Step1']
     assert 'too near to a chamfer that moved' in ctx.warnings[0]
-    # Reintersect the wall first; if that doesn't fit, explicitly move the chamfer.
-    assert (entry['distance_mm'], entry['faces'], entry['body']) == (-5, [[20, 15, 10]], 'Body1')
-    moved = entry['other_ways'][0]
-    assert moved['if_shape_differs']
-    assert [row['distance_mm'] for row in moved['steps']] == [pytest.approx(-5 * math.sqrt(.5)), -5]
-    assert [(row['id'], row['name'], row['body']) for row in moved['steps']] == [
+    # Every trim fits the translation, so the measured offsets are the first trial.
+    steps = [entry, *entry.pop('_more_steps')]
+    assert [row['distance_mm'] for row in steps] == [pytest.approx(-5 * math.sqrt(.5)), -5]
+    assert [(row['id'], row['name'], row['body']) for row in steps] == [
         ('t3', 'Step1', 'Body1'), ('t3_2', 'Step1_2', 'Body1')]
+    moved, = entry['other_ways']
+    assert moved['if_shape_differs']
+    assert [row['kind'] for row in moved['steps']] == ['split', 'split', 'remove', 'move', 'combine']
     design, _ = box_design()
     model = extract_design(fakes.fake_app(), design)
-    model['timeline'].append(entry)
+    model['timeline'] += steps
     validate(model)
 
 
@@ -1524,3 +1525,46 @@ def test_a_plain_step_that_ends_flush_is_only_tried():
             continue
         assert face_moves.settle_face_move(entry, state) == ['Body1']
         assert entry["kind"] == "move_face" and "other_ways" not in entry
+
+
+def test_a_frame_floor_moves_when_small_patches_change_its_neighbors():
+    from face_move_bodies import enclosed_volume, frame
+    before, after = frame(seam=-.3, floors=True), frame(floor=-.2, split=True, floors=True)
+    for solid in (before, after):
+        assert enclosed_volume(solid) == pytest.approx(solid.volume)
+    assert len(before.faces) == len(after.faces)
+    with pytest.raises(Unsupported, match="don't keep their neighbors"):
+        face_moves._changes(face_moves.shapes_of([before]), face_moves.shapes_of([after]))
+    # Integrate the area removed between -.4 and -.2. The outer rectangle contributes
+    # 12*.2, the opening contributes (2-(4-pi)*.2^2)*.2, and the four corner triangles
+    # contribute 2*(c_low^3-c_high^3)/(3*sqrt(2)).
+    root = math.sqrt(2)
+    lost = .2*(12-(2-(4-math.pi)*.2**2))
+    lost -= 2*((.2+root*.4)**3-(.2+root*.2)**3)/(3*root)
+    assert before.volume-after.volume == pytest.approx(lost)
+    with pytest.raises(Unsupported):
+        meeting_trial(before, after, trying=False)
+    entry, ctx = meeting_trial(before, after)
+    assert ctx.tried == ['Step1']
+    assert entry['kind'] == 'offset_faces'
+    assert entry['distance_mm'] == pytest.approx(-2)
+    assert entry['faces'] == [[15, 7.5, -4], [-15, 7.5, -4], [-15, -7.5, -4], [15, -7.5, -4]]
+    assert '_more_steps' not in entry and 'other_ways' not in entry
+
+
+def test_a_frame_floor_can_use_up_the_last_small_sloping_faces():
+    from face_move_bodies import frame
+    before, after = frame(floor=-.2), frame(floor=0)
+    with pytest.raises(Unsupported):
+        meeting_trial(before, after, trying=False)
+    entry, ctx = meeting_trial(before, after)
+    assert ctx.tried == ['Step1']
+    assert entry['kind'] == 'offset_faces' and entry['distance_mm'] == pytest.approx(-2)
+    assert '_more_steps' not in entry
+
+
+def test_a_changed_corner_radius_is_not_explained_by_the_frame_floor():
+    from face_move_bodies import frame
+    with pytest.raises(Unsupported):
+        face_moves.reshaped_flat_moves(face_moves.shapes_of([frame(seam=-.3)]),
+                                      face_moves.shapes_of([frame(floor=-.2, split=True, radius=.15)]))

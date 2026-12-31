@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 from types import SimpleNamespace as NS
 
 from extract import runner
@@ -19,6 +20,7 @@ def test_without_the_program_only_the_model_is_written(tmp_path):
     assert result["emitted"] is False
     assert json.load(open(result["model_path"])) == {"a": 1}
     assert "not found" in result["messages"][0]
+    assert "install-addin" in result["messages"][0] and "restart Fusion" in result["messages"][0]
 
 
 def test_one_complete_run_makes_and_checks_the_script(tmp_path):
@@ -556,6 +558,19 @@ def test_the_design_is_saved_beside_the_script_and_never_over_another(tmp_path):
     save = lambda: runner.save_design(script, fake_run, {}, lambda name: None, [str(cli)])  # noqa: E731
     assert save() == (str(tmp_path / "part.sc"), "SolidCraft 0.66.0 built it.")
     assert save() == (str(tmp_path / "part (2).sc"), "SolidCraft 0.66.0 built it.")
+
+
+def test_a_design_with_many_steps_says_which_solidcraft_it_needs(tmp_path):
+    def saved(steps):
+        path = str(tmp_path / f"{steps}.sc")
+        with zipfile.ZipFile(path, "w") as design:
+            design.writestr("document.json", json.dumps({"features": [{"type": "box"}] * steps}))
+        return runner._built("SolidCraft 0.75.0", path)
+
+    assert saved(399) == "SolidCraft 0.75.0 built it."
+    assert saved(1065) == (
+        "SolidCraft 0.75.0 built it. The design has 1,065 steps in SolidCraft. With 400 or more, open it only in the "
+        "version that saved it or a newer one: an older one can lose steps.")
 
 
 def test_a_design_solidcraft_cannot_build_says_why(tmp_path):
@@ -1234,8 +1249,8 @@ def button(monkeypatch):
     from types import ModuleType
     core, fusion, adsk = ModuleType("adsk.core"), ModuleType("adsk.fusion"), ModuleType("adsk")
     core.CommandEventHandler = core.CommandCreatedEventHandler = type("Handler", (), {})
-    core.DialogResults = NS(DialogOK=0, DialogYes=2)
-    core.MessageBoxButtonTypes = NS(YesNoButtonType=3)
+    core.DialogResults = NS(DialogOK=0, DialogCancel=1, DialogYes=2, DialogNo=3)
+    core.MessageBoxButtonTypes = NS(YesNoButtonType=3, YesNoCancelButtonType=4)
     fusion.Design = NS(cast=lambda design: design)
     adsk.core, adsk.fusion, adsk.doEvents = core, fusion, lambda: None
     for name, module in (("adsk", adsk), ("adsk.core", core), ("adsk.fusion", fusion)):
@@ -1244,6 +1259,7 @@ def button(monkeypatch):
     spec = importlib.util.spec_from_file_location("dutchman_export_button", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    monkeypatch.setattr(module.new_version, "checker", lambda: NS(start=lambda: None, notice=lambda _: None))
     return module
 
 
@@ -1300,3 +1316,44 @@ def test_without_a_converter_every_try_is_in_the_saved_check_and_report(tmp_path
     assert record['step'] == 'Round1'
     assert (record['outcome'], record['reason']) == ('not reached', 'no SolidCraft to check with')
     assert result['messages'].count('Block: 1 try: 1 not reached (Round1: no SolidCraft to check with)') == 1
+
+
+def test_a_new_version_line_stays_visible_above_a_long_summary():
+    text = runner.summary_box_text(["Model: part.json"], "\n".join(["note"] * 100),
+                                   notice="A new version is available.")
+    assert text.splitlines()[0] == "A new version is available."
+    assert text.count("A new version is available.") == 1
+    assert runner.COPY_QUESTION in text and "75 more lines" in text
+
+
+SLIGHT = ("Nut/Body1: this body came from Fusion as a finished shape. Its volume in SolidCraft differs from Fusion's by "
+          "0.017 mm3 (0.044%), about 0.14 micrometers over its surface. Look at it before you use it.")
+
+
+def test_a_slightly_different_finished_shape_is_neither_matching_nor_wrong():
+    from extract.runner import _COMPLETE_RESULTS, check_sentence, export_summary, slightly_different
+    model = {"assembly": {"documents": {"a": {"source": {"document": "Nut"}, "warnings": [SLIGHT]},
+                                        "b": {"source": {"document": "Plate"}, "warnings": []}}}, "warnings": [SLIGHT]}
+    assert _COMPLETE_RESULTS[4] is True and slightly_different(model) == 1
+    said = check_sentence({"validated": True}, model)
+    assert said == ("SolidCraft rebuilt the script and no body is wrong, but 1 finished shape from Fusion differs "
+                    "slightly. The list names it.")
+    # A design with something wrong says that first.
+    assert check_sentence({"validated": False}, model).endswith("do NOT match.")
+    assert check_sentence({"validated": None}, model) is None
+    counts = export_summary(model).splitlines()[0]
+    assert counts == ("2 components exported, 0 items skipped, 0 kept as stored geometry, 0 Info notices, "
+                      "1 finished shape that differs slightly")
+    plain = {"warnings": []}
+    assert check_sentence({"validated": True}, plain) == "SolidCraft rebuilt the script and the bodies match."
+    assert export_summary(plain).splitlines()[0].endswith("0 Info notices")
+
+
+def test_a_second_reading_may_not_make_a_right_body_slightly_different():
+    from extract.second_look import _spoils
+    seen = lambda validated, wrong=(), slight=(): NS(validated=validated, check={
+        "compared": True, "wrong_bodies": list(wrong), "slight_bodies": list(slight), "extra_bodies": []})
+    assert _spoils(seen(True), seen(True, slight=[2]))
+    assert not _spoils(seen(True, slight=[2]), seen(True, slight=[2]))
+    assert not _spoils(seen(False, wrong=[2]), seen(True, slight=[2]))
+    assert _spoils(seen(True, slight=[2]), seen(False, wrong=[2]))

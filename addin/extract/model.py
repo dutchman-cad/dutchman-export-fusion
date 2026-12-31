@@ -258,12 +258,34 @@ def _settle_primitive(timeline, obj, marker, component, entry, operand, read_onl
 
 
 def _append_sketch(timeline, row, ctx):
+    """Add a sketch. One that a step already has under this id was read first and is out of use: an extrude
+    can have its profile's sketch, and then take its outline from the faces it left."""
     more = row.pop("_more_sketches", [])
+    unused = {row["id"], row["id"] + "_3d"}
+    timeline[:] = [old for old in timeline
+                   if old.get("kind") not in ("sketch", "sketch_3d") or old.get("id") not in unused]
     timeline.append(row)
     ctx.sketch_entries[row["id"]] = row
     for extra in more:
         timeline.append(extra)
         ctx.sketch_entries[extra["id"]] = extra
+
+
+def _append_outline(timeline, row, ctx):
+    """Add a sketch that a step came to by itself, for example from the faces it left. When it takes the
+    place of a copy of a Fusion sketch, a later step from that sketch has to copy it again: the row under
+    this id isn't that sketch any more."""
+    gone = {row["id"], row["id"] + "_3d"}
+    if any(old.get("kind") in ("sketch", "sketch_3d") and old.get("id") in gone for old in timeline):
+        for saved in [key for key, sid in ctx.sketch_ids.items() if sid in gone]:
+            del ctx.sketch_ids[saved]
+        for line in [key for key in ctx.tiny_lines if key[0] in gone]:
+            del ctx.tiny_lines[line]
+        for sid in gone:
+            for known in (ctx.copied_sketches, ctx.copied_sources, ctx.sketch_owners):
+                known.pop(sid, None)
+            ctx.checked_sketches.discard(sid)
+    _append_sketch(timeline, row, ctx)
 
 
 def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
@@ -298,7 +320,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         if entry["suppressed"]:
             return
         if not read_only and versions.WITHOUT not in entry["reason"]:
-            describe.note(design, getattr(tobj, "index", ctx.place), entry["name"], entry["fusion_type"], entry["reason"])
+            describe.note(design, getattr(tobj, "index", ctx.place), entry["name"], entry["fusion_type"], entry["reason"],
+                          starts.component)
         if kept:
             ctx.warn(f"Info: {entry['name']}: it failed in Fusion, but it can't be left out: {kept}"
                      if health == failed_step.FAILED else
@@ -417,8 +440,17 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 n -= 1
                 continue
             elif ftype in _FEATURES:
-                ctx.home = starts.borrowed(share, entity, ftype)
+                uncomputed_try = False
+                setup_refusal = None
+                try:
+                    ctx.home = starts.borrowed(share, entity, ftype)
+                except (features.Unsupported, AttributeError, RuntimeError, TypeError, ValueError) as why:
+                    if ftype != "ExtrudeFeature" or suppressed or health != failed_step.NOT_COMPUTED or read_only:
+                        raise
+                    # Local result faces need neither the unread operation nor a carried sketch.
+                    setup_refusal = features.LostInput(str(why))
                 lost = None  # why an extrude has no profile, when its faces may stand in for it
+                cached_profile = False
                 if ftype in ("ExtrudeFeature", "RevolveFeature", "SweepFeature"):
                     try:
                         picked = getattr(features.Reads(entity), "profile", None)
@@ -427,6 +459,10 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                             raise
                         # Only its text: an exception holds on to the Fusion objects it passed.
                         lost, picked = str(why), None
+                    if (ftype == "ExtrudeFeature" and not suppressed and not lost
+                            and _says_profile_lost(troubles.get(i, ""))):
+                        lost, picked = str(_lost_profile(troubles[i])), None
+                        cached_profile = True
                     for raw, parent in surfaces.profile_sketches(picked):
                         snapshot = features.input_sketch(entity, raw, parent, tid + "_profile", name,
                                                          "profile sketch", ctx, read_only, suppressed)
@@ -456,8 +492,13 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                 ctx.sketch_entries[snapshot["id"]] = snapshot
                 ctx.named_bodies = starts.named_bodies(timeline)
                 if share is not None:
-                    ctx.own_part = starts.check_shared(share, tobj, ftype, ctx.home is not None)
-                    ctx.cut_bodies = starts.changed_bodies() or None
+                    try:
+                        ctx.own_part = starts.check_shared(share, tobj, ftype, ctx.home is not None)
+                        ctx.cut_bodies = starts.changed_bodies() or None
+                    except features.Unsupported as why:
+                        if ftype != "ExtrudeFeature" or suppressed or health != failed_step.NOT_COMPUTED or read_only:
+                            raise
+                        setup_refusal = features.LostInput(str(why))
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component
                 ctx.placement_ways = None
@@ -474,11 +515,15 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         entity = native(tobj.entity)
                 timeline.extend(ctx.face_volume_rows)
                 try:
+                    if setup_refusal is not None:
+                        raise setup_refusal
                     entry = (unread.start_extrude(features.Reads(entity), tid, name, lost, ctx, share is not None)
                              if lost else
                              unpicked_mirror.read(entity, tid, name, ctx, done, _FEATURES[ftype])
                              if ftype == "MirrorFeature" and not suppressed and unpicked_mirror.missing(entity) else
                              _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
+                    if lost:
+                        entry["_lost_profile"]["plate_only"] = cached_profile
                     features.placement_ways(entry, ctx)
                     if ctx.trying and entry.get("kind") == "offset_faces":
                         ctx.offset_makers[tid] = features.makers_of(
@@ -494,12 +539,14 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         features.check_copied_sketches(entity, _named_sketches(entry), ctx, suppressed)
                     if not suppressed:  # again below, for names that only the result shows
                         features.check_mirror_links(entry, ctx)
-                except features.Unread as uncomputed_refusal:
+                except features.LostInput as uncomputed_refusal:
                     if (ftype != "ExtrudeFeature" or suppressed
                             or not failed_step.failed(tobj, failed_step.NOT_COMPUTED)):
                         raise
                     from . import uncomputed_extrude
-                    entry = uncomputed_extrude.read(entity, tid, name, ctx, starts, tobj, share, uncomputed_refusal)
+                    entry = uncomputed_extrude.read(entity, tid, name, ctx, starts, tobj, share, uncomputed_refusal,
+                                                   faces_only=setup_refusal is not None)
+                    uncomputed_try = True
                 except features.NothingHere:
                     # Fusion lists the edges of one component only. Work out this part's.
                     if not ctx.cut_bodies:
@@ -537,7 +584,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                                                    "this feature")
                     rolled_after, entity = False, native(tobj.entity)
                 ctx.step_files += sum(len(row.get("step_bodies", ())) for row in (entry, *entry.get("_more_steps", [])))
-                changed, operand = [entry["_on_body"]] if "_on_body" in entry else None, entry.pop("_operand", None)
+                changed = (entry.get("targets") if uncomputed_try else
+                           [entry["_on_body"]] if "_on_body" in entry else None)
+                operand = entry.pop("_operand", None)
                 if ftype == "CombineFeature" and not suppressed:
                     part = combine_across.divide(starts, entity, entry, share, ctx, ctx.named_bodies)
                     if part is None:
@@ -578,13 +627,20 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         face_moves.inner_points(entry, features.items(state.component.bRepBodies))
                 if "_lost_profile" in entry:
                     changed = unread.settle_extrude(finished("the faces it left"), entry, lost)
+                    problem = troubles.get(i)
+                    if problem:
+                        ctx.warn(f"Info: {name}: {problem}. Repair it in Fusion and export again to keep this step")
                     if changed is unread.NOTHING:
                         ctx.warn(f"Info: {name}: {lost}, and Fusion couldn't make it without that, so it changes "
                                  "no body; skipped")
                         n -= 1
                         continue
                     shows = entry.pop("_shows", None)
-                    profile_try = entry.pop("_profile_try", False)
+                    profile_try, plate = entry.pop("_profile_try", False), entry.pop("_plate", None)
+                    if plate:
+                        ctx.warn(f"Info: {name}: {lost}; its sketch and its depth of {plate:g} mm are taken from the "
+                                 "opening it left in the plate. If the plate gets thicker, make this cut deeper, or "
+                                 "it no longer goes through")
                     if not profile_try:
                         ctx.warn(f"Info: {name}: {lost}; its sketch is taken from the faces it left, which agree "
                                  "with the volume and the center of its body"
@@ -611,9 +667,12 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_pattern" in entry and not suppressed and not read_only:
                     features.note_pattern_bodies(entity, entry, entry["_pattern"])
                 for snapshot in entry.pop("_path_sketches", []):
-                    _append_sketch(timeline, snapshot, ctx)
+                    _append_outline(timeline, snapshot, ctx)
                     ctx.sketch_entries[snapshot["id"]] = snapshot
-                starts.check_references(entity, entry, timeline)
+                # Independent face-hole seeds belong to this step and are only
+                # appended once its placement has passed. A stored start must
+                # nevertheless see them while checking the pattern's inputs.
+                starts.check_references(entity, entry, timeline + ctx.face_hole_rows)
                 if "_feature_mirror" in entry:
                     starts.check_references(entity, entry["_feature_mirror"], timeline)
                     if "_derived" not in entry:
@@ -674,7 +733,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                              "the whole profile, so it is exported as a distance")
                 if "_sweep" in entry:
                     for snapshot in sweep_kinds.settle(finished("where it ends"), entry, entry.pop("_sweep"), ctx):
-                        _append_sketch(timeline, snapshot, ctx)
+                        _append_outline(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                 frame, last = entry.pop("_ends_on_model", None), entry.pop("_last_faces", None)
                 if frame and not suppressed:
@@ -701,7 +760,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     snapshot = extrude_taper.settle(finished("which way its side faces lean"), entry,
                                                     leaning, ctx.sketch_entries[entry["sketch"]]["plane"])
                     if snapshot:
-                        _append_sketch(timeline, snapshot, ctx)
+                        _append_outline(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                         ctx.warn(f"Info: {name}: with its taper it starts away from its sketch, so it is exported "
                                  "from the outline it has there, which doesn't follow the sketch")
@@ -715,7 +774,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_contour" in entry:
                     snapshot = contour_flange.settle(finished("its sheet metal rule and faces"), entry, ctx)
                     if snapshot:
-                        _append_sketch(timeline, snapshot, ctx)
+                        _append_outline(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                 if "_width" in entry and not suppressed:
                     # The bend that shows its width and its place only exists after the feature.
@@ -748,7 +807,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_merge" in entry:
                     snapshot = features.settle_merge(finished("whether its face merged"), entry, entry.pop("_merge"))
                     if snapshot:
-                        _append_sketch(timeline, snapshot, ctx)
+                        _append_outline(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                         ctx.warn(f"Info: {name}: the face it moves merges with another one, so it is exported as "
                                  "an extrude of that face")
@@ -829,7 +888,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 if "_arc_split" in entry:
                     snapshot = features.settle_split_arc(finished("the pieces it made"), entry)
                     if snapshot:
-                        _append_sketch(timeline, snapshot, ctx)
+                        _append_outline(timeline, snapshot, ctx)
                         ctx.sketch_entries[snapshot["id"]] = snapshot
                 if "_scale" in entry:
                     features.settle_scale(finished("the bodies it scaled"), entry)
@@ -923,7 +982,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     entry["result_bodies"] = features.split_result_bodies(finished("the bodies it makes"))
                 # A step shared between parts may have its faces in another component than its sketch.
                 if (ftype == "ExtrudeFeature" and i in troubles and not suppressed and not read_only
-                        and share is None and ctx.home is None):
+                        and not lost and not uncomputed_try and share is None and ctx.home is None):
                     row = next(iter(entry.get("_path_sketches", [])), None) or ctx.sketch_entries.get(entry.get("sketch"))
                     if row and features.side_without_curve(finished("the faces it made"), entry, row):
                         raise _lost_profile(troubles[i])
@@ -975,7 +1034,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     and _roll(tl, tobj, False, marker)):
                 # Fusion states a feature's health where it is computed, not before it.
                 problem = _fusion_problem(tobj)
-                if problem:
+                if problem and problem not in reason:
                     reason += f"; {problem}. Repair it in Fusion and export again to keep this step"
             entry["reason"] = (reason if reason.startswith(lead) else lead + reason) + starts.standing(share)
             refuse(tobj, entry)

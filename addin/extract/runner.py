@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import traceback
+import zipfile
 from types import SimpleNamespace
 
 from . import progress
@@ -237,7 +238,7 @@ def _save_hiding(cli, name, script, script_path, path, runner):
             hides.append({"command": "browser.visibility", "params": {
                 "paths": [[occurrence(index)] for index in visibility["placements"]], "visible": False}})
         if not hides:
-            return path, name + " built it."
+            return path, _built(name, path)
         with open(path, "rb") as source:
             shown = source.read()
         # Saved under the same name, because SolidCraft names the design after its file.
@@ -251,7 +252,24 @@ def _save_hiding(cli, name, script, script_path, path, runner):
         failed, why = True, [str(error)]
     if failed:
         return path, name + " built it, but parts that are hidden in Fusion are shown: " + (why[0] if why else "it gave no reason")
-    return path, name + " built it."
+    return path, _built(name, path)
+
+
+MANY_STEPS = 400  # from here on, older SolidCraft versions can't read the names of picked faces and edges
+
+
+def _built(name, path):
+    """The sentence for a saved design. One with many steps loses steps in a SolidCraft older than the one that saved it."""
+    said = name + " built it."
+    try:
+        with zipfile.ZipFile(path) as design:
+            steps = len(json.loads(design.read("document.json"))["features"])
+    except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+        return said
+    if steps < MANY_STEPS:
+        return said
+    return said + (f" The design has {steps:,} steps in SolidCraft. With {MANY_STEPS} or more, open it only in the version "
+                   "that saved it or a newer one: an older one can lose steps.")
 
 
 def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.which, installed=None):
@@ -284,12 +302,12 @@ def save_design(script_path, runner=subprocess.run, environ=None, which=shutil.w
         if supports_paths:
             return _save_hiding(cli, name, script, script_path, path, runner)
         if _take_checked(cli, script_path, path, script.get("commands")):
-            return path, name + " built it."
+            return path, _built(name, path)
         done = _run([cli, "run", script_path, "--save", path, "--quiet"], runner, folder)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         return None, name + " could not apply visibility: %s. Export again after checking SolidCraft." % error
     if done.returncode == 0 and os.path.isfile(path):
-        return path, name + " built it."
+        return path, _built(name, path)
     why = (done.stderr or "").strip().splitlines()
     return None, name + " could not build the design: " + (why[-1] if why else "it gave no reason")
 
@@ -310,7 +328,27 @@ def _run(args, runner, cwd=None):
 # The program's sentence that nothing was compared starts with this.
 NOT_CHECKED = "The steps weren't checked against Fusion"
 # What `complete` exits with: every body matches, some differ, or nothing could be compared.
-_COMPLETE_RESULTS = {0: True, 1: False, 3: None}
+_COMPLETE_RESULTS = {0: True, 1: False, 3: None, 4: True}
+# Its 4 means that nothing is wrong, but some finished shapes from Fusion differ slightly. Each has a warning with this.
+DIFFERS_SLIGHTLY = " micrometers over"
+
+
+def slightly_different(model):
+    """How many bodies of the design differ slightly: they count neither as matching nor as wrong."""
+    documents = (model.get("assembly") or {}).get("documents", {}).values()
+    return len({note for part in (model, *documents) for note in part.get("warnings", []) if DIFFERS_SLIGHTLY in note})
+
+
+def check_sentence(result, model):
+    """What the export says about the comparison with Fusion, or None when there was none."""
+    if result["validated"] is None:
+        return None
+    if result["validated"] is False:
+        return "SolidCraft rebuilt the script and the bodies do NOT match."
+    count = slightly_different(model)
+    if not count:
+        return "SolidCraft rebuilt the script and the bodies match."
+    return f"SolidCraft rebuilt the script and no body is wrong, but {count} finished {'shape' if count == 1 else 'shapes'} from Fusion {'differs' if count == 1 else 'differ'} slightly. The list names {'it' if count == 1 else 'them'}."
 
 
 def _say(result, stderr):
@@ -376,7 +414,7 @@ def _export_files(model, script_path, runner=subprocess.run, environ=None, which
     if not program:
         result["messages"].append(
             "The model was written, but dutchman-export-fusion was not found, so no SolidCraft script was made. "
-            "Run dutchman-export-fusion install-addin from the downloaded folder, then restart the add-in."
+            "Reinstall the add-in through Dutchman, or run dutchman-export-fusion install-addin from the downloaded folder, then restart Fusion."
         )
         return result
 
@@ -1229,11 +1267,16 @@ def export_summary(model):
                 infos.add((group, note))
             elif as_stored:
                 stored.add(identity)
+            elif DIFFERS_SLIGHTLY in note:
+                pass  # nothing is skipped, and it has a count of its own
             else:
                 skipped.add(identity)
     skipped -= stored
+    slight = slightly_different(model)
     lines = [f"{len(documents)} components exported, {len(skipped)} items skipped, "
              f"{len(stored)} kept as stored geometry, {len(infos)} Info notices"]
+    if slight:
+        lines[0] += f", {slight} finished {'shape' if slight == 1 else 'shapes'} that {'differs' if slight == 1 else 'differ'} slightly"
     for name, notes in groups:
         lines.append(f"\n{name}:")
         lines.extend("  " + note for note in notes)
@@ -1246,15 +1289,15 @@ SUMMARY_LINES_SHOWN = 25
 COPY_QUESTION = "Copy the full list? Choose Yes to copy it, No to close."
 
 
-def summary_box_text(lines, summary, shown=SUMMARY_LINES_SHOWN):
-    """The message-box text: the question first, so a long list can't push it out of
-    sight, then the result lines, then at most `shown` lines of the list."""
+def summary_box_text(lines, summary, shown=SUMMARY_LINES_SHOWN, notice=None):
+    """Keep an optional release notice and the copy question above the result lines
+    and at most `shown` summary lines, so a long list cannot hide either."""
     rows = summary.splitlines()
     kept = rows[:shown]
     if len(rows) > shown:
         cut = len(rows) - shown
         kept.append(f"... {cut} more line{'s' if cut != 1 else ''} not shown here; Yes copies the full list.")
-    return "\n".join([COPY_QUESTION, ""] + list(lines) + kept)
+    return "\n".join(([notice, ""] if notice else []) + [COPY_QUESTION, ""] + list(lines) + kept)
 
 
 def _copy_windows(text):

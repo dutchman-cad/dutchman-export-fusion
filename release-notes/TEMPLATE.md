@@ -11,4 +11,4 @@ If macOS says "Install.command" Not Opened, open **System Settings > Privacy & S
 - Windows (PowerShell): `.\bin\dutchman-export-fusion.exe install-addin`
 - Mac (Terminal): `bash Install.command`
 
-In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
+In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and turn on **Run**.

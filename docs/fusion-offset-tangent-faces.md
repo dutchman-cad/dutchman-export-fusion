@@ -48,6 +48,36 @@ A complete match still takes the proven selection without a trial. A step whose
 picked faces or finite signed distance can't be read keeps its previous refusal;
 this fallback doesn't infer missing picks or distances.
 
+## Complete readings when a narrow face disappears
+
+If the strict matcher cannot prove the move, one body's saved surfaces can also
+be read one to one, excluding the consumed trims. A cylinder's radius must stay
+the same or change by the signed offset. A torus's tube radius has the same two
+choices. A torus with a different ring radius must still fit its coaxial cylinder
+and its tangent plane before and after the move. A traveling cylinder must keep
+two independent tangent contacts. These contacts must involve already explained
+neighbors, with at least one driven by the offset. Traveling rounds cannot
+explain one another in a circle without a moving support.
+
+Every new face must have exactly one old image, and every old face without an
+image must be explained. A lost face must lie wholly in an advancing plane's
+swept slab, or in a gap whose two boundaries move toward each other far enough
+to use up its old width. Its surviving neighbors must meet afterward. Box
+projections bound the whole trim, rather than measuring only its sample point.
+Several narrow trims can be consumed, but one unexplained trim refuses this
+additional reading. Surviving split and merged trims still use the older matcher.
+
+This search handles at most 200 old faces and visits at most 4,096 partial
+correspondences. It retains at most two complete readings; a third reading or an
+exhausted search budget refuses this fallback instead of choosing a result by
+search order. The picks remain first. Only normal offsets are added to the
+selection; rounds that keep their radii follow their supports. A changed torus
+tube is selected, while a change to its ring radius alone follows the cylinder.
+Each complete reading is only a trial through the same rebuild comparison as the
+other tangent readings. It adds no face deletion or guessed healing command.
+Whether the modeling kernel can actually consume the face is left to that
+comparison, and a failed rebuild retains the refusal.
+
 ## Property reads and limits
 
 The matcher uses only the snapshots already needed by the old body fallback. It
@@ -61,8 +91,8 @@ the guarded snapshot block. A property failure costs this step, not the export.
 The 500-face stand-in test also bounds the number of surface comparisons.
 
 The equal-count matcher and the point-containment proof remain in place. Complex
-splits onto different surfaces, several consumed slab trims, several uncertain patches, general curved-surface
-travel, offsets past a circular wall's axis, and dense overlapping trims are not
+splits onto different surfaces, several uncertain patches, general curved-surface
+travel outside the supported contacts, offsets past a circular wall's axis, and dense overlapping trims are not
 newly proven. Linked designs retain the refusal because their timeline is not
 rolled.
 
@@ -79,3 +109,11 @@ the whole ambiguous chain when offered, and only a matching rebuilt part keeps
 it. Verify the added key-read
 count and that the timeline marker takes the same path. No new API names are
 used; all surface and key properties already occur in the reader.
+
+Also check a rounded rim meeting a shallow groove. Do it once with a gap that
+survives, and once with one or two narrow walls consumed. Check traveling cylinders at slanted
+corners and a torus following its moved cylinder without changing tube radius.
+Check changed ring and tube radii separately. Confirm that an unexplained lost
+face still refuses the new reading and that two complete readings are tried
+separately. In particular, verify whether the offset command can consume each
+trim by itself; the snapshot match does not establish kernel healing support.

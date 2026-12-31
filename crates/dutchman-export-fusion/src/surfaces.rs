@@ -225,15 +225,12 @@ fn add_notes(model: &mut Value, notes: &[String]) {
 /// Try each stored surface body in SolidCraft and leave out the ones it can't read. Without a
 /// SolidCraft to ask, nothing changes.
 pub fn drop_unreadable(model: &mut Value, cli: &str) -> Result<(), String> {
-    let folder = std::env::temp_dir().join(format!("dutchman-surfaces-{}", std::process::id()));
-    std::fs::create_dir_all(&folder)
-        .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    let folder = runs::Folder::new("surfaces")?;
     drop_refused(
         model,
-        |file, bodies| try_file(&folder, cli, file, bodies),
-        |text| try_surface(&folder, cli, text),
+        |file, bodies| try_file(folder.path(), cli, file, bodies),
+        |text| try_surface(folder.path(), cli, text),
     );
-    let _ = std::fs::remove_dir_all(&folder);
     Ok(())
 }
 
@@ -334,6 +331,19 @@ mod tests {
 
     fn body(name: &str, text: &str) -> Value {
         json!({"name": name, "step_text": text})
+    }
+
+    #[test]
+    fn something_left_in_the_temporary_folder_stops_no_export() {
+        // The name that earlier versions gave their folder, here taken by something else.
+        let left = std::env::temp_dir().join(format!("dutchman-surfaces-{}", std::process::id()));
+        std::fs::write(&left, "left behind").unwrap();
+        let mut model = json!({"timeline": []});
+        let done = drop_unreadable(&mut model, "no-such-solidcraft");
+        let kept = std::fs::read_to_string(&left).unwrap_or_default();
+        let _ = std::fs::remove_file(&left);
+        assert_eq!(done, Ok(()));
+        assert_eq!(kept, "left behind");
     }
 
     #[test]

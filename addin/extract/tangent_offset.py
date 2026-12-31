@@ -202,7 +202,7 @@ def _body(was, now, distance, picks, tangent):
     return (components, old, new, index), None, unmatched
 
 
-def match(before, after, distance, picked, tangent):
+def _match(before, after, distance, picked, tangent):
     """(proven selection or None, named trial selections, unmatched count).
 
     Every supplied snapshot was already read for the old fallback. This function
@@ -270,3 +270,214 @@ def match(before, after, distance, picked, tangent):
             selections.append(set(selection))
             ways.append((label, why, points(selection)))
     return None, ways if 2 <= len(ways) <= 3 else [], unmatched
+
+
+def _round_radius(face):
+    return face.minor if face.kind == "Torus" else face.radius
+
+
+def _round_image(a, b, distance):
+    """Possible round travel; its neighbors must still determine the whole move."""
+    if (a.kind != b.kind or a.kind not in ("Cylinder", "Torus")
+            or not fm._parallel(a.axis, b.axis) or a.sense != b.sense):
+        return False
+    old, new = _round_radius(a), _round_radius(b)
+    return new > fm._LENGTH and any(abs(new - old - step) <= fm._LENGTH
+                                   for step in (0, a.sense * distance))
+
+
+def _contact(round_face, support):
+    """A signed tangency constraint, including which side of the support it uses."""
+    if support.kind == "Plane":
+        cosine = geometry.dot(round_face.axis, support.normal)
+        if round_face.kind == "Cylinder" and abs(cosine) > fm._TURN:
+            return None
+        if round_face.kind == "Torus" and abs(cosine) < 1 - fm._TURN:
+            return None
+        radius = round_face.radius if round_face.kind == "Cylinder" else round_face.minor
+        gap = geometry.dot(support.normal, round_face.origin) - support.level
+        if abs(abs(gap) - radius) <= fm._LENGTH:
+            return ("plane", 1 if gap > 0 else -1), support.normal
+    if support.kind == "Cylinder" and fm._parallel(round_face.axis, support.axis):
+        radial = fm._across(fm._sub(round_face.origin, support.origin), support.axis)
+        gap = fm._length(radial)
+        if round_face.kind == "Torus":
+            if gap > fm._LENGTH:
+                return None
+            for side in (-1, 1):
+                if abs(support.radius - round_face.radius - side * round_face.minor) <= fm._LENGTH:
+                    return ("ring", side), support.axis
+        elif gap > fm._LENGTH:
+            for side in (-1, 1):
+                if abs(gap - abs(support.radius + side * round_face.radius)) <= fm._LENGTH:
+                    return ("circle", side), [v / gap for v in radial]
+    return None
+
+
+def _follows(i, was, now, mapping, resolved, moved):
+    """Two independent old contacts must survive on already explained neighbors.
+
+    Resolving outwards from direct offsets prevents a pair of traveling rounds
+    from explaining one another without an offset to drive them.
+    """
+    a, b = was.faces[i], now.faces[mapping[i]]
+    contacts, driven = [], False
+    for k in sorted(a.beside & resolved):
+        if mapping[k] not in b.beside:
+            continue
+        one = _contact(a, was.faces[k])
+        two = _contact(b, now.faces[mapping[k]])
+        if one and two and one[0] == two[0] and geometry.dot(one[1], two[1]) > fm._TURN:
+            contacts.append(one)
+            driven |= k in moved
+    if not driven:
+        return False
+    if a.kind == "Torus":
+        return any(tag[0] == "ring" for tag, _ in contacts) and any(
+            tag[0] == "plane" for tag, _ in contacts)
+    return any(fm._length(fm._cross(u, v)) > fm._TURN
+               for n, (_, u) in enumerate(contacts) for _, v in contacts[n + 1:])
+
+
+def _levels(box, direction):
+    values = [geometry.dot(direction, corner) for corner in product(*zip(*box))]
+    return min(values), max(values)
+
+
+def _swept_between(i, was, now, mapping, moved):
+    """A lost trim must fit in a closing gap between surviving neighbors.
+
+    A picked plane can also sweep a shallow groove cap completely away. In
+    that case its two surviving neighbors must meet after the sweep. This is
+    a trial, not a claim that a kernel can remove the cap on its own.
+    """
+    face = was.faces[i]
+    neighbors = sorted(face.beside & mapping.keys())
+    for p in neighbors:
+        a, b = was.faces[p], now.faces[mapping[p]]
+        if a.kind != "Plane" or p not in moved:
+            continue
+        step = b.level - a.level
+        if abs(step) <= fm._LENGTH:
+            continue
+        direction = [v * (1 if step > 0 else -1) for v in a.normal]
+        start, finish = (a.level, b.level) if step > 0 else (-a.level, -b.level)
+        low, high = _levels(face.box, direction)
+        for q in neighbors:
+            if q == p or mapping[q] not in b.beside:
+                continue
+            other, later = was.faces[q], now.faces[mapping[q]]
+            # The whole old trim is within the advancing plane's swept slab.
+            if low >= start - fm._LENGTH and high <= finish + fm._LENGTH:
+                return True
+            # Or two boundaries close the gap together. Boxes give conservative
+            # bounds; tilted or overlapping envelopes are deliberately refused.
+            far, _ = _levels(other.box, direction)
+            end, _ = _levels(later.box, direction)
+            if (q in moved and far > start + fm._LENGTH and far > end + fm._LENGTH
+                    and low >= start - fm._LENGTH and high <= far + fm._LENGTH
+                    and finish >= end - fm._LENGTH):
+                return True
+    return False
+
+
+def _consumption_readings(was, now, distance, picks, tangent):
+    """At most two complete one-to-one readings of a part that loses small trims.
+
+    No face ids, centroid distances, or search order decide an image. A third
+    reading or an exhausted search budget refuses this additional fallback.
+    Split and merged surviving faces belong to the older matcher instead.
+    """
+    if len(was.faces) > fm._MOST or not 0 < len(was.faces) - len(now.faces) <= fm._MOST:
+        return []
+    edges = {}
+    for i, a in enumerate(was.faces):
+        pairs = []
+        for j, b in enumerate(now.faces):
+            if fm._same_surface(a, b) and _local(a, b, False, distance):
+                pairs.append((j, "stay"))
+            elif i in picks | tangent and fm._reaches(a, b, distance) and _local(a, b, True, distance):
+                pairs.append((j, "offset"))
+            elif _round_image(a, b, distance):
+                pairs.append((j, "follow"))
+        if len(pairs) > fm._MOST:
+            return []
+        edges[i] = pairs
+    missing = {i for i, pairs in edges.items() if not pairs}
+    if (len(missing) != len(was.faces) - len(now.faces) or missing & picks
+            or not missing):
+        return []
+    todo = sorted(set(edges) - missing, key=lambda i: (len(edges[i]), i))
+    readings, budget = [], [4096]
+
+    def check(mapping, kinds):
+        resolved = {i for i in mapping if kinds[i] != "follow"}
+        pending = set(mapping) - resolved
+        moved = {i for i in mapping if kinds[i] == "offset"}
+        if not picks <= moved:
+            return
+        while pending:
+            ready = {i for i in pending if _follows(i, was, now, mapping, resolved, moved)}
+            if not ready:
+                return
+            resolved |= ready
+            moved |= ready
+            pending -= ready
+        if len(moved | missing) > fm._MOST:
+            return
+        if not all(_swept_between(i, was, now, mapping, moved) for i in missing):
+            return
+        near = moved | missing | {k for i in moved | missing for k in was.faces[i].beside}
+        for i, j in mapping.items():
+            a, b = was.faces[i], now.faces[j]
+            if i not in near and (abs(a.area - b.area) > fm._SHARE * a.area
+                                  or not fm._near(a.box[0], b.box[0]) or not fm._near(a.box[1], b.box[1])
+                                  or {mapping[k] for k in a.beside if k in mapping} != b.beside):
+                return
+        # Only actual normal offsets are selected. Rounds that retain their
+        # radii travel with their supports; explicitly offsetting them changes
+        # the tube radius instead. A changed section radius must be selected.
+        selection = picks | {i for i in mapping if kinds[i] == "offset" or (
+            kinds[i] == "follow" and abs(_round_radius(was.faces[i])
+                                        - _round_radius(now.faces[mapping[i]])) > fm._LENGTH)}
+        readings.append(selection)
+
+    def visit(n, mapping, kinds, used):
+        budget[0] -= 1
+        if budget[0] < 0 or len(readings) > 2:
+            return
+        if n == len(todo):
+            check(mapping, kinds)
+            return
+        i = todo[n]
+        for j, kind in edges[i]:
+            if j not in used:
+                visit(n + 1, {**mapping, i: j}, {**kinds, i: kind}, used | {j})
+                if budget[0] < 0 or len(readings) > 2:
+                    return
+
+    visit(0, {}, {}, set())
+    return readings if budget[0] >= 0 and len(readings) <= 2 else []
+
+
+def match(before, after, distance, picked, tangent):
+    """Preserve strict proofs, then try complete readings of consumed trims."""
+    try:
+        proven, ways, unmatched = _match(before, after, distance, picked, tangent)
+    except Unsupported:
+        proven, ways, unmatched = None, [], None
+    if proven is not None or tangent is None or set(before) != set(after) or len(before) != 1:
+        return proven, ways, unmatched
+    name = next(iter(before))
+    was, now = before[name], after[name]
+    if any(body != name or key not in was.keys for body, key in [*picked, *tangent]):
+        return proven, ways, unmatched
+    picks = {was.keys[key] for _, key in picked}
+    neighbors = {was.keys[key] for _, key in tangent}
+    readings = _consumption_readings(was, now, distance, picks, neighbors)
+    if readings:
+        chosen = [was.keys[key] for _, key in picked]
+        ways += [(f"closing gap {n}", "surviving surfaces explain the rounds and consume the narrow faces",
+                  [(name, fm._mm(was.faces[i].point)) for i in chosen + sorted(selection - picks)])
+                 for n, selection in enumerate(readings, 1)]
+    return None, ways, unmatched

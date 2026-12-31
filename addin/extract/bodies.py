@@ -216,10 +216,9 @@ def _look(body, component, opacities, colors, placements, screen):
                  for shown, points in found]
         # Keep the API's face colors, including picture averages and real
         # black, when the screen file used black for pictures.
-        api_faces, _ = _face_colors(body, component, api_color, opacity, opacities, colors, placements)
-        for entry in api_faces:
-            if has_picture and entry not in faces:
-                faces.append(entry)
+        if has_picture:
+            api_faces, _ = _face_colors(body, component, api_color, opacity, opacities, colors, placements)
+            faces.extend(entry for entry in api_faces if entry not in faces)
         # A readable picture wins over the material reported by the screen
         # file. A gray fallback only fills a color that is still unknown.
         picture_note = body_texture_note(body, component, placements, colors=colors, color=api_color, include_gray=False)

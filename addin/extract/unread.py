@@ -56,6 +56,7 @@ def _differs(a, b):
 
 
 def _start_extrude(feature, tid, name, ctx, shared):
+    from . import plate_cut
     if getattr(ctx, "read_only", False):
         raise Unsupported("a linked design's timeline isn't rolled, so the faces it left can't be compared")
     if shared:
@@ -88,6 +89,7 @@ def _start_extrude(feature, tid, name, ctx, shared):
             "profiles": [], "operation": operation, "taper_deg": 0.0, "start_offset_mm": 0.0,
             "extent": geometry.extrude_extent("one_side", distance or 1.0), "body_name": None, "targets": [],
             "_lost_profile": {"before": _measured(feature.parentComponent), "distance": distance,
+                              "faces_before": plate_cut.before(feature.parentComponent) if operation == "cut" else {},
                               "levels": _levels(feature.parentComponent), "ctx": ctx, "trial": trial,
                               "taper": taper, "reason": reason}}
 
@@ -128,6 +130,8 @@ def _settle_extrude(feature, entry, state):
         entry["operation"] = "new"
     name = _changed_body(entry["operation"], before, after)
     faces = items(getattr(feature, "endFaces", None))
+    if state.get("plate_only") and (not cuts or faces or state.get("taper") or not state["levels"].get(name)):
+        raise Unsupported("its side faces don't show a closed start outline")
     if state.get("trial") and faces:
         try:
             measured = _parallel_distance(feature, state)
@@ -139,7 +143,16 @@ def _settle_extrude(feature, entry, state):
     if state.get("trial") or not faces:
         reason = state["reason"] if state.get("trial") else "it left no end face"
         try:
-            _side_profile(feature, entry, state)
+            if cuts and not faces and not state.get("taper") and state["levels"].get(name):
+                from . import plate_cut
+                try:
+                    plate_cut.profile(feature, entry, state, name)
+                except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+                    if state.get("plate_only"):
+                        raise
+                    _side_profile(feature, entry, state)  # as for a cut that isn't through a plate
+            else:
+                _side_profile(feature, entry, state)
         except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
             # A failed guess never replaces the original refusal.
             raise Unsupported(reason) from None
