@@ -1302,7 +1302,8 @@ fn noted(warnings: &[Value], failures: &[Failure], part: &str) -> Value {
             json!(format!("{lead}{}{rest}", why(at)))
         })
         .collect();
-    if !told {
+    // A version with fixed changes comes first without anything that SolidCraft refused.
+    if !told && !failures.is_empty() {
         // The part begins behind a later step, and the note about that one has its own reason.
         notes.push(json!(format!(
             "{part}: {}; that step is part of the stored geometry",
@@ -2104,6 +2105,12 @@ mod tests {
             "Block: SolidCraft refused Offset1: no; that step is part of the stored geometry"
         );
     }
+    #[test]
+    fn a_version_without_a_failure_says_nothing_about_one() {
+        let said = [json!("Info: Block: read")];
+        assert_eq!(noted(&said, &[], "Block"), json!(said));
+    }
+
     #[test]
     fn every_started_way_ends_once_in_the_check() {
         for ending in ["kept", "refused", "not reached", "exception"] {
