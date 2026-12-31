@@ -300,6 +300,10 @@ def _replace_inputs(entry, names):
         split["tool"] = names.get(split["tool"], split["tool"])
 
 
+# How many steps of a part can be fixed changes. Each costs the converter several builds.
+MOST_FIXED = 8
+
+
 class StartShapes:
     """Follows the bodies of one part along its timeline."""
 
@@ -321,6 +325,8 @@ class StartShapes:
         self.lent = set()    # names given to stored tools of other components
         self.notes = []
         self.cut = None      # the last step that can't be exported, when the part is cut behind it
+        self.changes = []    # every such step, for the version of the part that keeps the steps before it
+        self.fixed = None    # that version's rows, once they are read
         self.stopped = None  # (name, reason) of the last such step, also when nothing after it is left
         self.body_reads = {}  # on-demand before/after readings, including failures, by maker id
         self.body_aliases = {}  # a later Fusion name -> the name already given to the exported maker
@@ -525,11 +531,14 @@ class StartShapes:
         return entry["kind"] == "hole" or (_operation(entry) in ("cut", "intersect")
                                            and entry["kind"] not in ("combine", "thicken"))
 
-    def cut_after(self, tobj, tid, name, reason, row):
-        """Begin again behind a step that can't be exported. Its rows end before index `row`."""
+    def cut_after(self, tobj, tid, name, reason, row, last=None):
+        """Begin again behind a step that can't be exported. Its rows end before index `row`, and `last`
+        is the row there, None when the part has no row yet."""
         self.stopped = (name, reason)
         self.cut = SimpleNamespace(tobj=tobj, tid=tid, name=name, reason=reason, row=row,
                                    names=None, start=None, why=None, place=self.ctx.place)
+        self.cut.last = last
+        self.changes.append(self.cut)
         self.rows, self.made, self.stored, self.notes = [], set(), set(), []
         self.body_aliases = {}
 
@@ -633,6 +642,58 @@ class StartShapes:
                                              ("after", self.cut.place))
         except Exception as exc:
             self.cut.why = str(exc) or type(exc).__name__
+
+    def _bodies_after(self, change):
+        """The finished bodies just after a step that can't be exported, in the form of a stored shape."""
+        cut, self.cut = self.cut, change
+        try:
+            present, _ = self._bodies_at_cut()
+            return self._store(present, change.tid + "_fixed", change.name, ("after", change.place)) if present else {
+                "id": change.tid + "_fixed", "name": change.name, "suppressed": False, "step_bodies": []}
+        finally:
+            self.cut = cut
+
+    def store_changes(self, timeline):
+        """Read the version of the part that keeps the steps before those that can't be exported. Each of
+        these is a row there with the finished bodies after it, which the converter turns into a fixed
+        change. The part has no such version when no step stands before the last of them."""
+        self.fixed = None
+        if self.read_only or self.component is None or not self.changes or (self.cut and self.cut.why):
+            return
+        places = {id(row): at for at, row in enumerate(timeline)}
+        ends = [None if change.last is None else places.get(id(change.last)) for change in self.changes]
+        if any(change.last is not None and end is None for change, end in zip(self.changes, ends)):
+            return  # a row that a later step took away
+        ends = [-1 if end is None else end for end in ends]
+        if not any(map(_changes_body, (row for row in timeline[:ends[-1] + 1] if row["kind"] != "unsupported"))):
+            return
+        first = max(0, len(self.changes) - MOST_FIXED)
+        rows, begin = [], 0
+        try:
+            for change, end in list(zip(self.changes, ends))[first:]:
+                own = end >= 0 and timeline[end]["kind"] == "unsupported" and timeline[end]["id"] == change.tid
+                rows += timeline[begin:end + (0 if own else 1)]
+                rows.append({**self._bodies_after(change), "kind": "fixed_change", "reason": change.reason})
+                begin = end + 1
+        except Exception as exc:
+            owner = getattr(self.component, "name", "Component")
+            self.ctx.warn(f"Info: {owner}/{change.name}: the steps before it couldn't be kept: "
+                          f"{str(exc) or type(exc).__name__}")
+            return
+        rows += timeline[begin:]
+        if first:  # only the last ones are fixed changes; the part begins behind the one before them
+            before = self.changes[first - 1]
+            at = next(at for at, row in enumerate(rows) if row is timeline[ends[first - 1]]) if ends[first - 1] >= 0 else -1
+            try:
+                start = {**self._bodies_after(before), "id": before.tid + "_start", "kind": "base_step",
+                         "name": before.name + " start"}
+            except Exception:
+                return
+            sketches = [row for row in rows[:at + 1] if _sketch_ids(row)]
+            rows = sketches + ([start] if start["step_bodies"] else []) + rows[at + 1:]
+        if any(row["kind"] == "unsupported" and not row.get("suppressed") for row in rows):
+            return
+        self.fixed = rows
 
     def after_cut(self, timeline):
         """The rows of the part from the cut on, with the earlier sketches they use, or None when

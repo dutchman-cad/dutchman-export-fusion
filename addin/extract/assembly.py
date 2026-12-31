@@ -398,6 +398,11 @@ def extract_assembly(app, design, later=None, again=None):
     def drop_moved_out(source, part, component, owned, marked=None, read=None, host=None):
         """Take out of a part's result the bodies its steps make that now stand in another component,
         which exports them. A part that keeps nothing of its own loses its steps instead."""
+        fixed = part.get('fixed')
+        if fixed:
+            drop_moved_out(source, fixed, component, owned, marked, read, host)
+            if not any(item['kind'] == 'fixed_change' for item in fixed['timeline']):
+                del part['fixed']  # it lost its steps
         steps = part['timeline']
         if (all(item.get('kind') in STORED_ONLY for item in steps)
                 or not (items(getattr(component, 'bRepBodies', None))

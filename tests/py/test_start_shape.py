@@ -858,6 +858,66 @@ def test_a_shape_that_cannot_be_stored_at_the_cut_keeps_the_finished_shape():
                           f'Plate/Odd1: {REASON}; kept as stored geometry']
 
 
+# A refused step as a fixed change: a second version of the part keeps the steps before it.
+
+def fixed(part):
+    return [(row['kind'], row['name']) for row in part['fixed']['timeline'] if not row['kind'].startswith('sketch')]
+
+
+def shapes(part, change):
+    """The volumes in a fixed change. A shape that the part has already is only named there."""
+    known = {row['id']: row for row in [*part['timeline'], part.get('stored') or {'id': None}]}
+    return [(body['name'], dict(volumes(known[body['same_as']['row']]))[body['same_as']['body']]
+             if 'same_as' in body else volumes({'step_bodies': [body]})[0][1]) for body in change['step_bodies']]
+
+
+def test_the_steps_before_a_refused_one_stay_in_a_version_with_a_fixed_change():
+    part = exported(boxed(grow(2), odd(Body1=3), grow(4, 'Offset2'))[0])
+    # The part itself is as it was: the shape behind the refused step, and the steps after that.
+    assert rows(part) == [('base_step', 'Odd1 start'), ('offset_faces', 'Offset2')]
+    assert fixed(part) == [('extrude', 'Own'), ('offset_faces', 'Offset1'), ('fixed_change', 'Odd1'),
+                           ('offset_faces', 'Offset2')]
+    change = next(row for row in part['fixed']['timeline'] if row['kind'] == 'fixed_change')
+    assert shapes(part, change) == [('Body1', '3')]  # as it is just after the refused step
+    assert REASON in change['reason']
+    assert not any('kept as stored geometry' in note for note in part['fixed']['warnings'])
+
+
+def test_a_refused_last_step_no_longer_costs_every_step():
+    part = exported(boxed(grow(2), odd(Body1=3))[0])
+    finished_rows = [row for row in part['timeline'] if row['kind'] != 'base_step']
+    assert finished_rows == []
+    assert fixed(part) == [('extrude', 'Own'), ('offset_faces', 'Offset1'), ('fixed_change', 'Odd1')]
+
+
+def test_each_refused_step_is_a_fixed_change_with_its_own_shape():
+    part = exported(boxed(odd(Body1=2), grow(3), odd('Odd2', Body1=4), grow(5, 'Offset2'))[0])
+    assert fixed(part) == [('extrude', 'Own'), ('fixed_change', 'Odd1'), ('offset_faces', 'Offset1'),
+                           ('fixed_change', 'Odd2'), ('offset_faces', 'Offset2')]
+    assert [shapes(part, row) for row in part['fixed']['timeline'] if row['kind'] == 'fixed_change'] == [
+        [('Body1', '2')], [('Body1', '4')]]
+
+
+def test_only_the_last_refused_steps_are_fixed_changes(monkeypatch):
+    monkeypatch.setattr('extract.start_shape.MOST_FIXED', 1)
+    part = exported(boxed(odd(Body1=2), grow(3), odd('Odd2', Body1=4), grow(5, 'Offset2'))[0])
+    assert fixed(part) == [('base_step', 'Odd1 start'), ('offset_faces', 'Offset1'), ('fixed_change', 'Odd2'),
+                           ('offset_faces', 'Offset2')]
+
+
+def test_a_part_has_no_fixed_change_when_nothing_stands_before_it():
+    assert 'fixed' not in exported(plate(odd(Body1=2), grow(3)))
+    assert 'fixed' not in exported(boxed(grow(2), grow(3, 'Offset2'))[0])
+
+
+def test_a_body_that_the_refused_step_removes_or_makes_shows_in_its_shape():
+    part = exported(boxed(odd(Body1=None, Body2=7))[0])
+    change = next(row for row in part['fixed']['timeline'] if row['kind'] == 'fixed_change')
+    assert [body['name'] for body in change['step_bodies']] == ['Body2']
+    # The finished part has the same shape, so the text is there only once.
+    assert change['step_bodies'][0]['same_as'] == {'row': part['timeline'][0]['id'], 'body': 'Body2'}
+
+
 # SolidCraft can refuse a step that the exporter wrote, so the part is read again from behind it.
 
 class Counted:
@@ -1478,6 +1538,7 @@ def test_a_refused_step_in_the_middle_gives_the_steps_behind_it_back(looked):
     first, second = converter.models
     for part in second['assembly']['documents'].values():
         part.pop('other', None)
+        part.pop('fixed', None)  # the refused fillet as a fixed change
     for each in (first, second):
         for part in each['assembly']['documents'].values():
             part.pop('tries', None)

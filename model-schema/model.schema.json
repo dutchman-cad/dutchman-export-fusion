@@ -237,6 +237,9 @@
       "items": {
         "$ref": "#/$defs/tryRecord"
       }
+    },
+    "fixed": {
+      "$ref": "#/$defs/fixed"
     }
   },
   "additionalProperties": true,
@@ -4361,6 +4364,124 @@
           }
         }
       ]
+    },
+    "fixedChange": {
+      "type": "object",
+      "description": "A step that can't be exported, in the version of the part that keeps the steps before it. The converter writes it as a stored piece to cut away and one to join on, and never counts it as an editable step.",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "suppressed",
+        "reason",
+        "step_bodies"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "fixed_change"
+        },
+        "suppressed": {
+          "const": false
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the step can't be exported."
+        },
+        "step_bodies": {
+          "type": "array",
+          "description": "The finished shape of every body of the part just after the step, like those of a base_step. A body that isn't here was removed by the step.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "step_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "same_as": {
+                "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
+                "type": "object",
+                "required": [
+                  "row",
+                  "body"
+                ],
+                "properties": {
+                  "row": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "step_text"
+                ]
+              },
+              {
+                "required": [
+                  "same_as"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "fixed": {
+      "type": "object",
+      "description": "The part with all its steps, also those before one that can't be exported. The converter takes it in place of the part's own steps when it keeps more of them editable and every body matches Fusion's.",
+      "required": [
+        "timeline",
+        "warnings"
+      ],
+      "properties": {
+        "timeline": {
+          "type": "array",
+          "description": "Like the timeline of a version, with a fixed_change row for each step that can't be exported.",
+          "contains": {
+            "$ref": "#/$defs/fixedChange"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/timelineItem"
+              },
+              {
+                "$ref": "#/$defs/sharedBaseStep"
+              },
+              {
+                "$ref": "#/$defs/fixedChange"
+              }
+            ]
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "All warnings of the part when this version is used.",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

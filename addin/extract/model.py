@@ -1,5 +1,6 @@
 """Walks the timeline and builds the neutral model."""
 
+import copy
 import os
 import re
 
@@ -311,7 +312,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         n, first, ctx.place = mark.number, mark.index, mark.place
         starts.lent |= mark.lent
         reason = f"{mark.ftype} {mark.name}: {versions.WITHOUT}" + starts.standing(starts.shared.get(id(mark.tobj)))
-        starts.cut_after(mark.tobj, f"t{n}", mark.name, reason, len(timeline))
+        starts.cut_after(mark.tobj, f"t{n}", mark.name, reason, len(timeline), timeline[-1] if timeline else None)
 
     def refuse(tobj, entry):
         """Add a step that can't be exported. The steps after it go on from the shape it leaves."""
@@ -329,7 +330,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         if read_only:
             refused = True
         else:
-            starts.cut_after(tobj, entry["id"], entry["name"], entry["reason"], len(timeline))
+            starts.cut_after(tobj, entry["id"], entry["name"], entry["reason"], len(timeline), entry)
             refused = False
 
     for i in range(first, tl.count):
@@ -1058,6 +1059,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         ctx.warn(f"{rolled_back} timeline features after the current timeline position are not part of the current body")
     region.drop_tiny_lines(timeline, ctx)
     starts.store_cut(timeline)
+    if mark is None:  # a later reading of the part is only for the steps behind its mark
+        starts.store_changes(timeline)
     return timeline
 
 
@@ -1134,12 +1137,17 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
     said = len(ctx.warnings)
     refused = [item for item in timeline if item.get("kind") == "unsupported"
                and not item.get("suppressed")]
+    fixed, said_before = copy.deepcopy(ctx.starts.fixed) if refused else None, len(ctx.warnings)
     after_cut = ctx.starts.after_cut(timeline) if refused else None
+    leftovers = ctx.starts.leftovers() if fixed is not None or after_cut is not None else []
+    if fixed is not None:  # its notes are those of the steps, without what the cut costs
+        fixed = {"timeline": fixed + copy.deepcopy(leftovers),
+                 "warnings": ctx.warnings[:said_before] + ctx.starts.notes}
     if after_cut is not None:
-        timeline = after_cut + ctx.starts.leftovers()
+        timeline = after_cut + leftovers
         for note in ctx.starts.notes:
             ctx.warn(note)
-    elif without:
+    elif without and not ctx.starts.fixed:
         raise features.Unsupported(ctx.starts.cut.why if ctx.starts.cut else "no step after it can be kept")
     elif refused:
         from types import SimpleNamespace
@@ -1195,6 +1203,10 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
             timeline.append(mesh)
             bodies.append({"name": mesh["body_name"], "visible": mesh["visible"], "kind": "mesh"})
     mark_hidden_sketches(timeline, ctx.sketch_owners, items(design.allComponents))
+    if fixed is not None:
+        fixed["timeline"] += [dict(row) for row in timeline if row.get("kind") == "base_mesh"]
+        mark_hidden_sketches(fixed["timeline"], ctx.sketch_owners, items(design.allComponents))
+        fixed["timeline"] = formulas.state(fixed["timeline"], ctx.still_sketches)
     try:
         document = str(app.activeDocument.name)
     except Exception:
@@ -1211,6 +1223,7 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
         "bodies": bodies,
         "surface_bodies": extract_surface_bodies(design, ctx),
         "warnings": ctx.warnings,
+        **({"fixed": fixed} if fixed is not None else {}),
     }
 
 

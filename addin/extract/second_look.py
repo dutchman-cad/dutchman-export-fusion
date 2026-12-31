@@ -284,12 +284,15 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 try_log.finish(active, "refused", found["error"])
                 said.append(found["error"])
                 break
+            fixed = found.get("fixed", {})
             for key, why in found["failed"].items():
+                if key in fixed:
+                    continue
                 reason = found.get("try_reasons", {}).get(key, why)
                 try_log.finish([record for record in active if record["part"] == key], "refused", reason)
                 names = ", ".join(ref["name"] for ref in asks[key]["without"])
                 notes.append(f"Info: {asks[key]['document']}: it couldn't be read again without {names}: {why}")
-            if not found["versions"]:
+            if not found["versions"] and not fixed:
                 continue  # another step may be left to try
             for key, version in found["versions"].items():
                 version["try_ids"] = asks[key]["try_ids"]
@@ -302,7 +305,11 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 elif not added:
                     try_log.finish([record for record in active if record["part"] == key], "refused",
                                    "the reading keeps no more steps editable")
-            if not any(more):
+            for key, version in fixed.items():
+                part = _part_of(source, key)
+                part["fixed"] = version
+                versions.share_texts(part)
+            if not any(more) and not fixed:
                 continue
             if aside is not None:
                 shutil.rmtree(aside, ignore_errors=True)

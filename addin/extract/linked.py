@@ -160,6 +160,8 @@ class Taken:
     def finish(self, part):
         """Remove the bodies of other components from the part's steps and give its own bodies their
         names. Returns why that can't be done."""
+        if part.get('fixed') and self.finish(part['fixed']):
+            del part['fixed']
         steps = part['timeline']
         if all(str(row.get('id', '')).startswith('stored') for row in steps):
             return None  # its finished shape, which holds only its own bodies

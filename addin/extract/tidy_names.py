@@ -109,7 +109,7 @@ def tidy(model):
 
 
 def _rename_part(part, new):
-    for key in ("timeline", "bodies", "surface_bodies", "stored", "other", "trial", "warnings", "tries"):
+    for key in ("timeline", "bodies", "surface_bodies", "stored", "other", "trial", "fixed", "warnings", "tries"):
         if key in part:
             part[key] = _renamed({key: part[key]}, new)[key]
 

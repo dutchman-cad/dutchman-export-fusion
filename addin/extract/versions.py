@@ -126,6 +126,8 @@ def collect(found, documents, again):
                 f"{stop.get('name', stop.get('id', 'Step'))}: {stop.get('reason', 'cannot be exported')}")
         elif not any(re.match(r"t\d+", str(row.get("id", ""))) and _changes_body(row) for row in rows):
             why = "no step after it can be kept"
+        if part and rows and part.get("fixed") and part["source"].get("document") == asked["document"]:
+            found.setdefault("fixed", {})[key] = part["fixed"]
         if why:
             found["failed"][key] = why
         else:
@@ -261,8 +263,9 @@ def of(part):
 
 
 def every(part):
-    """The part, its other versions, and its trial: whatever has a timeline and warnings."""
-    return [part, *of(part), *([part["trial"]] if part.get("trial") else [])]
+    """The part, its other versions, its trial, and the version with fixed changes: whatever has a
+    timeline and warnings."""
+    return [part, *of(part), *(part[key] for key in ("trial", "fixed") if part.get(key))]
 
 
 class Budget:
