@@ -10,10 +10,12 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const MOST: usize = 8;
-// The same upper limit as the readings under `other`. The parent conversion's remaining time
+const MOST: usize = 16;
+/// With those that SolidCraft refuses here. Each costs several builds.
+const MOST_IN_ALL: usize = 32;
+// A part with many refused steps needs several builds for each. The parent conversion's remaining time
 // still applies, and every subprocess here shares this deadline rather than getting a fresh one.
-const SECONDS: u64 = 300;
+const SECONDS: u64 = 900;
 const MARGINS: [f64; 3] = [0.237, 0.613, 1.37];
 const NO_BEFORE: &str =
     "Fusion doesn't show the bodies just before it, so nothing proves the steps up to there";
@@ -53,6 +55,8 @@ pub fn ready(document: &Value) -> bool {
 struct Lost {
     why: String,
     refused: Vec<Value>,
+    /// Whether the editable steps are at fault, not the pieces.
+    steps: bool,
 }
 
 impl From<String> for Lost {
@@ -60,6 +64,7 @@ impl From<String> for Lost {
         Self {
             why,
             refused: Vec::new(),
+            steps: false,
         }
     }
 }
@@ -472,6 +477,183 @@ fn replace(
     Ok(())
 }
 
+/// The number of the timeline step that a row belongs to, as in `t7` and `t7_2`.
+fn step_of(row: &Value) -> Option<&str> {
+    let id = row["id"].as_str()?.split('_').next()?;
+    let number = id.strip_prefix('t')?;
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
+}
+
+/// The part's finished bodies just after each of its steps, as far as the version has them.
+fn step_shapes(fixed: &Value, document: &Value) -> BTreeMap<String, Value> {
+    let mut shapes = fixed["step_shapes"].clone();
+    versions::fill_texts(&mut shapes, document, |_| true);
+    shapes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            list(row, "step_bodies")
+                .iter()
+                .all(|body| body["step_text"].is_string())
+        })
+        .filter_map(|row| Some((step_of(row)?.to_string(), row["step_bodies"].clone())))
+        .collect()
+}
+
+/// The part's finished bodies just before the row `at`, when they are known.
+fn shapes_before(rows: &[Value], at: usize, shapes: &BTreeMap<String, Value>) -> Option<Value> {
+    let is_shape = |row: &Value| row["kind"] == "base_step";
+    let changes = |row: &&Value| {
+        row["suppressed"] != true
+            && (row["kind"] == "fixed_change" || is_shape(row) || versions::is_step(row))
+    };
+    let mut before = rows[..at].iter().rev().filter(changes);
+    let Some(row) = before.next() else {
+        return Some(json!([]));
+    };
+    if row["kind"] == "fixed_change" {
+        return row.get("step_bodies").cloned();
+    }
+    // A shape that the part starts from isn't all there is, once something stands before it.
+    if is_shape(row) && !step_of(row).is_some_and(|step| shapes.contains_key(step)) {
+        return before
+            .next()
+            .is_none()
+            .then(|| row["step_bodies"].clone())
+            .filter(|_| {
+                list(row, "step_bodies")
+                    .iter()
+                    .all(|body| body["step_text"].is_string())
+            });
+    }
+    shapes.get(step_of(row)?).cloned()
+}
+
+/// What `before` of a fixed change says about these finished bodies.
+fn numbers_of(shapes: &Value, builder: &mut impl Builder) -> Option<Value> {
+    if shapes.as_array()?.is_empty() {
+        return Some(json!([]));
+    }
+    let row = json!({"kind": "base_step", "id": "shapes", "name": "Finished bodies", "suppressed": false,
+        "fixed": true, "step_bodies": shapes});
+    let built = builder.build(&[row]).ok()?;
+    Some(
+        built
+            .bodies
+            .iter()
+            .map(|(name, body)| {
+                json!({"name": name, "volume_mm3": body["volume_mm3"], "area_mm2": body["area_mm2"],
+                    "center_of_mass_mm": body["center_of_mass"]})
+            })
+            .collect(),
+    )
+}
+
+/// Make a fixed change of the editable step that spoiled the rows from `first` up to `end`: the one that
+/// SolidCraft refused, or the first one after which the bodies aren't Fusion's any more. `written` stands
+/// before them and is right. Gives whether there was one whose bodies before and after it are known.
+fn fix_step(
+    rows: &mut Vec<Value>,
+    first: usize,
+    end: usize,
+    written: &[Value],
+    shapes: &BTreeMap<String, Value>,
+    lost: &Lost,
+    builder: &mut impl Builder,
+) -> bool {
+    let changes = rows.iter().filter(|row| row["kind"] == "fixed_change");
+    if !lost.steps || shapes.is_empty() || changes.count() >= MOST_IN_ALL {
+        return false;
+    }
+    let mut steps: Vec<String> = Vec::new();
+    for row in rows[first..end].iter().filter(|row| versions::is_step(row)) {
+        if let Some(step) =
+            step_of(row).filter(|step| steps.last().map(String::as_str) != Some(*step))
+        {
+            steps.push(step.to_string());
+        }
+    }
+    let refused = lost.refused.iter().find(|step| step["name"].is_string());
+    let (step, reason) = if let Some(refused) = refused {
+        let known = json!({"id": refused["step"]});
+        let why = refused["why"].as_str().unwrap_or("it gave no reason");
+        match step_of(&known).filter(|step| steps.iter().any(|known| known == step)) {
+            Some(step) => (step.to_string(), format!("SolidCraft refused it: {why}")),
+            None => return false,
+        }
+    } else {
+        steps.retain(|step| shapes.contains_key(step));
+        // Everything before `low` is right. The rows as a whole aren't.
+        let (mut low, mut high) = (0, steps.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            let after = &shapes[&steps[middle]];
+            let until = rows[..end]
+                .iter()
+                .rposition(|row| step_of(row) == Some(&steps[middle]))
+                .unwrap_or(first);
+            let mut part = written.to_vec();
+            part.extend_from_slice(&rows[first..=until]);
+            let Some(numbers) = numbers_of(after, builder) else {
+                return false;
+            };
+            let right = if numbers == json!([]) {
+                builder
+                    .build(&part)
+                    .is_ok_and(|built| built.bodies.is_empty())
+            } else {
+                builder.proven(&part, &numbers, Some(after)).is_ok()
+            };
+            if right {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        match steps.get(low) {
+            Some(step) => (
+                step.clone(),
+                "SolidCraft gives another shape with it than Fusion".to_string(),
+            ),
+            None => return false,
+        }
+    };
+    let is_own = |row: &Value| step_of(row) == Some(&step) && versions::is_step(row);
+    let Some(at) = rows[first..end]
+        .iter()
+        .position(is_own)
+        .map(|at| first + at)
+    else {
+        return false;
+    };
+    let before = shapes_before(rows, at, shapes);
+    let (Some(after), Some(before)) = (shapes.get(&step), before) else {
+        return false;
+    };
+    let Some(numbers) = numbers_of(&before, builder) else {
+        return false;
+    };
+    let mut change = json!({"kind": "fixed_change", "id": format!("{step}_fixed"), "name": rows[at]["name"], "suppressed": false,
+        "reason": reason, "step_bodies": after, "before": numbers});
+    if !list(&change, "before").is_empty() {
+        change["before_shapes"] = before;
+    }
+    let mut at_row = first;
+    let mut taken = false;
+    while at_row < rows.len() {
+        if !is_own(&rows[at_row]) {
+            at_row += 1;
+        } else if taken {
+            rows.remove(at_row);
+        } else {
+            rows[at_row] = change.clone();
+            taken = true;
+        }
+    }
+    true
+}
+
 /// The version `fixed` of the part with pieces in the place of its fixed changes. Where that can't be done,
 /// the part begins behind that change. `refused` gets the steps that SolidCraft refused on the way.
 fn rewrite(
@@ -500,19 +682,50 @@ fn rewrite(
     let mut kept: Vec<String> = Vec::new();
     let mut begins = None;
     let mut last = DIFFERENT.to_string();
-    let rows = timeline.as_array().ok_or(DIFFERENT)?;
-    for (at, step) in rows.iter().enumerate() {
-        if !is_change(step) {
-            written.push(step.clone());
+    let mut rows = timeline.as_array().ok_or(DIFFERENT)?.clone();
+    let shapes = step_shapes(fixed, document);
+    // The first row that isn't proven yet, and what was written up to there.
+    let mut open = (0, Vec::new());
+    let mut at = 0;
+    loop {
+        let Some(step) = rows.get(at).cloned() else {
+            let bodies = document
+                .get("bodies")
+                .filter(|_| written.len() > proven && !kept.is_empty());
+            let Some(bodies) = bodies else { break };
+            // The finished shapes prove guessed steps here, as they do for a trial.
+            let finished = document["stored"].get("step_bodies").filter(|_| tried);
+            match builder.proven(&written, bodies, finished) {
+                Ok(right) => {
+                    written = right;
+                    break;
+                }
+                Err(lost) => {
+                    if fix_step(&mut rows, open.0, at, &open.1, &shapes, &lost, builder) {
+                        (at, written) = (open.0, open.1.clone());
+                        continue;
+                    }
+                    refused.extend(lost.refused);
+                    return Err(lost.why);
+                }
+            }
+        };
+        at += 1;
+        if !is_change(&step) {
+            written.push(step);
             continue;
         }
         let mut next = written.clone();
-        match replace(&mut next, step, &mut names, builder, proven, tried) {
+        match replace(&mut next, &step, &mut names, builder, proven, tried) {
             Ok(()) => {
                 written = next;
-                kept.push(note(part, step));
+                kept.push(note(part, &step));
             }
             Err(lost) => {
+                if fix_step(&mut rows, open.0, at - 1, &open.1, &shapes, &lost, builder) {
+                    (at, written) = (open.0, open.1.clone());
+                    continue;
+                }
                 refused.extend(lost.refused);
                 let name = step["name"].as_str().unwrap_or("Step");
                 last = format!("{name}: {}", lost.why);
@@ -520,24 +733,15 @@ fn rewrite(
                     "Info: {part}/{name}: the steps before it couldn't be kept beside a fixed change: {}",
                     lost.why
                 ));
-                written = begin_behind(&written, step, &rows[at + 1..]);
+                written = begin_behind(&written, &step, &rows[at..]);
                 kept.clear();
             }
         }
         proven = written.len();
+        open = (at, written.clone());
     }
     if kept.is_empty() {
         return Err(last);
-    }
-    if written.len() > proven {
-        if let Some(bodies) = document.get("bodies") {
-            // The finished shapes prove guessed steps here, as they do for a trial.
-            let shapes = document["stored"].get("step_bodies").filter(|_| tried);
-            written = builder.proven(&written, bodies, shapes).map_err(|lost| {
-                refused.extend(lost.refused);
-                lost.why
-            })?;
-        }
     }
     let mut warnings = list(fixed, "warnings").to_vec();
     warnings.extend(begins.into_iter().chain(kept).map(|note| json!(note)));
@@ -1134,7 +1338,11 @@ impl Builder for Engine<'_> {
                 Some(name) => format!("SolidCraft refused {name}: {why}"),
                 None => why.to_string(),
             };
-            Lost { why, refused }
+            Lost {
+                why,
+                refused,
+                steps: true,
+            }
         })
     }
 
@@ -1212,6 +1420,8 @@ mod tests {
         thin_wrong: bool,
         boxes_stop: bool,
         ordinary_stops: bool,
+        /// The step with which the part has another shape than Fusion's.
+        spoiled_by: &'static str,
         left: usize,
     }
 
@@ -1223,6 +1433,7 @@ mod tests {
                 thin_wrong: false,
                 boxes_stop: false,
                 ordinary_stops: false,
+                spoiled_by: "",
                 left: 1,
             }
         }
@@ -1245,6 +1456,17 @@ mod tests {
                 return Err(Lost {
                     why: "Raise: refused".into(),
                     refused: vec![json!({"step": "t2", "name": "Raise", "why": "refused"})],
+                    steps: true,
+                });
+            }
+            if timeline
+                .iter()
+                .any(|row| versions::is_step(row) && row["name"] == self.spoiled_by)
+            {
+                return Err(Lost {
+                    why: "its steps give another shape".into(),
+                    refused: vec![json!({"why": "its steps give another shape"})],
+                    steps: true,
                 });
             }
             Ok(timeline.to_vec())
@@ -1417,6 +1639,100 @@ mod tests {
         assert!(built.tried.is_empty());
     }
 
+    /// A part that was read again: three editable steps, a fixed change, and what Fusion has after each step.
+    fn read_again() -> Value {
+        let step = |id: &str, name: &str| json!({"kind": "extrude", "id": id, "name": name, "after": block("Block")});
+        let after = |id: &str, body: &Value| json!({"kind": "base_step", "id": id, "name": id, "suppressed": false, "step_bodies": [shape(body)]});
+        let mut document = part();
+        let mut last = change("Fillet1", &[pocket()]);
+        last["id"] = json!("t4_fixed");
+        document["fixed"] = json!({"warnings": [], "timeline": [
+                step("t1", "Base"), {"kind": "sketch", "id": "t2_profile", "name": "Sketch1"},
+                step("t2", "Raise"), step("t3", "Grow"), last],
+            "step_shapes": [after("t1_fixed", &block("Block")), after("t2_fixed", &pocket()),
+                after("t3_fixed", &block("Block"))]});
+        document
+    }
+
+    fn names_and_changes(version: &Value) -> (Vec<&str>, Vec<(&str, &str)>) {
+        (
+            list(version, "timeline")
+                .iter()
+                .filter(|row| versions::is_step(row))
+                .filter_map(|row| row["name"].as_str())
+                .collect(),
+            list(version, "timeline")
+                .iter()
+                .filter_map(|row| {
+                    let change = &row["fixed_change"];
+                    Some((change["name"].as_str()?, change["reason"].as_str()?))
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_step_that_solidcraft_refuses_becomes_a_fixed_change_without_another_reading() {
+        let document = read_again();
+        let mut built = Built {
+            ordinary_stops: true,
+            ..Built::default()
+        };
+        let mut refused = Vec::new();
+        let version = rewrite(&document, &document["fixed"], &mut built, &mut refused).unwrap();
+        let (steps, changes) = names_and_changes(&version);
+        assert_eq!(steps, ["Base", "Grow"]);
+        assert_eq!(
+            changes,
+            [
+                ("Raise", "SolidCraft refused it: refused"),
+                ("Fillet1", "the edge could not be rounded")
+            ]
+        );
+        // The sketch of the step stays, and nothing has to be asked again.
+        assert!(list(&version, "timeline")
+            .iter()
+            .any(|row| row["name"] == "Sketch1"));
+        assert!(refused.is_empty());
+        assert!(version.get("step_shapes").is_none());
+    }
+
+    #[test]
+    fn the_first_step_that_gives_another_shape_becomes_a_fixed_change() {
+        for wrong in ["Base", "Raise", "Grow"] {
+            let document = read_again();
+            let mut built = Built {
+                spoiled_by: wrong,
+                ..Built::default()
+            };
+            let version = rewritten(&document, &mut built).unwrap();
+            let (steps, changes) = names_and_changes(&version);
+            assert_eq!(steps.len(), 2, "{wrong}");
+            assert!(!steps.contains(&wrong), "{wrong}");
+            assert_eq!(
+                changes[0],
+                (wrong, "SolidCraft gives another shape with it than Fusion")
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_step_without_the_bodies_around_it_is_still_asked_for() {
+        let mut document = read_again();
+        document["fixed"]["step_shapes"]
+            .as_array_mut()
+            .unwrap()
+            .remove(1);
+        let mut built = Built {
+            ordinary_stops: true,
+            ..Built::default()
+        };
+        let mut refused = Vec::new();
+        let version = rewrite(&document, &document["fixed"], &mut built, &mut refused);
+        assert_eq!(refused[0]["name"], "Raise");
+        assert_eq!(count(&version.unwrap()), 1);
+    }
+
     #[test]
     fn a_part_begins_behind_a_change_whose_earlier_steps_are_refused() {
         let mut document = part();
@@ -1496,12 +1812,12 @@ mod tests {
         );
         assert_eq!(list(&version, "warnings").len(), 2);
         assert!(!versions::is_step(&change("Fillet1", &[])));
-        document["fixed"]["timeline"] = json!((0..9)
+        document["fixed"]["timeline"] = json!((0..17)
             .map(|at| change(&format!("Fillet{at}"), &[]))
             .collect::<Vec<_>>());
         assert!(rewritten(&document, &mut Built::default())
             .unwrap_err()
-            .contains("at most 8"));
+            .contains("at most 16"));
     }
 
     #[test]

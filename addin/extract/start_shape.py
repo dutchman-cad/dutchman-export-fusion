@@ -10,6 +10,7 @@ they are just after it, and only the steps after it are exported, on top of thos
 """
 
 import math
+import re
 from types import SimpleNamespace
 
 from . import features, full_round, places, stray
@@ -301,9 +302,11 @@ def _replace_inputs(entry, names):
 
 
 # How many steps of a part can be fixed changes. Each costs the converter several builds.
-MOST_FIXED = 8
+MOST_FIXED = 16
 # How many seconds the fine meshes of the bodies before those steps may take in all.
 BEFORE_SECONDS = 30.0
+# What the shapes behind each step may take when a part is read again: seconds, and characters of STEP text.
+STEP_SHAPES_SECONDS, STEP_SHAPES_TEXT = 60.0, 40_000_000
 
 
 def _borrowed_cut(entity):
@@ -337,6 +340,7 @@ class StartShapes:
         self.cut = None      # the last step that can't be exported, when the part is cut behind it
         self.changes = []    # every such step, for the version of the part that keeps the steps before it
         self.fixed = None    # that version's rows, once they are read
+        self.step_shapes = []  # the finished bodies after its editable steps, when the part is read again
         self.stopped = None  # (name, reason) of the last such step, also when nothing after it is left
         self.body_reads = {}  # on-demand before/after readings, including failures, by maker id
         self.body_aliases = {}  # a later Fusion name -> the name already given to the exported maker
@@ -759,7 +763,10 @@ class StartShapes:
                                   "steps between them, because Fusion doesn't give the bodies there")
                     after["with"] = [each.tid for each in joined] + [row["id"] for row in left if _changes_body(row)]
                     joined, left = [], []
-                rows.append({**after, **before, "kind": "fixed_change", "reason": change.reason})
+                reason = change.reason
+                if self.ctx.without:
+                    reason = self.ctx.without.explain(change.tid, reason)
+                rows.append({**after, **before, "kind": "fixed_change", "reason": reason})
                 before = None
         except Exception as exc:
             owner = getattr(self.component, "name", "Component")
@@ -780,6 +787,35 @@ class StartShapes:
         if any(row["kind"] == "unsupported" and not row.get("suppressed") for row in rows):
             return
         self.fixed = rows
+        if self.ctx.without:
+            self.step_shapes = self._shapes_of_steps(rows)
+
+    def _shapes_of_steps(self, rows):
+        """The finished bodies just after each step that stays editable, for a part in which SolidCraft
+        refused a step already. When it refuses one more, the converter can make a fixed change of it without
+        asking Fusion again. Steps that are often refused come first, each with the one before it."""
+        from .versions import OFTEN_REFUSED, now
+        steps = {}
+        for row in rows:
+            found = re.match(r"(t\d+)(?:_|$)", str(row.get("id", "")))
+            if (found and found[1] in self.ctx.step_places and _changes_body(row) and not row.get("suppressed")
+                    and row["kind"] not in ("fixed_change", "base_step")):
+                steps.setdefault(found[1], []).append(row)
+        order = list(steps)
+        wanted = [tid for at, tid in enumerate(order)
+                  if any(row["kind"] in OFTEN_REFUSED for step in order[at:at + 2] for row in steps[step])]
+        until, room, shapes = now() + STEP_SHAPES_SECONDS, STEP_SHAPES_TEXT, {}
+        for tid in [*wanted, *(tid for tid in order if tid not in wanted)]:
+            if now() > until or room <= 0:
+                break
+            place = self.ctx.step_places[tid]
+            try:
+                shapes[tid] = self._bodies_after(SimpleNamespace(
+                    tobj=self.timeline.item(place), tid=tid, name=steps[tid][0]["name"], place=place))
+            except Exception:
+                continue  # the step can still be right, or be read without in another round
+            room -= sum(len(body["step_text"]) for body in shapes[tid]["step_bodies"])
+        return [{**shapes[tid], "kind": "base_step"} for tid in order if tid in shapes]
 
     def after_cut(self, timeline):
         """The rows of the part from the cut on, with the earlier sketches they use, or None when

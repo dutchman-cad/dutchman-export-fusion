@@ -88,6 +88,7 @@ class Without:
 
     def __init__(self, steps, names):
         self._steps, self._names, self._found = steps, names, set()
+        self._why = {}  # id of a step in this reading -> what SolidCraft said about it
 
     def takes(self, tid, name):
         """Whether the item called `name`, which gets the id `tid`, is one of the steps."""
@@ -99,8 +100,15 @@ class Without:
             if (same(name, step["name"]) if sum(same(each, step["name"]) for each in self._names) == 1
                     else lead == tid and (bool(rest) or step["name"].startswith(name.strip()))):
                 self._found.add(at)
+                self._why.setdefault(tid, step.get("why"))
                 hit = True
         return hit
+
+    def explain(self, tid, reason):
+        """`reason` of a step that is left out, with what SolidCraft said in place of WITHOUT."""
+        why = self._why.get(tid)
+        return reason.replace(WITHOUT, f"SolidCraft refused it: {why}" if why else
+                              "the part has another shape in SolidCraft with this step or one before it")
 
     def missing(self):
         return [step["name"] for at, step in enumerate(self._steps) if at not in self._found]
@@ -495,3 +503,15 @@ def share_texts(part):
                 if same:
                     del body["step_text"]
                     body["same_as"] = same
+        # Most steps leave some bodies of the part as they are.
+        own = dict(known)
+        for row in version.get("step_shapes", ()):
+            for body in row["step_bodies"]:
+                if "step_text" not in body:
+                    continue
+                key = (body["name"], _shape(body["step_text"]))
+                if key in own:
+                    del body["step_text"]
+                    body["same_as"] = own[key]
+                else:
+                    own[key] = {"row": row["id"], "body": body["name"]}

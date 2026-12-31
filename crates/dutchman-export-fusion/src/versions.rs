@@ -1338,11 +1338,11 @@ fn shared_text<'a>(body: &'a Value, document: &'a Value) -> Option<&'a str> {
     let all: Vec<&Value> = list(document, "timeline")
         .iter()
         .chain(document.get("stored"))
-        .chain(
-            crate::fixed::all(document)
-                .into_iter()
-                .flat_map(|version| list(version, "timeline")),
-        )
+        .chain(crate::fixed::all(document).into_iter().flat_map(|version| {
+            list(version, "timeline")
+                .iter()
+                .chain(list(version, "step_shapes"))
+        }))
         .chain(
             of(document)
                 .into_iter()

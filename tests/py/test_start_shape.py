@@ -1798,6 +1798,22 @@ def test_a_step_that_is_not_there_any_more_gives_no_version():
     assert ask('Round1', 'Lid')['failed'][key] == 'another part stands in its place now'
 
 
+def test_a_part_that_is_read_again_brings_its_shape_after_each_step():
+    design, _ = boxed(grow(2), rounded(3, 'Round1'), rounded(4, 'Round2'), odd(Body1=5), rounded(6, 'Round3'))
+    app = fakes.fake_app()
+    model = extract_preserving_design(app, design)
+    key, part = next((key, part) for key, part in model['assembly']['documents'].items() if part.get('fixed'))
+    assert 'step_shapes' not in part['fixed']  # one that is read for the first time doesn't need them
+    found = runner.reading_again(app, design)({key: {'document': part['source']['document'], 'without': [
+        {'step': 't4', 'name': 'Round1', 'why': 'the fillet is too large'}]}})
+    version = found['fixed'][key]
+    changes = {row['name']: row['reason'] for row in version['timeline'] if row['kind'] == 'fixed_change'}
+    assert 'SolidCraft refused it: the fillet is too large' in changes['Round1'] and REASON in changes['Odd1']
+    editable = [row['name'] for row in version['timeline'] if row['kind'] in ('extrude', 'offset_faces', 'fillet')]
+    assert [row['name'] for row in version['step_shapes']] == editable
+    assert editable[-2:] == ['Round2', 'Round3']
+
+
 def test_removing_a_body_of_another_component_changes_nothing_here():
     sketch, extrude = own_box()
     away = ('Remove1', None, 'Plate', {('Arm', 'Body1'): None})

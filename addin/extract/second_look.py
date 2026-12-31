@@ -86,7 +86,8 @@ class _Known:
             if number is None or any(_number(ref["step"]) == number or ref["name"] == each["name"]
                                      for ref in self.refused):
                 continue
-            self.refused.append({"step": each["step"], "name": each["name"]})
+            self.refused.append({"step": each["step"], "name": each["name"],
+                                 **({"why": each["why"]} if each.get("why") else {})})
             new = True
         return new
 

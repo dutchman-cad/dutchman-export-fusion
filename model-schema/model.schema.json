@@ -4632,6 +4632,84 @@
           "items": {
             "type": "string"
           }
+        },
+        "step_shapes": {
+          "type": "array",
+          "description": "The part's finished bodies after its editable steps. Only there when SolidCraft refused a step of the part before.",
+          "items": {
+            "type": "object",
+            "description": "The finished shape of every body of the part just after one of its steps. The converter makes a fixed change of the step when SolidCraft refuses it.",
+            "required": [
+              "id",
+              "name",
+              "kind",
+              "suppressed",
+              "step_bodies"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "base_step"
+              },
+              "suppressed": {
+                "const": false
+              },
+              "step_bodies": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "step_text": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "same_as": {
+                      "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
+                      "type": "object",
+                      "required": [
+                        "row",
+                        "body"
+                      ],
+                      "properties": {
+                        "row": {
+                          "type": "string"
+                        },
+                        "body": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "required": [
+                        "step_text"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "same_as"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
