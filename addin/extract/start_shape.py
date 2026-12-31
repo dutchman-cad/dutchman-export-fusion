@@ -112,7 +112,8 @@ def used_bodies(feature, entry):
         return items(feature.sourceBody)
     if kind == "combine":
         return items(feature.targetBody) + items(feature.toolBodies)
-    elif kind in ON_BODIES:
+    elif kind in ON_BODIES or (kind in ("rectangular_pattern", "circular_pattern")
+                               and entry["parameters"].get("faces")):
         names = _named_inputs(entry)
         return [body for body in items(feature.parentComponent.bRepBodies) if _name(body) in names]
     elif kind == "thicken":

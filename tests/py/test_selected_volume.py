@@ -147,3 +147,58 @@ def test_what_is_no_round_pocket_supplies_nothing(change):
     else:
         faces[1].geometry = NS(objectType='NurbsSurface')
     assert selected_volume.read(faces, 't5_faces') is None
+
+
+def measured_pocket():
+    """The existing pocket, with API points and measurable circular rims in one component."""
+    import math
+    from fakes import obj, pt
+    faces = pocket()
+    component = obj('Component', bRepBodies=[faces[0].body])
+    faces[0].body.parentComponent = component
+    faces[0].body.entityToken = 'pocket-body'
+    faces[0].body.faces = faces
+    for face, center, pick, area in zip(faces, [(0, 0, 0), (0, 0, .5)], [(.1, 0, 0), (.5, 0, .5)],
+                                        [math.pi / 4, math.pi]):
+        face.area, face.centroid, face.pointOnFace = area, pt(*center), pt(*pick)
+        face.evaluator = NS(getParameterAtPoint=lambda p: (True, p), isParameterOnFace=lambda p: True)
+        for edge in face.edges:
+            z = edge.geometry.center.z
+            chain = [pt(.5 * math.cos(i * math.pi / 8), .5 * math.sin(i * math.pi / 8), z) for i in range(17)]
+            edge.evaluator = NS(getParameterExtents=lambda: (True, 0, 1),
+                                getStrokes=lambda low, high, tolerance, chain=chain: (True, chain))
+    return faces
+
+
+def test_native_face_reading_is_after_the_existing_closed_pocket_cut(outline):
+    from extract import features
+    from extract.common import Context
+    from extract.model import _face_seeds
+    from fakes import obj, param, pt
+    faces, ctx = measured_pocket(), Context()
+    ctx.trying, ctx.place = True, 2
+    pattern = obj('RectangularPatternFeature', inputEntities=faces, parentComponent=faces[0].body.parentComponent,
+                  patternDistanceType=1, quantityOne=param(3), quantityTwo=param(1), distanceOne=param(2),
+                  directionOneEntity=obj('ConstructionAxis', geometry=NS(origin=pt(0, 0, 0), direction=pt(1, 0, 0))),
+                  suppressedElementsIds=[], patternElements=None)
+    seed = obj('BaseFeature', faces=faces)
+    earlier = [(NS(entity=seed), seed, {'kind': 'base_step', 'name': 'Seed'})]
+    seeds = _face_seeds(None, NS(name='Copies'), 0, pattern, earlier, False,
+                        tries=lambda why: ctx.tries('Copies', why), ctx=ctx)
+    assert ctx.face_volume_rows[1]['kind'] == 'extrude'
+    entry = features.extract_rectangular_pattern(pattern, 't3', 'Copies', False, ctx, seeds)
+    assert entry['parameters']['features'] == [ctx.face_volume_rows[1]['name']]
+    assert entry['_pattern']['face_way']['parameters']['faces'] == [
+        {'body': 'Body1', 'point': [1, 0, 0]}, {'body': 'Body1', 'point': [5, 0, 5]}]
+
+
+def test_native_faces_keep_only_the_selected_wall_of_a_pocket():
+    from extract import selected_faces
+    from extract.common import Context
+    from test_selected_holes import rectangular
+    faces, ctx = measured_pocket(), Context()
+    ctx.trying = True
+    pattern = rectangular(faces[1:], parentComponent=faces[0].body.parentComponent)
+    entry = selected_faces.read(pattern, 't3', 'Copies', False, ctx)
+    assert entry['parameters']['faces'] == [{'body': 'Body1', 'point': [5, 0, 5]}]
+    assert entry['_pattern']['seed'] == [('Cylinder', faces[1].area, [0, 0, .5])]

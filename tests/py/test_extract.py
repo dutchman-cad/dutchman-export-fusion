@@ -6119,6 +6119,14 @@ def test_pattern_of_faces_refuses_what_no_single_feature_settles():
         assert entry['kind'] == 'unsupported' and reason in entry['reason'], entry
 
 
+def test_no_face_maker_keeps_the_first_readings_refusal():
+    with pytest.raises(features.Unsupported) as refused:
+        features.face_makers([_hole_wall(1)], [])
+    assert str(refused.value) == (
+        "pattern of faces: no earlier feature in this component made all the selected faces, "
+        "and the first reading doesn't repeat faces on their own; without a maker: 1 of 1 (Cylinder)")
+
+
 @pytest.mark.parametrize('elements, reason', [
     (None, "doesn't give the positions"),
     (fakes.pattern_elements([fakes.shift(0), fakes.shift(2), fakes.shift(5)]), "aren't where"),

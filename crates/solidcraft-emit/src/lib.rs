@@ -2181,6 +2181,48 @@ fn copy_in_place(params: &Value) -> Option<Value> {
     Some(cmd("solid.move", copy))
 }
 
+/// A face pattern names one owning body and picks each face strictly inside its boundary.
+fn pattern_faces(params: &mut Value) -> Result<(), String> {
+    let Some(faces) = params.get("faces") else {
+        return Ok(());
+    };
+    let picks = faces
+        .as_array()
+        .filter(|faces| !faces.is_empty())
+        .ok_or("pattern of faces: the selected faces are missing")?;
+    let body = picks[0]["body"]
+        .as_str()
+        .filter(|body| !body.is_empty())
+        .ok_or(
+            "pattern of faces: every selected face must name the same body and an interior point",
+        )?;
+    let mut points = Vec::new();
+    for face in picks {
+        if face["body"].as_str() != Some(body) || !is_point(&face["point"]) {
+            return Err("pattern of faces: every selected face must name the same body and an interior point".into());
+        }
+        points.push(face["point"].clone());
+    }
+    if ["features", "bodies", "components"]
+        .iter()
+        .any(|key| params.get(*key).is_some())
+    {
+        return Err(
+            "pattern of faces: faces cannot be mixed with features, bodies, or components".into(),
+        );
+    }
+    if params.get("body").is_some() && str_of(params, "body") != Some(body) {
+        return Err(
+            "pattern of faces: every selected face must name the same body and an interior point"
+                .into(),
+        );
+    }
+    let body = body.to_string();
+    params["faces"] = json!(points);
+    params["body"] = json!(body);
+    Ok(())
+}
+
 /// `alone` says that the part surely has no second body, so a closed shell needs no name.
 fn emit_shell(item: &Value, alone: bool, out: &mut Vec<Value>) -> Result<(), String> {
     let faces = need_val(item, "faces", "shell")?;
@@ -5377,6 +5419,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         ));
                     }
                     let mut params = params.clone();
+                    pattern_faces(&mut params)?;
                     if let Some(features) = params.get_mut("features") {
                         *features = with_chamfer_cuts(features, &corner_cuts, &opposite_cuts);
                     }
@@ -8010,6 +8053,63 @@ mod body_name_tests {
             let [alone, inside] = both_ways(&steps(&stated), "solid.combine");
             assert_eq!(alone[0]["target"], "Block (1)");
             assert_eq!(inside[0]["target"], "Block (1) (Part)");
+        }
+    }
+
+    #[test]
+    fn rectangular_face_pattern_keeps_its_body_and_settings() {
+        let row = json!({"name": "Row", "kind": "rectangular_pattern", "parameters": {
+            "name": "Row", "faces": [{"body": "Block", "point": [5, 5, 10]},
+                {"body": "Block", "point": [6, 5, 8]}], "dir1": [1, 0, 0], "count1": 4,
+            "distance1": "count_spacing", "spacing1": 20, "dir2": [0, 1, 0], "count2": 2,
+            "distance2": "count_spacing", "spacing2": 10, "alignment": "center",
+            "reversed": true, "skip": [3]}});
+        let [alone, inside] = both_ways(
+            &[block("e", Some("Block")), row],
+            "solid.pattern.rectangular",
+        );
+        assert_eq!(alone[0]["faces"], json!([[5, 5, 10], [6, 5, 8]]));
+        assert_eq!(alone[0]["body"], "Block");
+        assert_eq!(inside[0]["body"], "Block (Part)");
+        assert_eq!(inside[0]["faces"], alone[0]["faces"]);
+        assert_eq!(alone[0]["skip"], json!([3]));
+        assert_eq!(alone[0]["count1"], 4);
+        assert_eq!(alone[0]["spacing1"], 20);
+        assert_eq!(alone[0]["count2"], 2);
+        assert_eq!(alone[0]["alignment"], "center");
+        assert_eq!(alone[0]["reversed"], true);
+        assert!(alone[0].get("features").is_none());
+        assert!(alone[0].get("bodies").is_none());
+    }
+
+    #[test]
+    fn circular_face_pattern_keeps_its_body_and_settings() {
+        let row = json!({"name": "Ring", "kind": "circular_pattern", "parameters": {
+            "name": "Ring", "faces": [{"body": "Block", "point": [5, 5, 10]}],
+            "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "count": 4, "angle": 360,
+            "reversed": true, "skip": [2]}});
+        let [alone, inside] =
+            both_ways(&[block("e", Some("Block")), row], "solid.pattern.circular");
+        assert_eq!(alone[0]["faces"], json!([[5, 5, 10]]));
+        assert_eq!(alone[0]["body"], "Block");
+        assert_eq!(inside[0]["body"], "Block (Part)");
+        assert_eq!(alone[0]["skip"], json!([2]));
+        assert_eq!(alone[0]["angle"], 360);
+        assert_eq!(alone[0]["count"], 4);
+        assert_eq!(alone[0]["reversed"], true);
+    }
+
+    #[test]
+    fn face_patterns_refuse_mixed_bodies_and_bad_points() {
+        for faces in [
+            json!([]),
+            json!([{"body": "Block", "point": [5, 5]}]),
+            json!([{"body": "Block", "point": [5, 5, 10]},
+                {"body": "Other", "point": [6, 5, 8]}]),
+        ] {
+            let row = json!({"name": "Row", "kind": "rectangular_pattern", "parameters": {
+                "name": "Row", "faces": faces, "dir1": [1, 0, 0], "count1": 3, "spacing1": 20}});
+            refused_both_ways(&[block("e", Some("Block")), row], "pattern of faces:");
         }
     }
 

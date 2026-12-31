@@ -4,6 +4,7 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try a rectangular or circular pattern of selected faces with SolidCraft's own pattern of faces, after the existing readings. It also repeats only some faces of a step, and faces that no step made. A reading is kept only when every rebuilt body matches Fusion's.
 - Try shared cuts at their timeline placements and up to eight receiving occurrences, and copy a reused sketch at its later place, keeping each reading only when every rebuilt body matches Fusion's.
 - Try full rounds with other edge descriptions or nonsquare ends from their three flat faces, and then successive straight edge rounds 0.0005 mm under half the wall thickness after the existing readings, keeping them only when the rebuilt part matches.
 - Try variable radius fillets along sampled curves with parameter positions inside each edge, both chain directions, and smooth radius changes, after the existing readings. Keep them only when every rebuilt body matches Fusion's.

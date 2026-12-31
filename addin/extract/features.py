@@ -6797,7 +6797,7 @@ def face_makers(faces, earlier, what="pattern", tries=lambda why: False):
     if not all(owners):
         missing = [_surface_name(face) for face, names in zip(faces, owners) if not names]
         raise Unsupported(f'{what} of faces: no earlier feature in this component made all the selected faces, '
-                          "and released SolidCraft versions can't repeat faces on their own"
+                          "and the first reading doesn't repeat faces on their own"
                           f'; without a maker: {len(missing)} of {len(faces)} ({", ".join(sorted(set(missing)))})'
                           + (f"; Fusion doesn't give the faces of {', '.join(unread)}" if unread else ''))
     try:
@@ -6869,8 +6869,11 @@ def check_faces_unchanged(feature, name, now, what="pattern"):
         raise Unsupported(f'{what} of faces: a later step changed the faces of {name}')
 
 
-def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allow_suppressed=False):
+def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allow_suppressed=False,
+                       face_picks=None):
     """`seeds` are the features that made the selected faces, when the pattern repeats faces."""
+    if face_picks is not None:
+        return {'faces': face_picks, 'body': face_picks[0]['body']}
     selections = getattr(feature, 'inputEntities', None)
     if selections is None:
         raise Unsupported('pattern: Fusion doesn\'t give what it repeats')
@@ -7339,6 +7342,11 @@ def _placement_numbers(candidates, placed):
 
 
 def settle_pattern(feature, entry, check):
+    from . import selected_faces
+    return selected_faces.settle(feature, entry, check, _settle_pattern)
+
+
+def _settle_pattern(feature, entry, check):
     """Compare the candidates with where Fusion put the instances, read just after the pattern.
     Returns the further timeline items the pattern needs."""
     if _check_moves(feature, entry, check):
@@ -7402,6 +7410,11 @@ _PATTERN_SPACING = 1
 
 
 def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
+    from . import selected_faces
+    return selected_faces.extract(_extract_rectangular_pattern, feature, tid, name, suppressed, ctx, seeds)
+
+
+def _extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     move = _rectangular_move(feature, tid, name, suppressed, ctx, seeds)
     try:
         entry = _read_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds)
@@ -7418,9 +7431,9 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     return entry
 
 
-def _read_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds):
+def _read_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=(), face_picks=None):
     from . import pattern_skips
-    params = _pattern_selection(feature, ctx, seeds=seeds, allow_suppressed=True)
+    params = _pattern_selection(feature, ctx, seeds=seeds, allow_suppressed=True, face_picks=face_picks)
     params['name'] = name
     # Fusion PatternDistanceType: Extent = 0, Spacing = 1.
     distance_type = int(feature.patternDistanceType)
@@ -7573,7 +7586,13 @@ def _pattern_turns(count, angle, symmetric):
 
 
 def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
-    params = _pattern_selection(feature, ctx, allow_components=True, seeds=seeds, allow_suppressed=True)
+    from . import selected_faces
+    return selected_faces.extract(_read_circular_pattern, feature, tid, name, suppressed, ctx, seeds)
+
+
+def _read_circular_pattern(feature, tid, name, suppressed, ctx, seeds=(), face_picks=None):
+    params = _pattern_selection(feature, ctx, allow_components=True, seeds=seeds, allow_suppressed=True,
+                                face_picks=face_picks)
     of_components = 'components' in params
     symmetric = bool(getattr(feature, 'isSymmetric', False))
     skips = _suppressed_count(feature)
@@ -7954,6 +7973,8 @@ def settle_copied_bodies(feature, entry, ctx):
     parameters = entry.get("parameters", {})
     if kind in ("split_face", "boundary_fill"):
         return  # it names its bodies
+    if kind in ("rectangular_pattern", "circular_pattern") and parameters.get("faces") and parameters.get("body"):
+        return
     if kind in ("mirror", "rectangular_pattern", "circular_pattern", "path_pattern", "scale") and (entry.get("bodies") or parameters.get("bodies")):
         return
     if kind in _TAKES_TARGETS | _TAKES_NONE:
@@ -8059,11 +8080,12 @@ def _clearance(point, edges):
     return nearest
 
 
-def inner_point(face, room_wanted=_CLEAR):
+def inner_point(face, room_wanted=_CLEAR, measured=False):
     """A point (cm) inside a face, away from its edges and out of its holes: the one Fusion gives when
     it is such a point, otherwise the clearest of a grid over the face. The timeline has to be where
     the face is wanted. A face that doesn't let itself be measured keeps Fusion's point. Where the
-    point has to keep more than the least distance from the edges, `room_wanted` (cm), it is refused."""
+    point has to keep more than the least distance from the edges, `room_wanted` (cm), it is refused.
+    `measured` also refuses an unmeasurable boundary instead of keeping an unchecked point."""
     given = face.pointOnFace
     try:
         evaluator, edges = face.evaluator, []
@@ -8097,7 +8119,7 @@ def inner_point(face, room_wanted=_CLEAR):
             if best[0] >= room_wanted:
                 return best[1]
     except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
-        if room_wanted > _CLEAR:
+        if measured or room_wanted > _CLEAR:
             raise Unsupported("the edges of a face it picks can't be measured") from None
         return given
     if room_wanted > _CLEAR:

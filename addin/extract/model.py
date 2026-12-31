@@ -182,6 +182,26 @@ def _roll_after(timeline, obj, marker, what):
 
 def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern", tries=lambda why: False,
                 ctx=None):
+    from . import selected_faces
+    if ctx is not None:
+        ctx.face_pattern_read = True
+        ctx.face_pattern_entry = (selected_faces.read(features.Reads(pattern), f't{ctx.place + 1}',
+                                  str(getattr(obj, 'name', None) or getattr(pattern, 'name', 'Pattern')),
+                                  False, ctx) if what == 'pattern' and not read_only else None)
+    try:
+        return _feature_face_seeds(timeline, obj, marker, pattern, earlier, read_only, what, tries, ctx)
+    except features.Unsupported as why:
+        trying = tries(str(why)) if ctx is not None and what == 'pattern' and not read_only else False
+        if not trying or ctx.face_pattern_entry is None:
+            raise
+        if timeline is not None and not _roll(timeline, obj, True, marker):
+            raise features.Unsupported(f"Fusion couldn't roll its timeline back to just before this {what}")
+        ctx.face_pattern_only = True
+        return ()
+
+
+def _feature_face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern",
+                        tries=lambda why: False, ctx=None):
     """The features that made exactly the faces `pattern` repeats, or () when it repeats none.
     The marker is just before the pattern, and is there again afterward. `what` says whether it is
     a pattern or a mirror."""
@@ -191,13 +211,13 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="patter
     if read_only:
         raise features.Unsupported(f"{what} of faces: a linked design's timeline isn't rolled, "
                                    "so the features that made the faces can't be checked")
+    # Refresh before reading even the component: the previous step's wrapper is stale here.
+    earlier = [(made_by, native(made_by.entity), entry) for made_by, _, entry in earlier]
     component = getattr(pattern, "parentComponent", None)
     if component is not None:
         key = component_key(component)
         earlier = [step for step in earlier if getattr(step[1], "parentComponent", None) is None
                    or component_key(step[1].parentComponent) == key]
-    # Every move of the timeline makes Fusion's older objects stale, so each one is fetched again.
-    earlier = [(made_by, native(made_by.entity), entry) for made_by, _, entry in earlier]
     moved = ctx.offset_makers if ctx is not None and what == "mirror" else None
     behind, rest = features.before_offsets(earlier, faces, moved) if moved else ([], faces)
     try:
@@ -506,12 +526,15 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 ctx.face_volume_rows = []
                 ctx.face_hole_rows = []
                 ctx.face_hole_refusal = None
+                ctx.face_pattern_read = False
+                ctx.face_pattern_entry = None
+                ctx.face_pattern_only = False
                 if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
                         and not suppressed and not (ftype == "MirrorFeature" and unpicked_mirror.missing(entity))):
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
                                                    "mirror" if ftype == "MirrorFeature" else "pattern",
                                                    lambda why, name=name: ctx.tries(name, why), ctx)
-                    if options["seeds"]:
+                    if options["seeds"] or ctx.face_pattern_entry is not None:
                         entity = native(tobj.entity)
                 timeline.extend(ctx.face_volume_rows)
                 try:
