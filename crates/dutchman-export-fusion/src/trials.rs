@@ -207,6 +207,10 @@ fn with_trial(document: &Value, keep: bool) -> Value {
     if let Some(fields) = part.as_object_mut() {
         fields.remove(TRIAL);
         fields.remove("other");
+        // A prepared fixed candidate is already among `others`; retain it exactly once.
+        if crate::fixed::ready(document) {
+            fields.remove("fixed");
+        }
         fields.insert("timeline".into(), timeline);
         fields.insert("warnings".into(), trial["warnings"].clone());
         if keep {

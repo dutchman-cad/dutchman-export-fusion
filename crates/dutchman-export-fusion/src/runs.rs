@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// More runs than this mostly wait for the memory and the disk.
 const MOST: usize = 8;
@@ -81,9 +81,20 @@ pub enum Ran {
 pub fn output(command: &mut Command) -> std::io::Result<Ran> {
     command.stdin(Stdio::null());
     match total_bytes() {
-        Some(total) => watched(command, total, taken),
+        Some(total) => watched(command, total, taken, None),
         None => command.output().map(Ran::Done),
     }
+}
+
+/// Run within the remaining time for a version, including on systems without memory figures.
+pub fn before(command: &mut Command, deadline: Instant) -> std::io::Result<Ran> {
+    command.stdin(Stdio::null());
+    watched(
+        command,
+        total_bytes().unwrap_or(u64::MAX),
+        taken,
+        Some(deadline),
+    )
 }
 
 /// `taken` gives a process with all it started, and the memory these have together.
@@ -91,6 +102,7 @@ fn watched(
     command: &mut Command,
     total: u64,
     taken: impl Fn(u32) -> Option<(Vec<u32>, u64)>,
+    deadline: Option<Instant>,
 ) -> std::io::Result<Ran> {
     fn all_of(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
@@ -110,6 +122,11 @@ fn watched(
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
+        }
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            let all = taken(child.id()).map_or_else(Vec::new, |(all, _)| all);
+            end(&mut child, &all);
+            return Ok(Ran::Stopped("the reading time limit".into()));
         }
         if let Some((all, bytes)) = taken(child.id()) {
             if bytes > total / 4 * 3 {
@@ -369,18 +386,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_version_deadline_ends_a_running_command() {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let Ran::Stopped(why) = before(&mut command, Instant::now()).unwrap() else {
+            panic!("it wasn't stopped");
+        };
+        assert_eq!(why, "the reading time limit");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_run_that_takes_too_much_memory_is_ended() {
         let mut long = Command::new("sleep");
         long.arg("60").stdin(Stdio::null());
         let much = |id: u32| Some((vec![id], 8_000_000_000));
-        let Ran::Stopped(why) = watched(&mut long, 10_000_000_000, much).unwrap() else {
+        let Ran::Stopped(why) = watched(&mut long, 10_000_000_000, much, None).unwrap() else {
             panic!("it wasn't stopped");
         };
         assert!(why.contains("8.0 of the computer's 10.0 GB"), "{why}");
         let mut short = Command::new("sh");
         short.args(["-c", "echo out; echo err >&2; exit 3"]);
         let little = |id: u32| Some((vec![id], 7_000_000_000));
-        let Ran::Done(output) = watched(&mut short, 10_000_000_000, little).unwrap() else {
+        let Ran::Done(output) = watched(&mut short, 10_000_000_000, little, None).unwrap() else {
             panic!("it was stopped");
         };
         assert_eq!(output.status.code(), Some(3));

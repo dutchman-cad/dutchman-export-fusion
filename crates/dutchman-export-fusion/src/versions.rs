@@ -42,7 +42,7 @@ const POINT_IS: &str = " is where ";
 const EDGES_MEET: &str = " edges meet: give a point along one edge";
 
 /// Rows that are no editable step.
-const NO_STEP: [&str; 7] = [
+const NO_STEP: [&str; 8] = [
     "base_step",
     "base_mesh",
     "base_wire",
@@ -50,6 +50,7 @@ const NO_STEP: [&str; 7] = [
     "unsupported",
     "sketch",
     "construction_plane",
+    "fixed_change",
 ];
 
 fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
@@ -67,6 +68,7 @@ fn rows(timeline: &Value) -> impl Iterator<Item = &Value> {
 /// Whether a timeline row is a step that can be edited, not a finished shape or a sketch.
 pub fn is_step(row: &Value) -> bool {
     row["suppressed"] != json!(true)
+        && row["fixed"] != json!(true)
         && !row["kind"]
             .as_str()
             .is_some_and(|kind| NO_STEP.contains(&kind))
@@ -74,11 +76,16 @@ pub fn is_step(row: &Value) -> bool {
 
 /// The versions of a part beside its own steps.
 pub fn of(document: &Value) -> Vec<&Value> {
-    match &document["other"] {
+    let mut versions = match &document["other"] {
         Value::Array(versions) => versions.iter().collect(),
         Value::Null => Vec::new(),
         version => vec![version],
+    };
+    // Keep the indices of `other`: the add-in uses them when it reads a part again.
+    if crate::fixed::ready(document) {
+        versions.push(&document["fixed"]);
     }
+    versions
 }
 
 /// Whether a part has a version, or a step that can be written in another way.
@@ -460,6 +467,7 @@ pub struct Versions {
     finer_tried: BTreeSet<String>,
     /// What SolidCraft refused in each part, by document key, in the order it was found.
     reports: BTreeMap<String, Vec<Report>>,
+    fixed_failures: BTreeMap<String, String>,
 }
 
 /// The steps of the part `document` as its version `at` has them, or its own.
@@ -469,6 +477,40 @@ fn timeline_of(document: &Value, at: Option<usize>) -> &Value {
 }
 
 impl Versions {
+    /// A prepared fixed version can improve an otherwise successful stored reading. Start with
+    /// the most editable candidate, including `other`, when fixed offers such an improvement.
+    /// All choices still have to pass the ordinary finished-body comparison.
+    pub fn prefer_fixed(&mut self, model: &Value, forced: &BTreeMap<String, String>) {
+        for (key, document) in solidcraft_emit::parts(model) {
+            if forced.contains_key(key)
+                || self.tried.contains_key(key)
+                || !crate::fixed::ready(document)
+            {
+                continue;
+            }
+            let count = |timeline: &Value| rows(timeline).filter(|row| is_step(row)).count();
+            if count(&document["fixed"]["timeline"]) <= count(&document["timeline"]) {
+                continue;
+            }
+            let choices = of(document);
+            let Some((at, version)) = choices
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, version)| Reverse(count(&version["timeline"])))
+            else {
+                continue;
+            };
+            self.using.insert(key.to_string(), at);
+            self.tried.entry(key.to_string()).or_default().insert(at);
+            let tried = if version["prepared"] == true {
+                "fixed changes"
+            } else {
+                "read from behind this step"
+            };
+            self.begin_try(document, key, "Step", tried, list(version, "try_ids"));
+        }
+    }
+
     pub fn import_tries(&mut self, model: &Value) {
         for (key, part) in solidcraft_emit::parts(model) {
             self.try_records
@@ -528,6 +570,7 @@ impl Versions {
         self.finer.extend(other.finer);
         self.finer_tried.extend(other.finer_tried);
         self.reports.extend(other.reports);
+        self.fixed_failures.extend(other.fixed_failures);
     }
 
     /// Change the words about every failure.
@@ -550,6 +593,7 @@ impl Versions {
             .chain(self.all_chains.values_mut())
             .chain(self.finer.values_mut().map(|(_, why)| why))
             .chain(reports.map(|report| &mut report.why))
+            .chain(self.fixed_failures.values_mut())
         {
             *why = change(why);
         }
@@ -854,6 +898,15 @@ impl Versions {
         let step = self.step_at(document, key, stopped_at, problem);
         let why = if step.is_some() { problem } else { why }.to_string();
         let mut failure = Failure { step, why };
+        let was_fixed = self
+            .using
+            .get(key)
+            .and_then(|at| versions.get(*at))
+            .is_some_and(|version| version["prepared"] == true);
+        if was_fixed {
+            self.fixed_failures
+                .insert(key.to_string(), failure.said(None));
+        }
         self.end_tries(key, "refused", &failure.said(None));
         // A command that no row is known for says nothing about the shape.
         let mut about_shape = failure.step.is_none() && stopped_at.is_none();
@@ -863,16 +916,18 @@ impl Versions {
             about_shape = true;
         }
         // The step itself isn't refused yet, so nothing is noted against it.
-        if self.next_point(document, key, &failure)
-            || self.next_chain(document, key, &failure)
-            || (about_shape && self.next_all_chains(document, key, &failure))
-            || self.next_finer(document, key, &failure)
+        if !was_fixed
+            && (self.next_point(document, key, &failure)
+                || self.next_chain(document, key, &failure)
+                || (about_shape && self.next_all_chains(document, key, &failure))
+                || self.next_finer(document, key, &failure))
         {
             return Turn::Point;
         }
         // No way fits a command that says nothing about the shape.
-        let moved =
-            (failure.step.is_some() || about_shape) && self.next_way(document, key, &failure);
+        let moved = !was_fixed
+            && (failure.step.is_some() || about_shape)
+            && self.next_way(document, key, &failure);
         let failures = self.failures.entry(key.to_string()).or_default();
         failures.push(failure);
         if moved {
@@ -955,6 +1010,7 @@ impl Versions {
                 fields.insert("timeline".into(), timeline);
                 fields.insert("warnings".into(), warnings);
                 fields.remove("other");
+                fields.remove("fixed");
             }
         }
         // Before the other ways: each of them has the same points.
@@ -1069,6 +1125,13 @@ impl Versions {
             )));
             if let Some(fields) = document.as_object_mut() {
                 fields.insert("warnings".into(), Value::Array(warnings));
+            }
+        }
+        for (key, why) in &self.fixed_failures {
+            if let Some(document) = document_mut(&mut model, key) {
+                let mut warnings = list(document, "warnings").to_vec();
+                warnings.push(json!(crate::fixed::dropped(part_name(document), why)));
+                document["warnings"] = json!(warnings);
             }
         }
         model
@@ -1268,20 +1331,119 @@ pub fn fill_texts(timeline: &mut Value, document: &Value, wanted: fn(&str) -> bo
 }
 
 /// The STEP text of the body that `body` says it is the same as.
-fn shared_text<'a>(body: &Value, document: &'a Value) -> Option<&'a str> {
-    let same = body.get("same_as")?;
-    list(document, "timeline")
+fn shared_text<'a>(body: &'a Value, document: &'a Value) -> Option<&'a str> {
+    let all: Vec<&Value> = list(document, "timeline")
         .iter()
         .chain(document.get("stored"))
-        .filter(|row| row["kind"] == "base_step" && row["id"] == same["row"])
-        .flat_map(|row| list(row, "step_bodies"))
-        .find(|other| other["name"] == same["body"])?["step_text"]
-        .as_str()
+        .chain(list(&document["fixed"], "timeline"))
+        .chain(
+            of(document)
+                .into_iter()
+                .flat_map(|version| list(version, "timeline")),
+        )
+        .collect();
+    let mut current = body;
+    // Shared snapshots may refer to an earlier snapshot. Bound the walk also for malformed cycles.
+    for _ in 0..=all.len() {
+        if let Some(text) = current["step_text"].as_str() {
+            return Some(text);
+        }
+        let same = current.get("same_as")?;
+        current = all
+            .iter()
+            .filter(|row| {
+                matches!(row["kind"].as_str(), Some("base_step" | "fixed_change"))
+                    && row["id"] == same["row"]
+            })
+            .flat_map(|row| list(row, "step_bodies"))
+            .find(|other| other["name"] == same["body"])?;
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fixed_version_is_preferred_by_editable_count_and_dropped_after_a_refusal() {
+        let mut document = part();
+        let original = document["timeline"].clone();
+        document["timeline"] = json!([row("base_step", "Start")]);
+        document["fixed"] = json!({"prepared": true, "warnings": [], "timeline": [
+            row("extrude", "Raise"), {"kind": "combine", "name": "Offset1 (fixed, cut)", "fixed": true},
+            row("fillet", "Round1"), row("fillet", "Round2"), row("extrude", "Finish")]});
+        let mut versions = Versions::default();
+        versions.prefer_fixed(&document, &BTreeMap::new());
+        assert_eq!(
+            names(&versions.applied(&document)),
+            [
+                "Raise",
+                "Offset1 (fixed, cut)",
+                "Round1",
+                "Round2",
+                "Finish"
+            ]
+        );
+        // Existing `other` indices are unchanged; fixed is last, although it was tried first.
+        assert_eq!(versions.using["part"], 2);
+        assert_eq!(
+            versions.next(&document, "part", Some("Round1"), "no edge", "no edge"),
+            Turn::Version
+        );
+        let used = versions.applied(&document);
+        assert_eq!(names(&used), ["start", "Round2"]);
+        assert!(used["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning
+                .as_str()
+                .unwrap()
+                .contains("SolidCraft refused Round1: no edge")));
+        // It is also dropped when the finished bodies differ, without a failed command.
+        let mut versions = Versions::default();
+        versions.prefer_fixed(&document, &BTreeMap::new());
+        assert_eq!(
+            versions.next(&document, "part", None, "wrong body", "wrong body"),
+            Turn::Version
+        );
+        assert!(versions.applied(&document)["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning
+                .as_str()
+                .unwrap()
+                .contains("the version with fixed changes was dropped: wrong body")));
+        let mut ranked = document.clone();
+        ranked["fixed"]["timeline"] = json!([row("extrude", "Raise")]);
+        let mut versions = Versions::default();
+        versions.prefer_fixed(&ranked, &BTreeMap::new());
+        assert_eq!(versions.using["part"], 0);
+        // It is not preferred over a reading that keeps more editable steps.
+        document["timeline"] = original;
+        let mut versions = Versions::default();
+        versions.prefer_fixed(&document, &BTreeMap::new());
+        assert!(!versions.any_in_use());
+    }
+
+    #[test]
+    fn shared_texts_can_follow_fixed_snapshots_and_cycles_are_refused() {
+        let reference =
+            |row: &str| json!({"name": "Body1", "same_as": {"row": row, "body": "Body1"}});
+        let mut document = json!({"timeline": [], "fixed": {"timeline": [
+            {"kind": "fixed_change", "id": "f1", "step_bodies": [{"name": "Body1", "step_text": "shape"}]},
+            {"kind": "fixed_change", "id": "f2", "step_bodies": [reference("f1")]},
+            {"kind": "fixed_change", "id": "f3", "step_bodies": [reference("f2")]}]}});
+        let mut timeline = document["fixed"]["timeline"].clone();
+        fill_texts(&mut timeline, &document, |_| true);
+        assert_eq!(timeline[2]["step_bodies"][0]["step_text"], "shape");
+        document["fixed"]["timeline"][0]["step_bodies"] = json!([reference("f3")]);
+        let mut cycle = document["fixed"]["timeline"].clone();
+        fill_texts(&mut cycle, &document, |_| true);
+        assert!(cycle[2]["step_bodies"][0].get("step_text").is_none());
+    }
 
     fn row(kind: &str, name: &str) -> Value {
         json!({"id": name, "kind": kind, "name": name})

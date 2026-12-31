@@ -51,6 +51,9 @@ const SLIGHT_CENTER_MM: f64 = 5e-3;
 const COMPONENTS: &str = "part_of_component";
 /// The parts whose bodies the script writes as finished shapes, whatever steps the model has for them.
 const STORED: &str = "stored_parts";
+/// The parts with fixed changes in the script. Their original reading may be entirely stored,
+/// but their replacements must meet the ordinary tolerances in the final comparison too.
+pub const FIXED: &str = "fixed_parts";
 
 /// Names the folder where SolidCraft keeps the files it read.
 pub const IMPORT_CACHE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
@@ -436,7 +439,7 @@ fn part_of_step<'a>(model: &'a Value, script: &Value, step: usize) -> Option<&'a
 }
 
 /// The number of the step that stopped a script, from what `solidcraft-cli` printed.
-fn failed_step(stderr: &str) -> Option<usize> {
+pub(crate) fn failed_step(stderr: &str) -> Option<usize> {
     stderr.lines().find_map(|line| {
         let (_, rest) = line.split_once("step ")?;
         let (number, rest) = rest.split_once(" (")?;
@@ -862,6 +865,26 @@ fn built_bounds(actual: &Value) -> Option<[[f64; 3]; 2]> {
 /// How far a built body may be off its box in Fusion, in mm.
 fn box_allowance(actual: &Value) -> f64 {
     (bbox_diagonal(actual) * BOX_TOLERANCE).max(BOX_TOLERANCE_MM)
+}
+
+/// Two measured solids at a fixed change, with names matched by the caller. Unlike a stored
+/// finished part, these must agree at the ordinary tolerance, including their face counts.
+pub fn same_solid(expected: &Value, actual: &Value) -> bool {
+    let (Some(e), Some(a)) = (built_bounds(expected), built_bounds(actual)) else {
+        return false;
+    };
+    let faces = expected["faces"].as_u64();
+    let normalized = json!({"volume_mm3": expected["volume_mm3"],
+        "area_mm2": expected["area_mm2"], "center_of_mass_mm": expected["center_of_mass"],
+        "bounds_mm": e});
+    faces.is_some()
+        && faces == actual["faces"].as_u64()
+        && vec3(expected.get("center_of_mass")).is_some()
+        && distance(&normalized, actual) <= TOLERANCE
+        && (0..3).all(|k| {
+            (e[0][k] - a[0][k]).abs() <= box_allowance(actual)
+                && (e[1][k] - a[1][k]).abs() <= box_allowance(actual)
+        })
 }
 
 /// How far apart two surface bodies are, by area and by box: they have no volume or center.
@@ -1333,11 +1356,17 @@ fn only_stored(model: &Value, part: Option<&str>) -> bool {
     if list(model, STORED).iter().any(|stored| stored == key) {
         return true;
     }
+    if list(model, FIXED).iter().any(|fixed| fixed == key) {
+        return false;
+    }
     let rows = document_of(model, part).and_then(|document| document["timeline"].as_array());
     let mut stored = false;
     for row in rows.into_iter().flatten() {
         if row["suppressed"] == json!(true) {
             continue;
+        }
+        if row["fixed"] == true {
+            return false;
         }
         match row["kind"].as_str() {
             Some("base_step") => stored = true,
@@ -1651,7 +1680,9 @@ pub fn run(
     if let Some(model) = model_json.as_object_mut() {
         model.insert(STORED.to_string(), json!(stored));
     }
-    if let Some(why) = runs::too_many(&read_script(script)) {
+    let script_json = read_script(script);
+    model_json[FIXED] = script_json[FIXED].clone();
+    if let Some(why) = runs::too_many(&script_json) {
         return Ok(not_built(&why));
     }
     let cli = find_cli(cli);
@@ -1659,13 +1690,13 @@ pub fn run(
     let own_folder = if alone {
         Some(Folder::new("cache")?)
     } else {
-        crate::imports::read_ahead(&read_script(script), folder, &cli);
+        crate::imports::read_ahead(&script_json, folder, &cli);
         None
     };
     if let Some(design) = keep {
         match crate::kept::measure(script, &cli, design) {
             Ok(Some(mut eval)) => {
-                join_lumps(&read_script(script), &mut eval);
+                join_lumps(&script_json, &mut eval);
                 return Ok(compare(&model_json, &eval));
             }
             Ok(None) => {}
@@ -1674,7 +1705,6 @@ pub fn run(
     }
     // Hiding a body changes no shape, and SolidCraft's name for the body of a copy isn't always
     // known, so the comparison goes without those commands. The add-in hides them by their place.
-    let script_json = read_script(script);
     let hides = hiding_steps(&script_json);
     let shown = match &hides {
         Some(range) => Some(without_steps(script, &script_json, range)?),
@@ -2720,6 +2750,16 @@ echo 'MEASURED'
         ] {
             assert!(!compare(&with(rows), &built).ok);
         }
+        // The comparison reads Fusion's original model. Script metadata states that its stored
+        // reading was replaced by fixed changes, even before that new timeline is saved.
+        let mut fixed = shape.clone();
+        fixed[FIXED] = json!([SINGLE_PART]);
+        assert!(!compare(&fixed, &built).ok);
+        fixed[STORED] = json!([SINGLE_PART]);
+        assert!(compare(&fixed, &built).ok);
+        let mut generated = stored;
+        generated["fixed"] = json!(true);
+        assert!(!compare(&with(json!([generated])), &built).ok);
         // Nothing else may be off, and the area not by much.
         for (at, value) in [
             ("/bodies/0/area_mm2", json!(3804.0)),

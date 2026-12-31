@@ -245,7 +245,11 @@ fn base_steps(
             })
             .ok_or_else(|| format!("stored body {name:?}: the STEP shapes must carry its Fusion name, so the same body can be found in the exported design"))?;
         let path = format!("base-{index}-{j}.step");
-        let component = format!("__base_{index}_{j}");
+        let component = if item["fixed"] == true {
+            format!("{} ({})", str_of(item, "name").unwrap_or("Fixed"), j + 1)
+        } else {
+            format!("__base_{index}_{j}")
+        };
         commands.push(cmd(
             "file.insert_step",
             json!({"path":path,"name":component,"link":false,"names":"solid","up":"z"}),
@@ -255,6 +259,16 @@ fn base_steps(
             json!({"bodies":pieces,"component":"root"}),
         ));
         commands.push(cmd("component.activate", json!({"component":"root"})));
+        // A fixed piece can contain several disconnected lumps. It is one tool body, just as
+        // Fusion's snapshot is one body, so keep those lumps together before a later combine.
+        if item["fixed"] == true && pieces.len() > 1 {
+            commands.push(cmd(
+                "solid.combine",
+                json!({"target": pieces[0], "tools": pieces[1..], "operation": "join",
+                    "keep_tools": false, "touching": "one_body",
+                    "name": format!("{} grouped", str_of(item, "name").unwrap_or("Fixed"))}),
+            ));
+        }
         sidecars.push(Sidecar {
             path,
             text,
@@ -677,6 +691,9 @@ fn emit_combine(
     }
     let mut params = json!({"name": name, "target": target, "tools": tools,
         "operation": operation, "keep_tools": keep});
+    if item["fixed"] == true && operation == "join" {
+        params["touching"] = json!("one_body");
+    }
     if !pieces.is_empty() {
         params["body_names"] = json!(pieces);
     }
@@ -696,11 +713,12 @@ fn emit_combine(
             ));
         }
     } else if !pieces.is_empty() {
-        out.push(cmd(
-            "solid.combine",
-            json!({"target": target, "tools": pieces,
-            "operation": "join", "keep_tools": false, "touching": "one_body"}),
-        ));
+        let mut params = json!({"target": target, "tools": pieces,
+            "operation": "join", "keep_tools": false, "touching": "one_body"});
+        if item["fixed"] == true {
+            params["name"] = json!(format!("{name} pieces"));
+        }
+        out.push(cmd("solid.combine", params));
     }
     Ok(())
 }
@@ -938,11 +956,38 @@ impl BodyNames {
         start: usize,
         step: &str,
     ) -> Result<(), String> {
+        self.follow_grouped(commands, start, step, false)
+    }
+
+    fn follow_grouped(
+        &mut self,
+        commands: &mut Vec<Value>,
+        start: usize,
+        step: &str,
+        group_lumps: bool,
+    ) -> Result<(), String> {
         let mut next = self.clone();
         let mut named_only = None;
         let end = commands.len();
         let mut settled = Vec::new();
         for (at, command) in commands.iter_mut().enumerate().take(end).skip(start) {
+            // The fixed import explicitly joins all of a stored body's lumps. Its first name
+            // identifies one imported solid here, and identifies the grouped body afterward.
+            if group_lumps
+                && command["command"] == "solid.combine"
+                && command["params"]["operation"] == "join"
+                && command["params"]["touching"] == "one_body"
+            {
+                if let Some(target) = command["params"]["target"].as_str() {
+                    next.several.remove(target);
+                }
+                for tool in arr_of(&command["params"], "tools")
+                    .iter()
+                    .filter_map(Value::as_str)
+                {
+                    next.several.remove(tool);
+                }
+            }
             let renaming = command["command"] == "body.rename";
             let mut used = Vec::new();
             used_bodies(&command["params"], &mut used);
@@ -5667,6 +5712,8 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         params.insert("matrix".into(), need_val(item, "matrix", name)?.clone());
                         params.insert("name".into(), json!(name));
                         copy_names(item, name, bodies.len(), &mut params)?;
+                    } else if item["fixed"] == true {
+                        params.insert("name".into(), json!(name));
                     }
                     commands.push(cmd(
                         if kind == "move" {
@@ -5773,7 +5820,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             }
             Ok(())
         })();
-        let result = result.and_then(|()| names.follow(&mut commands, checkpoint, name));
+        let result = result.and_then(|()| {
+            if item["fixed"] == true {
+                names.follow_grouped(&mut commands, checkpoint, name, true)
+            } else {
+                names.follow(&mut commands, checkpoint, name)
+            }
+        });
         if let Err(reason) = result {
             commands.truncate(checkpoint);
             sidecars.truncate(sidecar_checkpoint);
@@ -8052,6 +8105,33 @@ mod body_name_tests {
     }
 
     #[test]
+    fn fixed_imports_and_removals_keep_the_refused_steps_name() {
+        let name = "Fillet1 (fixed, cut piece)";
+        let model = json!({"schema": MODEL_SCHEMA, "timeline": [
+            {"kind": "base_step", "name": name, "fixed": true, "step_bodies": [
+                {"name": "Tool", "step_text": "DATA;\n#10=MANIFOLD_SOLID_BREP('Tool',#1);\n#11=MANIFOLD_SOLID_BREP('Tool',#2);\nENDSEC;"}]},
+            {"kind": "remove", "name": "Fillet1 (fixed, cut)", "fixed": true, "bodies": ["Tool"]}]});
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let commands = arr_of(&emitted.script, "commands");
+        for id in ["file.insert_step", "solid.combine", "solid.remove"] {
+            let command = commands
+                .iter()
+                .find(|command| command["command"] == id)
+                .unwrap();
+            assert!(command["params"]["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("Fillet1 (fixed,"));
+        }
+        let join = json!({"name": "Fillet1 (fixed, join)", "fixed": true,
+            "target": "Block", "tools": ["Tool"], "operation": "join", "keep_tools": false});
+        let mut commands = Vec::new();
+        emit_combine(&join, None, 3, &HashSet::new(), &mut commands).unwrap();
+        assert_eq!(commands[0]["params"]["touching"], "one_body");
+    }
+
+    #[test]
     fn the_pieces_of_a_stored_body_keep_clear_of_the_other_names() {
         let file = |name: &str, count: usize| {
             let solids = (0..count)
@@ -8075,6 +8155,23 @@ mod body_name_tests {
         };
         assert!(step("Block").unwrap_err().contains("more than one body"));
         assert!(step("Block (2)").is_ok());
+
+        let mut fixed = item;
+        fixed["fixed"] = json!(true);
+        let (mut commands, _) = base_steps(&fixed, 0, &HashSet::new()).unwrap();
+        let group = commands
+            .iter()
+            .find(|command| command["command"] == "solid.combine")
+            .unwrap();
+        assert_eq!(group["params"]["target"], "Block");
+        assert_eq!(group["params"]["tools"], json!(["Block (3)"]));
+        assert_eq!(group["params"]["touching"], "one_body");
+        let mut names = BodyNames::default();
+        names
+            .follow_grouped(&mut commands, 0, "Fixed", true)
+            .unwrap();
+        let mut moved = vec![cmd("solid.move", json!({"bodies": ["Block"]}))];
+        names.follow(&mut moved, 0, "Move").unwrap();
     }
 
     #[test]

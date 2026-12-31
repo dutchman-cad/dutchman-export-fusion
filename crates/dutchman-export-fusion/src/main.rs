@@ -4,6 +4,7 @@
 
 mod alone;
 mod edge_bodies;
+mod fixed;
 mod imports;
 mod install;
 mod kept;
@@ -291,6 +292,7 @@ fn emit_parts(
     only: Option<&str>,
 ) -> Result<Emitted, String> {
     let names = solidcraft_emit::parameter_names(model);
+    versions.prefer_fixed(model, forced);
     loop {
         let written = with_history(versions.applied(model), history);
         let mut written = solidcraft_emit::with_parameter_names(written, &names);
@@ -302,8 +304,19 @@ fn emit_parts(
             None => solidcraft_emit::emit_with(&written, forced),
         };
         match emitted {
-            Ok(emitted) => {
+            Ok(mut emitted) => {
                 if !versions.next_of_lost(model, &emitted, forced) {
+                    let fixed: Vec<&str> = solidcraft_emit::parts(&written)
+                        .into_iter()
+                        .filter(|(key, document)| {
+                            fixed::count(document) > 0
+                                && !emitted.stored.iter().any(|part| part.key == *key)
+                        })
+                        .map(|(key, _)| key)
+                        .collect();
+                    if !fixed.is_empty() {
+                        emitted.script[validate::FIXED] = json!(fixed);
+                    }
                     return Ok(emitted);
                 }
             }
@@ -443,6 +456,7 @@ fn complete_with(
     surfaces::drop_unreadable(&mut model, &validate::find_cli(cli))?;
     surfaces::save_marks(model_path, &model)?;
     let trials = trials::settle(&mut model, output, cli, &forced, runs.max(1));
+    let had_fixed = fixed::prepare(&mut model, &validate::find_cli(cli), &forced);
     let start = || Found {
         forced: forced.clone(),
         ..Found::default()
@@ -555,7 +569,7 @@ fn complete_with(
         &versions,
         trials,
     );
-    let changed = had_check || had_trials || check.is_some() || versions.any_in_use();
+    let changed = had_check || had_trials || had_fixed || check.is_some() || versions.any_in_use();
     if let (Some(check), Some(fields)) = (check, model.as_object_mut()) {
         fields.insert(CHECK.into(), check);
     }
@@ -592,7 +606,12 @@ fn check_of(
         })
         .collect();
     let tries = try_log::collect(model);
-    if fell_back.is_empty() && trials.is_none() && tries.is_empty() {
+    let fixed: usize = parts
+        .iter()
+        .filter(|(key, _)| !emitted.stored.iter().any(|part| part.key == *key))
+        .map(|(_, document)| fixed::count(document))
+        .sum();
+    if fell_back.is_empty() && trials.is_none() && tries.is_empty() && fixed == 0 {
         return None;
     }
     let editable: usize = parts
@@ -615,7 +634,7 @@ fn check_of(
     let extra: Vec<&Value> = listed("extra").iter().map(|body| &body["name"]).collect();
     Some(
         json!({"compared": report["compared"] == json!(true), "wrong_bodies": wrong,
-        "slight_bodies": slight, "extra_bodies": extra, "editable_steps": editable, "fell_back": fell_back,
+        "slight_bodies": slight, "extra_bodies": extra, "editable_steps": editable, "fixed_steps": fixed, "fell_back": fell_back,
         "trials": trials.unwrap_or_default(), "tries": tries}),
     )
 }
@@ -1563,6 +1582,56 @@ echo '{{"bodies":[{}]}}'
         // A part that is right with all its steps has nothing to say.
         let (_, _, model, _) = tried(&offset_block(), &[], &[], &[0]);
         assert!(model.get(CHECK).is_none());
+    }
+
+    #[test]
+    fn the_check_counts_fixed_changes_without_counting_their_rows_as_editable() {
+        let mut model: Value =
+            serde_json::from_str(include_str!("../../../tests/models/box.json")).unwrap();
+        model["timeline"].as_array_mut().unwrap().extend([
+            json!({"kind": "empty_base", "name": "Fillet1 (fixed, unchanged)", "fixed": true,
+                "fixed_change": {"id": "t3", "name": "Fillet1"}}),
+            json!({"kind": "empty_base", "name": "Fillet2 (fixed, unchanged)", "fixed": true,
+                "fixed_change": {"id": "t4", "name": "Fillet2"}}),
+        ]);
+        let emitted = emit_parts(
+            &model,
+            &mut Versions::default(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(emitted.script[validate::FIXED], json!([SINGLE_PART]));
+        let report = json!({"compared": true, "bodies": []});
+        let check = check_of(
+            &model,
+            &emitted,
+            &report,
+            &BTreeMap::new(),
+            &Versions::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(check["editable_steps"], 1);
+        assert_eq!(check["fixed_steps"], 2);
+        let mut stored = emitted;
+        stored.stored.push(solidcraft_emit::StoredPart {
+            key: SINGLE_PART.into(),
+            reason: "refused".into(),
+        });
+        let check = check_of(
+            &model,
+            &stored,
+            &report,
+            &BTreeMap::new(),
+            &Versions::default(),
+            Some(Vec::new()),
+        )
+        .unwrap();
+        assert_eq!(check["fixed_steps"], 0);
+        assert_eq!(check["editable_steps"], 0);
     }
 
     #[test]
