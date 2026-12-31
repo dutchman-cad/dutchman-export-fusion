@@ -96,6 +96,12 @@ def plan(feature, entry, asked, ctx, made, faces=None):
             ways = _straight_end_ways(entry, check)
             if ways:
                 entry["other_ways"] = ways
+            if (getattr(check, "displaced", False) and getattr(ctx, "trying", False)
+                    and not getattr(ctx, "read_only", False)):
+                # Read the finished faces for the new trials without replacing the
+                # whole-path reading that was always exported.
+                check.keep_whole = True
+                entry["_sweep"] = check
         else:
             entry["_sweep"] = check
     return entry
@@ -532,11 +538,25 @@ def settle(feature, entry, check, ctx):
 
 
 def _carried_path(feature, entry, check, ctx):
-    """Keep the existing readings first, then offer bounded straight-end trials."""
+    """Keep the existing readings first, then offer trials from the nearest end."""
+    if (getattr(ctx, "trying", False)
+            and (entry.get("suppressed") or getattr(ctx, "read_only", False))):
+        raise Unsupported("sweep: " + check.reason)
+    later = _nearest_end_ways(feature, entry, check, ctx)
+    if getattr(check, "keep_whole", False):
+        if later:
+            entry.setdefault("other_ways", []).extend(later)
+        return []
     ways = _straight_end_ways(entry, check)
+    ways.extend(later)
     try:
         rows = _carried_reading(feature, entry, check, ctx)
     except Unsupported:
+        if (not ways and not getattr(ctx, "trying", False)
+                and _can_try_nearest_end(entry, check, ctx)):
+            # Register the refusal on the first reading so the part gets a trial.
+            # No new reading is written until that trial reads the step again.
+            ctx.tries(entry["name"], check.reason)
         if not ways or not ctx.tries(entry["name"], check.reason):
             raise
         steps = ways.pop(0)["steps"]
@@ -545,6 +565,102 @@ def _carried_path(feature, entry, check, ctx):
     if ways:
         entry.setdefault("other_ways", []).extend(ways)
     return rows
+
+
+def _can_try_nearest_end(entry, check, ctx):
+    return (not getattr(ctx, "read_only", False) and not entry.get("suppressed")
+            and getattr(check, "displaced", False) and not check.path.closed
+            and entry.get("orientation") == "perpendicular"
+            and not check.asked.taper and not check.asked.rail)
+
+
+def _nearest_end_ways(feature, entry, check, ctx):
+    """Whole-path trials from the end nearest the profile plane, after older readings.
+
+    A square tangent lets a copy of the profile move along it to the end, or lets a
+    straight link reach the end from the unchanged profile plane. Neither is proof.
+    """
+    if not getattr(ctx, "trying", False) or not _can_try_nearest_end(entry, check, ctx):
+        return []
+    try:
+        path = check.path
+        profile = check.sketches[entry["sketch"]]
+        normal = geometry.normalize(geometry.cross(check.plane["x_dir"], check.plane["y_dir"]))
+        height = lambda point: geometry.dot(sub(point, check.plane["origin"]), normal)
+        way = copy.deepcopy(path)
+        if abs(height(way.point(way.length))) < abs(height(way.point(0.0))):
+            way.reverse()
+        start, along = way.point(0.0), way.direction(0.0)
+        base = {key: copy.deepcopy(value) for key, value in entry.items()
+                if key not in ("other_ways", "_path_sketches", "_sweep")}
+        moved, refs = [], way.refs()
+        square = _square(way, normal)
+        if square:
+            gap = height(start) / geometry.dot(along, normal)
+            row = copy.deepcopy(profile)
+            row.update(id=entry["id"] + "_nearest_profile", name=entry["name"] + " moved profile",
+                       constraints=[], dimensions=[])
+            row.pop("formulas", None)
+            formulas.fix_plane(row, {
+                "origin": add(profile["plane"]["origin"], along, gap),
+                "x_dir": list(profile["plane"]["x_dir"]), "y_dir": list(profile["plane"]["y_dir"])})
+            moved.append(row)
+        sweep = {**base, "path": refs, "sketch": moved[0]["id"] if moved else entry["sketch"]}
+        ways = [{"steps": [*moved, sweep], "if_shape_differs": True}]
+        if square and abs(gap) > JOINT:
+            at_plane = add(start, along, -gap)
+            link = _straight_sketch(entry["id"] + "_nearest_link", entry["name"], at_plane,
+                                    [v * math.copysign(1.0, gap) for v in along], abs(gap))
+            ways.append({"steps": [link, {**base, "path": [{"sketch": link["id"], "curve": "line"}, *refs]}],
+                         "if_shape_differs": True})
+            # The two readings have the same far end. A surviving flat start cap,
+            # even a trimmed one, can distinguish their start planes.
+            if (_start_plane_shown(feature, at_plane, along)
+                    and not _start_plane_shown(feature, start, along)):
+                ways.reverse()
+        for number, reading in enumerate(ways, 1):
+            _snapshot_nearest_path(reading, entry, check, number)
+        return ways
+    except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, KeyError, ZeroDivisionError):
+        return []  # an optional reading cannot cost an existing one
+
+
+def _start_plane_shown(feature, point, along):
+    """Whether a flat face of this step is square to the path on this start plane."""
+    for key in ("startFaces", "faces", "endFaces"):
+        try:
+            faces = items(getattr(feature, key, None))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            continue
+        for face in faces:
+            try:
+                face = native(face)
+                if not object_end._of_the_step(face, feature) or type_name(face.geometry) != "Plane":
+                    continue
+                normal = geometry.normalize(units.vector3(face.geometry.normal))
+                if (math.dist(along, [v * geometry.dot(along, normal) for v in normal]) <= _SQUARE
+                        and abs(geometry.dot(sub(units.point3_mm(face.geometry.origin), point), normal))
+                        <= _NEAR / 10):
+                    return True
+            except (AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+                continue
+    return False
+
+
+def _snapshot_nearest_path(reading, entry, check, number):
+    """Keep captured path edges intact if an older reading trims them in place."""
+    sweep, snapshots = reading["steps"][-1], {}
+    for ref in sweep["path"]:
+        sid = ref["sketch"]
+        if sid not in check.own or sid in snapshots:
+            continue
+        row = copy.deepcopy(check.sketches[sid])
+        row.update(id=f"{entry['id']}_nearest{number}_edge{len(snapshots) + 1}",
+                   name=entry["name"] + " path snapshot", constraints=[], dimensions=[])
+        snapshots[sid] = row
+    sweep["path"] = [{**ref, "sketch": snapshots[ref["sketch"]]["id"]}
+                     if ref["sketch"] in snapshots else dict(ref) for ref in sweep["path"]]
+    reading["steps"] = [*snapshots.values(), *reading["steps"]]
 
 
 def _straight_end_ways(entry, check):
