@@ -1019,6 +1019,17 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             sheets.len(),
         ));
     }
+    let recomputed: Vec<Option<Value>> = expected
+        .iter()
+        .zip(matched.iter())
+        .map(|(e, a)| {
+            let part = e.get("part").and_then(Value::as_str);
+            let a = a.as_ref()?;
+            only_stored(model, part)
+                .then(|| as_recomputed(e, a))
+                .flatten()
+        })
+        .collect();
     let mut bodies = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     // The placed copies of a part say the same about its bodies.
@@ -1040,8 +1051,8 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             continue;
         };
         let finished = only_stored(model, part);
-        let again = if finished { as_recomputed(e, a) } else { None };
-        let e = again.as_ref().unwrap_or(e);
+        let again = recomputed[i].as_ref();
+        let e = again.unwrap_or(e);
         let ev = e.get("volume_mm3").and_then(Value::as_f64);
         let av = a.get("volume_mm3").and_then(Value::as_f64);
         let ea = e.get("area_mm2").and_then(Value::as_f64);
