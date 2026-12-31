@@ -263,10 +263,23 @@ def of(part):
     return other if isinstance(other, list) else [other] if other else []
 
 
+def with_fixed(part):
+    """The versions of a part that keep the steps before a refused one, the one with the most steps first."""
+    fixed = part.get("fixed")
+    return fixed if isinstance(fixed, list) else [fixed] if fixed else []
+
+
+def set_fixed(part, kept):
+    """Give the part these versions with fixed changes."""
+    part.pop("fixed", None)
+    if kept:
+        part["fixed"] = kept if len(kept) > 1 else kept[0]
+
+
 def every(part):
-    """The part, its other versions, its trial, and the version with fixed changes: whatever has a
-    timeline and warnings."""
-    return [part, *of(part), *(part[key] for key in ("trial", "fixed") if part.get(key))]
+    """The part, its other versions, its trial, and those with fixed changes: whatever has a timeline
+    and warnings."""
+    return [part, *of(part), *([part["trial"]] if part.get("trial") else []), *with_fixed(part)]
 
 
 class Budget:
@@ -360,6 +373,15 @@ def _read_trial(each, budget):
                              "tries": list(reading.ctx.tried), "try_ids": [record["id"] for record in records
                                                                          if record["step"] in reading.ctx.tried
                                                                          and record.get("pending")]}
+            try_log.finish([record for record in records if record["step"] not in reading.ctx.tried],
+                           "not reached", "an earlier step can't be exported")
+        elif reading.ctx.tried and not failures and trial.get("fixed") and (
+                count(trial["fixed"]["timeline"], reading.ctx)
+                > max(count(rows["timeline"], first.ctx) for rows in (part, *with_fixed(part)))):
+            # A step after them can't be exported. As a fixed change, it doesn't cost them.
+            kept = {**trial["fixed"], "tries": list(reading.ctx.tried),
+                    "try_ids": [record["id"] for record in records if record["step"] in reading.ctx.tried]}
+            set_fixed(part, [kept, *with_fixed(part)])
             try_log.finish([record for record in records if record["step"] not in reading.ctx.tried],
                            "not reached", "an earlier step can't be exported")
         elif reading.ctx.tried:

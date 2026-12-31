@@ -157,7 +157,7 @@ def _needs_body(entry):
 
 def _changes_body(entry):
     """Whether a row is a real step on a body, not a finished shape or something without a shape."""
-    return not (entry.get("suppressed") or entry["kind"] in _NO_BODY or entry["kind"] == "base_step"
+    return not (entry.get("suppressed") or entry["kind"] in _NO_BODY or entry["kind"] in ("base_step", "fixed_change")
                 or entry.get("parameters", {}).get("components"))
 
 
@@ -668,13 +668,28 @@ class StartShapes:
         if not any(map(_changes_body, (row for row in timeline[:ends[-1] + 1] if row["kind"] != "unsupported"))):
             return
         first = max(0, len(self.changes) - MOST_FIXED)
-        rows, begin = [], 0
+        rows, begin, joined = [], 0, []
         try:
             for change, end in list(zip(self.changes, ends))[first:]:
                 own = end >= 0 and timeline[end]["kind"] == "unsupported" and timeline[end]["id"] == change.tid
-                rows += timeline[begin:end + (0 if own else 1)]
-                rows.append({**self._bodies_after(change), "kind": "fixed_change", "reason": change.reason})
+                between = timeline[begin:end + (0 if own else 1)]
+                # Behind a step whose bodies can't be read, only what makes no body can be kept.
+                rows += [row for row in between if not _changes_body(row)
+                         and row["kind"] not in ("unsupported", "base_step")] if joined else between
                 begin = end + 1
+                try:
+                    after = self._bodies_after(change)
+                except Exception:
+                    if change is self.changes[-1]:
+                        raise
+                    joined.append(change.name)
+                    continue
+                if joined:
+                    owner = getattr(self.component, "name", "Component")
+                    self.ctx.warn(f"Info: {owner}/{change.name}: its fixed change also has {', '.join(joined)} and the "
+                                  "steps between them, because Fusion doesn't give the bodies there")
+                    joined = []
+                rows.append({**after, "kind": "fixed_change", "reason": change.reason})
         except Exception as exc:
             owner = getattr(self.component, "name", "Component")
             self.ctx.warn(f"Info: {owner}/{change.name}: the steps before it couldn't be kept: "

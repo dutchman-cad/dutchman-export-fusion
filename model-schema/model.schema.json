@@ -239,7 +239,7 @@
       }
     },
     "fixed": {
-      "$ref": "#/$defs/fixed"
+      "$ref": "#/$defs/fixedVersions"
     }
   },
   "additionalProperties": true,
@@ -4508,9 +4508,38 @@
           "items": {
             "type": "string"
           }
+        },
+        "tries": {
+          "type": "array",
+          "description": "The names of the steps that only the trial has.",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "try_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
+    },
+    "fixedVersions": {
+      "description": "One version with fixed changes, or several, the one with the most editable steps first.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/fixed"
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/fixed"
+          }
+        }
+      ]
     }
   }
 }

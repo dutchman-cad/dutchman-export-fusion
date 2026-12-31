@@ -120,6 +120,11 @@ def tidy_versions(found, given):
         new = _new_names({}, version["timeline"], given.get(key, {}))
         if new:
             version.update(_renamed(version, new))
+    for key, fixed in found.get("fixed", {}).items():
+        kept = versions.with_fixed({"fixed": fixed})
+        new = _new_names({}, [row for each in kept for row in each["timeline"]], given.get(key, {}))
+        if new:
+            found["fixed"][key] = _renamed(fixed, new)
     return found
 
 

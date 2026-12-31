@@ -905,6 +905,34 @@ def test_only_the_last_refused_steps_are_fixed_changes(monkeypatch):
                            ('offset_faces', 'Offset2')]
 
 
+def test_a_refused_step_whose_bodies_cannot_be_read_joins_the_next_one():
+    design, _ = boxed(odd(Body1=2), grow(3), odd('Odd2', Body1=4), grow(5, 'Offset2'))
+    export, after_first = design.export, [entry.name for entry in design.timeline._items].index('Odd1') + 1
+
+    def fail_there(options):
+        if design.timeline.markerPosition == after_first:
+            raise RuntimeError('InternalValidationError')
+        return export(options)
+    design.exportManager.execute = fail_there
+    part = exported(design)
+    assert fixed(part) == [('extrude', 'Own'), ('fixed_change', 'Odd2'), ('offset_faces', 'Offset2')]
+    assert any("Plate/Odd2: its fixed change also has Odd1 and the steps between them" in note
+               for note in part['fixed']['warnings'])
+
+
+def test_steps_that_are_tried_stay_before_a_refused_one():
+    part = exported(moved_faces(rounded(3, 'Round1'), odd('Odd2', Body1=4)))
+    tried, own = part['fixed']  # the one with the most steps comes first
+    assert rows(tried) == [('sketch', 'Sketch1'), ('extrude', 'Own'), ('offset_faces', 'MoveFace1'),
+                           ('chamfer', 'MoveFace1_2'), ('fillet', 'Round1'), ('fixed_change', 'Odd2')]
+    assert tried['tries'] == ['MoveFace1'] and 'trial' not in part
+    assert [row for row in rows(own) if row[0] == 'fixed_change'] == [('fixed_change', 'MoveFace1'),
+                                                                     ('fixed_change', 'Odd2')]
+    record = next(record for record in part['tries'] if record['id'] in tried['try_ids'])
+    assert record['step'] == 'MoveFace1' and record['pending']
+    assert not any('keeps no more steps editable' in note for note in part['warnings'])
+
+
 def test_a_part_has_no_fixed_change_when_nothing_stands_before_it():
     assert 'fixed' not in exported(plate(odd(Body1=2), grow(3)))
     assert 'fixed' not in exported(boxed(grow(2), grow(3, 'Offset2'))[0])
