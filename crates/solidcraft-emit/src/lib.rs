@@ -2116,9 +2116,9 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     }
     let opposite = if let Some(edges) = item.get("opposite_edges") {
         if !(two || angle)
-            || edges
-                .as_array()
-                .map_or(true, |edges| edges.is_empty() || !edges.iter().all(is_point))
+            || edges.as_array().map_or(true, |edges| {
+                edges.is_empty() || !edges.iter().all(is_point)
+            })
         {
             return Err(
                 "chamfer: opposite reference edges need two sizes and complete points".into(),
@@ -7270,7 +7270,12 @@ mod refusal_tests {
     fn opposite_reference_groups_require_two_sizes_and_complete_points() {
         let row = json!({"name":"Chamfer1", "distance_mm":3, "distance2_mm":1,
             "reference_flip":false, "edges":[[20,30,10]], "opposite_edges":[[20,0,10]]});
-        for edges in [json!([]), json!([[20, 0]]), json!([[20, "zero", 10]]), json!(null)] {
+        for edges in [
+            json!([]),
+            json!([[20, 0]]),
+            json!([[20, "zero", 10]]),
+            json!(null),
+        ] {
             let mut item = row.clone();
             item["opposite_edges"] = edges;
             let mut commands = Vec::new();
