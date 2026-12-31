@@ -51,6 +51,9 @@ const SLIGHT_CENTER_MM: f64 = 5e-3;
 const COMPONENTS: &str = "part_of_component";
 /// The parts whose bodies the script writes as finished shapes, whatever steps the model has for them.
 const STORED: &str = "stored_parts";
+/// The parts with fixed changes in the script. Their original reading may be entirely stored,
+/// but their replacements must meet the ordinary tolerances in the final comparison too.
+pub const FIXED: &str = "fixed_parts";
 
 /// Names the folder where SolidCraft keeps the files it read.
 pub const IMPORT_CACHE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
@@ -111,10 +114,14 @@ fn volume_off(expected: &Value, stated: f64, built: f64) -> VolumeOff {
 struct ByMesh {
     area: Option<f64>,
     center: Option<f64>,
+    /// The center is further off than an imprecise one can be. Only the mesh is right about it then.
+    center_misstated: bool,
 }
 
 /// The mesh speaks for the area and the center when it has the built volume. It has to be as close to Fusion's
-/// own numbers as it has to be for the volume.
+/// own numbers as it has to be for the volume. A center can be off by any amount, though, where the volume and
+/// the area that Fusion states agree with both SolidCraft and the mesh: Fusion then measured the same shape, and
+/// two of three put its center in one place.
 fn by_mesh(expected: &Value, actual: &Value) -> ByMesh {
     let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
     let confirmed = match (
@@ -129,7 +136,7 @@ fn by_mesh(expected: &Value, actual: &Value) -> ByMesh {
     if !confirmed || expected.get("bounds_mm").is_none() {
         return ByMesh::default();
     }
-    let area = match (
+    let areas = match (
         number(expected, "area_mm2"),
         number(expected, "mesh_area_mm2"),
         number(actual, "area_mm2"),
@@ -161,9 +168,19 @@ fn by_mesh(expected: &Value, actual: &Value) -> ByMesh {
     let only_mesh = |(stated, mesh, between): (f64, f64, f64)| {
         (stated > TOLERANCE && mesh <= MESH_TOLERANCE && between <= most).then_some(mesh)
     };
+    let same_shape = areas.is_some_and(|(stated, mesh, between)| {
+        stated <= TOLERANCE && mesh <= TOLERANCE && between <= TOLERANCE
+    }) && match (number(expected, "volume_mm3"), number(actual, "volume_mm3")) {
+        (Some(stated), Some(built)) => rel_error(built, stated) <= TOLERANCE,
+        _ => false,
+    };
+    let misstated = center
+        .filter(|&(_, mesh, between)| same_shape && mesh <= MESH_TOLERANCE && between > most)
+        .map(|(_, mesh, _)| mesh);
     ByMesh {
-        area: area.and_then(only_mesh),
-        center: center.and_then(only_mesh),
+        area: areas.and_then(only_mesh),
+        center: center.and_then(only_mesh).or(misstated),
+        center_misstated: misstated.is_some(),
     }
 }
 
@@ -267,19 +284,9 @@ fn placed_bodies(
                 body["name"] = json!(format!("{part}/{name}"));
                 body["own_name"] = json!(name);
                 body["part"] = json!(id);
-                for key in ["center_of_mass_mm", "mesh_center_mm"] {
-                    if let Some(c) = vec3(body.get(key)) {
-                        let at = |r: usize| {
-                            world[r] * c[0]
-                                + world[r + 1] * c[1]
-                                + world[r + 2] * c[2]
-                                + world[r + 3]
-                        };
-                        body[key] = json!([at(0), at(4), at(8)]);
-                    }
-                }
-                if let Some(own) = bounds(body.get("bounds_mm")) {
-                    body["bounds_mm"] = json!(placed_bounds(own, &world));
+                place_numbers(&mut body, &world);
+                if let Some(again) = body.get_mut("recomputed").filter(|again| again.is_object()) {
+                    place_numbers(again, &world);
                 }
                 out.push(body);
             }
@@ -293,6 +300,32 @@ fn placed_bodies(
             out,
         );
     }
+}
+
+/// Put the points and the box of a body row where the assembly has the part.
+fn place_numbers(row: &mut Value, world: &[f64; 12]) {
+    for key in ["center_of_mass_mm", "mesh_center_mm"] {
+        if let Some(c) = vec3(row.get(key)) {
+            let at = |r: usize| {
+                world[r] * c[0] + world[r + 1] * c[1] + world[r + 2] * c[2] + world[r + 3]
+            };
+            row[key] = json!([at(0), at(4), at(8)]);
+        }
+    }
+    if let Some(own) = bounds(row.get("bounds_mm")) {
+        row["bounds_mm"] = json!(placed_bounds(own, world));
+    }
+}
+
+/// The body as Fusion has it since it computed an outdated linked design again, when that is the shape
+/// that SolidCraft built and the one from before isn't.
+fn as_recomputed(expected: &Value, actual: &Value) -> Option<Value> {
+    let again = expected.get("recomputed")?.as_object()?;
+    let mut row = expected.clone();
+    let own = row.as_object_mut()?;
+    own.retain(|key, _| key != "recomputed" && key != "bounds_mm" && !key.starts_with("mesh_"));
+    own.extend(again.clone());
+    (distance(expected, actual) > TOLERANCE && distance(&row, actual) <= TOLERANCE).then_some(row)
 }
 
 /// The bodies the script must build: the part's own, or those of every placed part. An
@@ -406,7 +439,7 @@ fn part_of_step<'a>(model: &'a Value, script: &Value, step: usize) -> Option<&'a
 }
 
 /// The number of the step that stopped a script, from what `solidcraft-cli` printed.
-fn failed_step(stderr: &str) -> Option<usize> {
+pub(crate) fn failed_step(stderr: &str) -> Option<usize> {
     stderr.lines().find_map(|line| {
         let (_, rest) = line.split_once("step ")?;
         let (number, rest) = rest.split_once(" (")?;
@@ -834,6 +867,26 @@ fn box_allowance(actual: &Value) -> f64 {
     (bbox_diagonal(actual) * BOX_TOLERANCE).max(BOX_TOLERANCE_MM)
 }
 
+/// Two measured solids at a fixed change, with names matched by the caller. Unlike a stored
+/// finished part, these must agree at the ordinary tolerance, including their face counts.
+pub fn same_solid(expected: &Value, actual: &Value) -> bool {
+    let (Some(e), Some(a)) = (built_bounds(expected), built_bounds(actual)) else {
+        return false;
+    };
+    let faces = expected["faces"].as_u64();
+    let normalized = json!({"volume_mm3": expected["volume_mm3"],
+        "area_mm2": expected["area_mm2"], "center_of_mass_mm": expected["center_of_mass"],
+        "bounds_mm": e});
+    faces.is_some()
+        && faces == actual["faces"].as_u64()
+        && vec3(expected.get("center_of_mass")).is_some()
+        && distance(&normalized, actual) <= TOLERANCE
+        && (0..3).all(|k| {
+            (e[0][k] - a[0][k]).abs() <= box_allowance(actual)
+                && (e[1][k] - a[1][k]).abs() <= box_allowance(actual)
+        })
+}
+
 /// How far apart two surface bodies are, by area and by box: they have no volume or center.
 pub fn surface_distance(expected: &Value, actual: &Value) -> f64 {
     let number = |v: &Value| v.get("area_mm2").and_then(Value::as_f64);
@@ -989,11 +1042,23 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
             sheets.len(),
         ));
     }
+    let recomputed: Vec<Option<Value>> = expected
+        .iter()
+        .zip(matched.iter())
+        .map(|(e, a)| {
+            let part = e.get("part").and_then(Value::as_str);
+            let a = a.as_ref()?;
+            only_stored(model, part)
+                .then(|| as_recomputed(e, a))
+                .flatten()
+        })
+        .collect();
     let mut bodies = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     // The placed copies of a part say the same about its bodies.
     let mut noted: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     let mut noted_too: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
+    let mut noted_center: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     let mut slight_notes: Vec<String> = Vec::new();
     let mut noted_slight: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
     for (i, (e, a)) in expected.iter().zip(matched.iter()).enumerate() {
@@ -1008,6 +1073,9 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 .push(json!({"index": i, "name": name, "part": part, "ok": false, "built": false}));
             continue;
         };
+        let finished = only_stored(model, part);
+        let again = recomputed[i].as_ref();
+        let e = again.unwrap_or(e);
         let ev = e.get("volume_mm3").and_then(Value::as_f64);
         let av = a.get("volume_mm3").and_then(Value::as_f64);
         let ea = e.get("area_mm2").and_then(Value::as_f64);
@@ -1015,7 +1083,6 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         let ec = vec3(e.get("center_of_mass_mm"));
         let ac = vec3(a.get("center_of_mass"));
         let mut entry = json!({"index": i, "name": name, "part": part});
-        let finished = only_stored(model, part);
         if finished {
             entry["finished_shape"] = json!(true);
         }
@@ -1128,10 +1195,16 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
                 entry[key]["imprecise"] = json!(true);
                 label
             })
+            .filter(|label| *label != "center" || !meshed.center_misstated)
             .collect();
             let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
             if !too.is_empty() && noted_too.insert((part, own)) {
                 notes.push(imprecise_too_note(model, part, own, &too));
+            }
+            if let (true, Some(off)) = (meshed.center_misstated, center_off) {
+                if noted_center.insert((part, own)) {
+                    notes.push(center_note(model, part, own, off));
+                }
             }
         }
         if let Some(off) = area_off {
@@ -1148,6 +1221,13 @@ pub fn compare(model: &Value, eval: &Value) -> Report {
         }
         let mass_ok = body_ok && volume_ok;
         body_ok = mass_ok && fits;
+        if body_ok && again.is_some() {
+            let own = e.get("own_name").and_then(Value::as_str).unwrap_or(name);
+            let note = recomputed_note(model, part, own);
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
         if !mass_ok {
             problems.push(format!("body {name}: mass properties differ from Fusion (tolerance {TOLERANCE}); see body comparison"));
         }
@@ -1276,11 +1356,17 @@ fn only_stored(model: &Value, part: Option<&str>) -> bool {
     if list(model, STORED).iter().any(|stored| stored == key) {
         return true;
     }
+    if list(model, FIXED).iter().any(|fixed| fixed == key) {
+        return false;
+    }
     let rows = document_of(model, part).and_then(|document| document["timeline"].as_array());
     let mut stored = false;
     for row in rows.into_iter().flatten() {
         if row["suppressed"] == json!(true) {
             continue;
+        }
+        if row["fixed"] == true {
+            return false;
         }
         match row["kind"].as_str() {
             Some("base_step") => stored = true,
@@ -1356,6 +1442,23 @@ fn imprecise_too_note(model: &Value, part: Option<&str>, body: &str, what: &[&st
         "Info: {}: Fusion states an imprecise {} for this body, which counts as right: a fine mesh of it agrees with SolidCraft",
         place_of(model, part, body),
         what.join(" and ")
+    )
+}
+
+/// The same for a center that Fusion states in a wrong place, `off` mm away.
+fn center_note(model: &Value, part: Option<&str>, body: &str, off: f64) -> String {
+    format!(
+        "Info: {}: SolidCraft's body agrees with a fine mesh of Fusion's. Only the center of mass that Fusion states is {} mm away, so the body counts as right",
+        place_of(model, part, body),
+        two_digits(off)
+    )
+}
+
+/// What to say about a finished shape that Fusion computed again when it wrote it.
+fn recomputed_note(model: &Value, part: Option<&str>, body: &str) -> String {
+    format!(
+        "{}: the linked design is outdated in Fusion. Fusion computed this body again when it was exported, and the design has that shape, not the one on screen before. Update the linked design in Fusion to see it",
+        place_of(model, part, body)
     )
 }
 
@@ -1577,7 +1680,9 @@ pub fn run(
     if let Some(model) = model_json.as_object_mut() {
         model.insert(STORED.to_string(), json!(stored));
     }
-    if let Some(why) = runs::too_many(&read_script(script)) {
+    let script_json = read_script(script);
+    model_json[FIXED] = script_json[FIXED].clone();
+    if let Some(why) = runs::too_many(&script_json) {
         return Ok(not_built(&why));
     }
     let cli = find_cli(cli);
@@ -1585,13 +1690,13 @@ pub fn run(
     let own_folder = if alone {
         Some(Folder::new("cache")?)
     } else {
-        crate::imports::read_ahead(&read_script(script), folder, &cli);
+        crate::imports::read_ahead(&script_json, folder, &cli);
         None
     };
     if let Some(design) = keep {
         match crate::kept::measure(script, &cli, design) {
             Ok(Some(mut eval)) => {
-                join_lumps(&read_script(script), &mut eval);
+                join_lumps(&script_json, &mut eval);
                 return Ok(compare(&model_json, &eval));
             }
             Ok(None) => {}
@@ -1600,7 +1705,6 @@ pub fn run(
     }
     // Hiding a body changes no shape, and SolidCraft's name for the body of a copy isn't always
     // known, so the comparison goes without those commands. The add-in hides them by their place.
-    let script_json = read_script(script);
     let hides = hiding_steps(&script_json);
     let shown = match &hides {
         Some(range) => Some(without_steps(script, &script_json, range)?),
@@ -2646,6 +2750,16 @@ echo 'MEASURED'
         ] {
             assert!(!compare(&with(rows), &built).ok);
         }
+        // The comparison reads Fusion's original model. Script metadata states that its stored
+        // reading was replaced by fixed changes, even before that new timeline is saved.
+        let mut fixed = shape.clone();
+        fixed[FIXED] = json!([SINGLE_PART]);
+        assert!(!compare(&fixed, &built).ok);
+        fixed[STORED] = json!([SINGLE_PART]);
+        assert!(compare(&fixed, &built).ok);
+        let mut generated = stored;
+        generated["fixed"] = json!(true);
+        assert!(!compare(&with(json!([generated])), &built).ok);
         // Nothing else may be off, and the area not by much.
         for (at, value) in [
             ("/bodies/0/area_mm2", json!(3804.0)),
@@ -2885,6 +2999,89 @@ echo 'MEASURED'
         built["bodies"][0]["area_mm2"] = json!(3801.05);
         built["bodies"][0]["center_of_mass"] = json!([20.0, 15.0205, 5.0]);
         (model, built)
+    }
+
+    /// Fusion states a center 0.5 mm away, and the right volume and area.
+    fn misstated_center() -> (Value, Value) {
+        let mut model = meshed_model();
+        let stated = model["bodies"][0]["volume_mm3"].as_f64().unwrap();
+        let area = model["bodies"][0]["area_mm2"].as_f64().unwrap();
+        model["bodies"][0]["mesh_volume_mm3"] = json!(stated);
+        model["bodies"][0]["mesh_area_mm2"] = json!(area);
+        model["bodies"][0]["mesh_center_mm"] = json!([20.0, 15.5, 5.0]);
+        let mut built = eval(stated);
+        built["bodies"][0]["area_mm2"] = json!(area);
+        built["bodies"][0]["center_of_mass"] = json!([20.0, 15.5, 5.0]);
+        (model, built)
+    }
+
+    #[test]
+    fn a_center_that_fusion_states_in_a_wrong_place_is_no_fault_of_the_body() {
+        let (model, built) = misstated_center();
+        let report = compare(&model, &built);
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(report.json["problems"], json!([]));
+        assert_eq!(
+            notes(&report.json),
+            ["Info: Shell/Body1: SolidCraft's body agrees with a fine mesh of Fusion's. Only the center of mass that Fusion states is 0.50 mm away, so the body counts as right"]
+        );
+    }
+
+    #[test]
+    fn a_misstated_center_needs_the_mesh_the_volume_and_the_area() {
+        // SolidCraft's center isn't where the mesh has it.
+        let (model, mut built) = misstated_center();
+        built["bodies"][0]["center_of_mass"] = json!([20.0, 15.4, 5.0]);
+        assert!(!compare(&model, &built).ok);
+        for (key, by) in [
+            ("volume_mm3", 1.0005),
+            ("area_mm2", 1.0005),
+            ("mesh_area_mm2", 1.0005),
+        ] {
+            let (mut model, built) = misstated_center();
+            let was = model["bodies"][0][key].as_f64().unwrap();
+            model["bodies"][0][key] = json!(was * by);
+            assert!(!compare(&model, &built).ok, "{key}");
+        }
+        for key in [
+            "mesh_volume_mm3",
+            "mesh_area_mm2",
+            "mesh_center_mm",
+            "bounds_mm",
+        ] {
+            let (mut model, built) = misstated_center();
+            model["bodies"][0].as_object_mut().unwrap().remove(key);
+            assert!(!compare(&model, &built).ok, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_shape_that_fusion_computed_again_is_compared_with_its_new_numbers() {
+        let mut model = finished_model();
+        model["bodies"][0]["recomputed"] = json!({"volume_mm3": 12000.0, "area_mm2": 4600.0,
+            "center_of_mass_mm": [20.0, 18.0, 5.0],
+            "bounds_mm": [[0.0, 0.0, 0.0], [40.0, 30.0, 10.0]]});
+        let mut built = eval(12000.0);
+        built["bodies"][0]["area_mm2"] = json!(4600.0);
+        built["bodies"][0]["center_of_mass"] = json!([20.0, 18.0, 5.0]);
+        let report = compare(&model, &built);
+        assert!(report.ok, "{}", report.json);
+        assert_eq!(notes(&report.json).len(), 1);
+        assert!(notes(&report.json)[0].contains("outdated in Fusion"));
+        // Any other shape stays wrong, and the one from before is right without a note.
+        assert!(!compare(&model, &eval(11000.0)).ok);
+        let mut before = model.clone();
+        before["bodies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("recomputed");
+        let volume = before["bodies"][0]["volume_mm3"].as_f64().unwrap();
+        let (with, without) = (
+            compare(&model, &eval(volume)),
+            compare(&before, &eval(volume)),
+        );
+        assert_eq!(with.ok, without.ok);
+        assert_eq!(notes(&with.json), notes(&without.json));
     }
 
     #[test]

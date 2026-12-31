@@ -6,7 +6,7 @@ read. Opened as a document of its own it reads like any other design.
 
 import sys
 
-from . import on_screen, progress
+from . import on_screen, progress, versions
 from .bodies import _properties
 from .common import component_key, is_direct, items, timeline_of
 from .features import named_bodies
@@ -160,6 +160,7 @@ class Taken:
     def finish(self, part):
         """Remove the bodies of other components from the part's steps and give its own bodies their
         names. Returns why that can't be done."""
+        versions.set_fixed(part, [each for each in versions.with_fixed(part) if not self.finish(each)])
         steps = part['timeline']
         if all(str(row.get('id', '')).startswith('stored') for row in steps):
             return None  # its finished shape, which holds only its own bodies

@@ -15,7 +15,8 @@ from fakes import NS, obj, pt
 from extract import formulas
 from extract.common import Context
 from extract.features import extract_move
-from extract.model import extract_timeline
+from extract.model import _extract_timeline, extract_timeline
+from extract.start_shape import used_bodies
 
 SCHEMA = json.loads((Path(__file__).parents[2] / 'model-schema' / 'model.schema.json').read_text(encoding='utf-8'))
 
@@ -64,17 +65,24 @@ class Step:
         return Live(self.feature, self.timeline, self.timeline._items.index(self))
 
 
-def export(*features):
+def export(*features, trying=False):
     """The exported rows of the steps, each checked against the schema."""
     steps = [Step(f, getattr(f, 'name', 'Copies')) for f in features]
     design = fakes.fake_design(steps)
+    for feature in features:
+        component = getattr(feature, 'parentComponent', None)
+        if component is not None:
+            design.allComponents[0].entityToken = component.entityToken
     for step in steps:
         step.timeline = design.timeline
-    rows = extract_timeline(design, Context())
+    ctx = Context()
+    ctx.trying = trying
+    rows = extract_timeline(design, ctx)
     assert design.timeline.markerPosition == len(steps)
     jsonschema = pytest.importorskip('jsonschema')
+    validator = jsonschema.Draft202012Validator({'$ref': '#/$defs/timelineItem', '$defs': SCHEMA['$defs']})
     for row in rows:
-        jsonschema.validate(row, {'$ref': '#/$defs/timelineItem', '$defs': SCHEMA['$defs']})
+        validator.validate(row)
     return rows
 
 
@@ -1254,3 +1262,192 @@ def test_a_pattern_of_a_move_of_faces_stays_one_of_the_step():
     move = obj('MoveFeature', name='Move1', isCopy=False, inputEntities=[obj('BRepFace')])
     row, = export(row_of(shifts((0, 0), (2, 0), (4, 0)), inputEntities=[move], directionOneEntity=X_EDGE))
     assert row['parameters']['features'] == ['Move1']
+
+
+def picked_face(body=None, center=(1, 1, .5)):
+    """A measured flat face with a 2 cm square boundary and an interior API point."""
+    component = obj('Component', bRepBodies=[])
+    body = body or obj('BRepBody', name='Body1', isSolid=True, parentComponent=component, faces=[])
+    component = body.parentComponent
+    x, y, z = center
+    corners = [(x-1, y-1, z), (x+1, y-1, z), (x+1, y+1, z), (x-1, y+1, z)]
+    edges = [obj('BRepEdge', evaluator=NS(getParameterExtents=lambda: (True, 0, 1),
+                getStrokes=lambda low, high, tolerance, a=a, b=b: (True, [pt(*a), pt(*b)])))
+             for a, b in zip(corners, corners[1:] + corners[:1])]
+    face = fakes.face('Plane', 4, center)
+    face.body, face.edges, face.pointOnFace = body, edges, pt(*center)
+    face.evaluator = NS(getParameterAtPoint=lambda p: (True, p), isParameterOnFace=lambda p: True)
+    body.faces.append(face)
+    component.bRepBodies = [body]
+    return face
+
+
+def export_faces(*features, trying=False):
+    """A named stock body whose earlier extrude lists none of the selected faces."""
+    pattern = features[-1]
+    body = pattern.inputEntities[0].body
+    sketch = fakes.box_sketch()
+    sketch.name = 'Sketch1'
+    seed = obj('ExtrudeFeature', name='Stock', profile=fakes.profile_for(sketch), operation=3,
+               hasTwoExtents=False, taperAngle=fakes.param(0), bodies=[body], faces=[],
+               extentDefinition=obj('DistanceExtentDefinition', distance=fakes.param(2)))
+    return export(sketch, seed, *features, trying=trying)[2:]
+
+
+@pytest.mark.parametrize('circular', [False, True])
+def test_native_face_trial_from_a_body_without_a_maker(circular):
+    face = picked_face()
+    pattern = (ring_of(None, math.pi, axis=AXIS) if circular else row_of(None, directionOneEntity=X_EDGE))
+    pattern.inputEntities, pattern.parentComponent = [face], face.body.parentComponent
+    row, = export_faces(pattern, trying=True)
+    assert row['kind'] == ('circular_pattern' if circular else 'rectangular_pattern'), row
+    assert row['parameters']['faces'] == [{'body': 'Body1', 'point': [10, 10, 5]}]
+    assert row['parameters']['body'] == 'Body1'
+    assert 'features' not in row['parameters'] and 'bodies' not in row['parameters']
+    if circular:
+        assert row['parameters']['count'] == 3 and row['parameters']['angle'] == 180
+        assert row['parameters']['axis'] == {'origin': [0, 0, 0], 'dir': [0, 0, 1]}
+    else:
+        assert row['parameters']['count1'] == 3 and row['parameters']['spacing1'] == 20
+
+
+@pytest.mark.parametrize('source_kind', ['BaseFeature', 'ThreadFeature', 'HoleFeature'])
+def test_native_face_trial_after_a_maker_that_cannot_be_repeated(source_kind):
+    from extract import features
+    from extract.model import _face_seeds
+    face, ctx = picked_face(), Context()
+    ctx.trying, ctx.place = True, 2
+    source = obj(source_kind, name='Seed', faces=[face])
+    pattern = row_of(None, inputEntities=[face], directionOneEntity=X_EDGE,
+                     parentComponent=face.body.parentComponent)
+    sources = _face_seeds(None, NS(name='Copies'), 0, pattern,
+        [(NS(entity=source), source, {'name': 'Seed', 'kind': 'unsupported'})], False,
+        tries=lambda why: ctx.tries('Copies', why), ctx=ctx)
+    row = features.extract_rectangular_pattern(pattern, 't3', 'Copies', False, ctx, sources)
+    features.settle_pattern(pattern, row, row.pop('_pattern'))
+    assert row['kind'] == 'rectangular_pattern', row
+    assert row['parameters']['faces'][0]['point'] == [10, 10, 5]
+
+
+def test_native_face_reading_follows_the_older_whole_feature_reading():
+    face = picked_face()
+    row = export_faces(hole([face]), row_of(IN_A_ROW, inputEntities=[face], directionOneEntity=X_EDGE,
+                 parentComponent=face.body.parentComponent), trying=True)[-1]
+    assert row['parameters']['features'] == ['Hole1']
+    assert row['other_ways'][0]['steps'][0]['parameters']['faces'] == [
+        {'body': 'Body1', 'point': [10, 10, 5]}]
+
+
+def test_native_face_trial_replaces_a_failed_instance_proof():
+    face = picked_face()
+    row = export_faces(hole([face]), row_of(None, inputEntities=[face], directionOneEntity=X_EDGE,
+                 parentComponent=face.body.parentComponent), trying=True)[-1]
+    assert row['kind'] == 'rectangular_pattern' and 'faces' in row['parameters'], row
+
+
+@pytest.mark.parametrize('change', ['second body', 'other component', 'edge point', 'unmeasurable edge'])
+def test_native_face_trial_keeps_unreadable_or_foreign_selections_refused(change):
+    face = picked_face()
+    faces = [face]
+    if change == 'second body':
+        other = picked_face()
+        # Even identical names do not make two bodies the same body.
+        other.body.parentComponent = face.body.parentComponent
+        faces.append(other)
+    elif change == 'other component':
+        pass
+    elif change == 'edge point':
+        face.pointOnFace = pt(0, 0, .5)
+    else:
+        face.edges[0].evaluator.getStrokes = lambda *args: (False, [])
+    component = obj('Component') if change == 'other component' else face.body.parentComponent
+    row, = export_faces(row_of(None, inputEntities=faces, directionOneEntity=X_EDGE,
+                        parentComponent=component), trying=True)
+    assert row['kind'] == 'unsupported', row
+
+
+def test_a_suppressed_face_pattern_is_never_tried():
+    face = picked_face()
+    ctx = Context()
+    ctx.trying = True
+    pattern = row_of(None, inputEntities=[face], directionOneEntity=X_EDGE,
+                     parentComponent=face.body.parentComponent)
+    design = fakes.fake_design([fakes.timeline_object(pattern, 'Copies', True)])
+    design.allComponents[0].entityToken = face.body.parentComponent.entityToken
+    row, = extract_timeline(design, ctx)
+    assert row['kind'] == 'unsupported' and row['suppressed']
+    assert 'pattern face selections are not supported' in row['reason']
+    assert ctx.tried == []
+
+
+def test_native_face_first_reading_still_refuses_without_a_maker():
+    face = picked_face()
+    row, = export_faces(row_of(None, inputEntities=[face], directionOneEntity=X_EDGE,
+                                  parentComponent=face.body.parentComponent))
+    why = row['reason']
+    assert why.endswith("pattern of faces: no earlier feature in this component made all the selected faces, "
+                   "and the first reading doesn't repeat faces on their own; without a maker: 1 of 1 (Plane)")
+
+
+def test_direct_pattern_reader_can_try_a_face_only_selection():
+    from extract import features
+    face, ctx = picked_face(), Context()
+    ctx.trying = True
+    pattern = row_of(None, inputEntities=[face], directionOneEntity=X_EDGE,
+                     parentComponent=face.body.parentComponent)
+    row = features.extract_rectangular_pattern(pattern, 't1', 'Copies', False, ctx)
+    features.settle_pattern(pattern, row, row.pop('_pattern'))
+    assert row['parameters']['faces'] == [{'body': 'Body1', 'point': [10, 10, 5]}]
+    assert 'pattern face selections are not supported' in ctx.warnings[0]
+
+
+@pytest.mark.parametrize('circular', [False, True])
+def test_native_face_trial_reuses_suppressed_copy_numbers(circular):
+    face = picked_face(center=(2, 0, 0))
+    if circular:
+        pattern = ring_of([SEED, QUARTER, HALF], math.pi, axis=NO_ORIGIN)
+        # A known axis through x = 3 gives the existing turn candidates.
+        pattern.axis = obj('ConstructionAxis', geometry=NS(origin=pt(3, 0, 0), direction=pt(0, 0, 1)))
+    else:
+        pattern = row_of(shifts((0, 0), (2, 0), (4, 0)), directionOneEntity=X_EDGE)
+    pattern.inputEntities, pattern.parentComponent = [face], face.body.parentComponent
+    pattern.suppressedElementsIds = [10]
+    for i, element in enumerate(pattern.patternElements):
+        element.isSuppressed = i == 1
+        element.faces = [fakes.face('Plane', 4, moved(element.transform, (2, 0, 0)))]
+    row, = export_faces(pattern, trying=True)
+    assert row['kind'] == ('circular_pattern' if circular else 'rectangular_pattern'), row
+    assert row['parameters']['skip'] == [2]
+    assert row['parameters']['faces'][0]['point'] == [20, 0, 0]
+
+
+def test_native_face_trial_reuses_the_two_halves_of_a_symmetric_row():
+    face = picked_face()
+    rows = export_faces(row_of(shifts((0, 0), (2, 0), (4, 0), (-2, 0), (-4, 0)), inputEntities=[face],
+                         directionOneEntity=X_EDGE, quantityOne=fakes.param(5),
+                         isSymmetricInDirectionOne=True, parentComponent=face.body.parentComponent), trying=True)
+    assert len(rows) == 2
+    assert [row['parameters']['dir1'] for row in rows] == [[1, 0, 0], [-1, 0, 0]]
+    assert all(row['parameters']['count1'] == 3 and row['parameters']['spacing1'] == 20 for row in rows)
+    assert all(row['parameters']['faces'] == [{'body': 'Body1', 'point': [10, 10, 5]}] for row in rows)
+    assert all(not row.get('other_ways') for row in rows)
+
+
+def test_native_face_trial_is_not_used_in_a_linked_component():
+    face, ctx = picked_face(), Context()
+    ctx.trying = True
+    pattern = row_of(None, inputEntities=[face], directionOneEntity=X_EDGE,
+                     parentComponent=face.body.parentComponent)
+    design = fakes.fake_design([fakes.timeline_object(pattern, 'Copies')])
+    design.allComponents[0].entityToken = face.body.parentComponent.entityToken
+    row = _extract_timeline(design, ctx, design.timeline.markerPosition, read_only=True)[-1]
+    assert row['kind'] == 'unsupported' and "a linked design's timeline isn't rolled" in row['reason']
+    assert ctx.tried == []
+
+
+def test_a_pattern_of_picked_faces_works_on_the_body_it_names():
+    face = picked_face()
+    row = {'kind': 'rectangular_pattern',
+           'parameters': {'faces': [{'body': 'Body1', 'point': [10, 10, 5]}], 'body': 'Body1'}}
+    pattern = row_of(None, inputEntities=[face], parentComponent=face.body.parentComponent)
+    assert used_bodies(pattern, row) == [face.body]

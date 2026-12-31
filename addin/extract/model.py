@@ -1,5 +1,6 @@
 """Walks the timeline and builds the neutral model."""
 
+import copy
 import os
 import re
 
@@ -181,6 +182,26 @@ def _roll_after(timeline, obj, marker, what):
 
 def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern", tries=lambda why: False,
                 ctx=None):
+    from . import selected_faces
+    if ctx is not None:
+        ctx.face_pattern_read = True
+        ctx.face_pattern_entry = (selected_faces.read(features.Reads(pattern), f't{ctx.place + 1}',
+                                  str(getattr(obj, 'name', None) or getattr(pattern, 'name', 'Pattern')),
+                                  False, ctx) if what == 'pattern' and not read_only else None)
+    try:
+        return _feature_face_seeds(timeline, obj, marker, pattern, earlier, read_only, what, tries, ctx)
+    except features.Unsupported as why:
+        trying = tries(str(why)) if ctx is not None and what == 'pattern' and not read_only else False
+        if not trying or ctx.face_pattern_entry is None:
+            raise
+        if timeline is not None and not _roll(timeline, obj, True, marker):
+            raise features.Unsupported(f"Fusion couldn't roll its timeline back to just before this {what}")
+        ctx.face_pattern_only = True
+        return ()
+
+
+def _feature_face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="pattern",
+                        tries=lambda why: False, ctx=None):
     """The features that made exactly the faces `pattern` repeats, or () when it repeats none.
     The marker is just before the pattern, and is there again afterward. `what` says whether it is
     a pattern or a mirror."""
@@ -190,13 +211,13 @@ def _face_seeds(timeline, obj, marker, pattern, earlier, read_only, what="patter
     if read_only:
         raise features.Unsupported(f"{what} of faces: a linked design's timeline isn't rolled, "
                                    "so the features that made the faces can't be checked")
+    # Refresh before reading even the component: the previous step's wrapper is stale here.
+    earlier = [(made_by, native(made_by.entity), entry) for made_by, _, entry in earlier]
     component = getattr(pattern, "parentComponent", None)
     if component is not None:
         key = component_key(component)
         earlier = [step for step in earlier if getattr(step[1], "parentComponent", None) is None
                    or component_key(step[1].parentComponent) == key]
-    # Every move of the timeline makes Fusion's older objects stale, so each one is fetched again.
-    earlier = [(made_by, native(made_by.entity), entry) for made_by, _, entry in earlier]
     moved = ctx.offset_makers if ctx is not None and what == "mirror" else None
     behind, rest = features.before_offsets(earlier, faces, moved) if moved else ([], faces)
     try:
@@ -311,7 +332,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         n, first, ctx.place = mark.number, mark.index, mark.place
         starts.lent |= mark.lent
         reason = f"{mark.ftype} {mark.name}: {versions.WITHOUT}" + starts.standing(starts.shared.get(id(mark.tobj)))
-        starts.cut_after(mark.tobj, f"t{n}", mark.name, reason, len(timeline))
+        starts.cut_after(mark.tobj, f"t{n}", mark.name, reason, len(timeline), timeline[-1] if timeline else None)
 
     def refuse(tobj, entry):
         """Add a step that can't be exported. The steps after it go on from the shape it leaves."""
@@ -329,7 +350,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         if read_only:
             refused = True
         else:
-            starts.cut_after(tobj, entry["id"], entry["name"], entry["reason"], len(timeline))
+            starts.cut_after(tobj, entry["id"], entry["name"], entry["reason"], len(timeline), entry)
             refused = False
 
     for i in range(first, tl.count):
@@ -378,7 +399,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
             return features.Reads(entity)
 
         share = None if suppressed else starts.shared.get(id(tobj))
-        ctx.own_part = ctx.cut_bodies = ctx.offset_part = ctx.home = None
+        ctx.own_part = ctx.cut_bodies = ctx.offset_part = ctx.home = ctx.placement_ways = None
         ctx.checked_sketches = set()
         ctx.later_steps = lambda first=i + 1: [
             native(item.entity) for item in map(tl.item, range(first, min(marker, tl.count)))
@@ -443,7 +464,7 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                 uncomputed_try = False
                 setup_refusal = None
                 try:
-                    ctx.home = starts.borrowed(share, entity, ftype)
+                    ctx.home = starts.borrowed(share, entity, ftype, name)
                 except (features.Unsupported, AttributeError, RuntimeError, TypeError, ValueError) as why:
                     if ftype != "ExtrudeFeature" or suppressed or health != failed_step.NOT_COMPUTED or read_only:
                         raise
@@ -501,17 +522,19 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                         setup_refusal = features.LostInput(str(why))
                     if ftype == "OffsetFacesFeature" and starts.key != share.owner:
                         ctx.offset_part = starts.component
-                ctx.placement_ways = None
                 options = {}
                 ctx.face_volume_rows = []
                 ctx.face_hole_rows = []
                 ctx.face_hole_refusal = None
+                ctx.face_pattern_read = False
+                ctx.face_pattern_entry = None
+                ctx.face_pattern_only = False
                 if (ftype in ("RectangularPatternFeature", "CircularPatternFeature", "MirrorFeature")
                         and not suppressed and not (ftype == "MirrorFeature" and unpicked_mirror.missing(entity))):
                     options["seeds"] = _face_seeds(tl, tobj, marker, entity, done, read_only,
                                                    "mirror" if ftype == "MirrorFeature" else "pattern",
                                                    lambda why, name=name: ctx.tries(name, why), ctx)
-                    if options["seeds"]:
+                    if options["seeds"] or ctx.face_pattern_entry is not None:
                         entity = native(tobj.entity)
                 timeline.extend(ctx.face_volume_rows)
                 try:
@@ -524,6 +547,9 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                              _FEATURES[ftype](features.Reads(entity), tid, name, suppressed, ctx, **options))
                     if lost:
                         entry["_lost_profile"]["plate_only"] = cached_profile
+                    if (ctx.trying and share is not None and ctx.cut_bodies and "targets" in entry
+                            and starts.takes_cut(entry)):
+                        entry["targets"] = [str(body.name) for body in ctx.cut_bodies]
                     features.placement_ways(entry, ctx)
                     if ctx.trying and entry.get("kind") == "offset_faces":
                         ctx.offset_makers[tid] = features.makers_of(
@@ -986,6 +1012,22 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
                     row = next(iter(entry.get("_path_sketches", [])), None) or ctx.sketch_entries.get(entry.get("sketch"))
                     if row and features.side_without_curve(finished("the faces it made"), entry, row):
                         raise _lost_profile(troubles[i])
+                if ftype == "ExtrudeFeature" and getattr(ctx.home, "other_homes", None):
+                    at, was_after = tl.markerPosition, rolled_after
+                    def read_borrowed(before):
+                        nonlocal entity, rolled_after
+                        if before:
+                            if not _roll(tl, tobj, True, marker):
+                                raise features.Unsupported("Fusion couldn't roll its timeline back to just before "
+                                                           "this feature")
+                            entity, rolled_after = native(tobj.entity), False
+                            return features.Reads(entity)
+                        return finished("where it ends")
+                    try:
+                        features.borrowed_ways(read_borrowed, tid, name, entry, ctx)
+                    finally:
+                        tl.markerPosition = at
+                        entity, rolled_after = native(tobj.entity), was_after
                 more_steps = entry.pop("_more_steps", [])
                 if ctx.trying and entry.get("kind") == "offset_faces":
                     ctx.offset_rows[entry["id"]] = [entry, *more_steps]
@@ -1058,6 +1100,8 @@ def _extract_timeline(design, ctx, marker, *, read_only=False, mark=None):
         ctx.warn(f"{rolled_back} timeline features after the current timeline position are not part of the current body")
     region.drop_tiny_lines(timeline, ctx)
     starts.store_cut(timeline)
+    if mark is None:  # a later reading of the part is only for the steps behind its mark
+        starts.store_changes(timeline)
     return timeline
 
 
@@ -1134,12 +1178,21 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
     said = len(ctx.warnings)
     refused = [item for item in timeline if item.get("kind") == "unsupported"
                and not item.get("suppressed")]
+    from .step_counts import numbers_of
+    numbers = numbers_of(timeline)
+    fixed, said_before = copy.deepcopy(ctx.starts.fixed) if refused else None, len(ctx.warnings)
     after_cut = ctx.starts.after_cut(timeline) if refused else None
+    leftovers = ctx.starts.leftovers() if fixed is not None or after_cut is not None else []
+    if fixed is not None:  # its notes are those of the steps, without what the cut costs
+        fixed = {"timeline": fixed + copy.deepcopy(leftovers),
+                 **({"step_shapes": ctx.starts.step_shapes} if ctx.starts.step_shapes else {}),
+                 "warnings": ctx.warnings[:said_before] + ctx.starts.notes,
+                 **({"tries": list(ctx.tried)} if ctx.tried else {})}
     if after_cut is not None:
-        timeline = after_cut + ctx.starts.leftovers()
+        timeline = after_cut + leftovers
         for note in ctx.starts.notes:
             ctx.warn(note)
-    elif without:
+    elif without and not ctx.starts.fixed:
         raise features.Unsupported(ctx.starts.cut.why if ctx.starts.cut else "no step after it can be kept")
     elif refused:
         from types import SimpleNamespace
@@ -1195,6 +1248,10 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
             timeline.append(mesh)
             bodies.append({"name": mesh["body_name"], "visible": mesh["visible"], "kind": "mesh"})
     mark_hidden_sketches(timeline, ctx.sketch_owners, items(design.allComponents))
+    if fixed is not None:
+        fixed["timeline"] += [dict(row) for row in timeline if row.get("kind") == "base_mesh"]
+        mark_hidden_sketches(fixed["timeline"], ctx.sketch_owners, items(design.allComponents))
+        fixed["timeline"] = formulas.state(fixed["timeline"], ctx.still_sketches)
     try:
         document = str(app.activeDocument.name)
     except Exception:
@@ -1211,6 +1268,8 @@ def _extract_part(app, design, *, read_only=False, host=None, reading=None, with
         "bodies": bodies,
         "surface_bodies": extract_surface_bodies(design, ctx),
         "warnings": ctx.warnings,
+        **({"fixed": fixed} if fixed is not None else {}),
+        **({"step_numbers": numbers} if numbers else {}),
     }
 
 

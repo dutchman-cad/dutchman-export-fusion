@@ -237,6 +237,16 @@
       "items": {
         "$ref": "#/$defs/tryRecord"
       }
+    },
+    "fixed": {
+      "$ref": "#/$defs/fixedVersions"
+    },
+    "step_numbers": {
+      "type": "array",
+      "description": "The numbers of the timeline steps that change a body, those that couldn't be read too.",
+      "items": {
+        "type": "integer"
+      }
     }
   },
   "additionalProperties": true,
@@ -664,6 +674,35 @@
               "$ref": "#/$defs/point3"
             }
           }
+        },
+        "recomputed": {
+          "type": "object",
+          "description": "The same numbers after the application computed an outdated linked design again, where they changed. A finished shape of the part can be that one.",
+          "required": [
+            "volume_mm3",
+            "area_mm2",
+            "center_of_mass_mm"
+          ],
+          "properties": {
+            "volume_mm3": {
+              "type": "number"
+            },
+            "area_mm2": {
+              "type": "number"
+            },
+            "center_of_mass_mm": {
+              "$ref": "#/$defs/point3"
+            },
+            "bounds_mm": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/point3"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "additionalProperties": false
         }
       },
       "allOf": [
@@ -986,9 +1025,7 @@
                 "split_face",
                 "remove",
                 "empty_base",
-                "shell",
-                "rectangular_pattern",
-                "circular_pattern"
+                "shell"
               ]
             }
           }
@@ -1119,6 +1156,9 @@
         },
         {
           "$ref": "#/$defs/sketch3d"
+        },
+        {
+          "$ref": "#/$defs/facePattern"
         }
       ]
     },
@@ -2103,6 +2143,14 @@
         "edges"
       ],
       "properties": {
+        "opposite_edges": {
+          "type": "array",
+          "minItems": 1,
+          "description": "A second reference-face group cut after edges, with the same sizes and tangent_chain setting, but the opposite reference_flip. Both cuts belong to one step so another reading replaces them together.",
+          "items": {
+            "$ref": "#/$defs/point3"
+          }
+        },
         "tangent_chain": {
           "type": "boolean",
           "description": "True also takes the edges that go on smoothly from the picked ones. Without it only the picked edges are cut."
@@ -2155,6 +2203,32 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "required": [
+              "opposite_edges"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "distance2_mm"
+                ]
+              },
+              {
+                "required": [
+                  "angle_deg"
+                ]
+              }
+            ],
+            "not": {
+              "required": [
+                "flat_corners"
+              ]
+            }
+          }
+        },
         {
           "if": {
             "anyOf": [
@@ -4361,6 +4435,364 @@
           }
         }
       ]
+    },
+    "fixedChange": {
+      "type": "object",
+      "description": "A step that can't be exported, in the version of the part that keeps the steps before it. The converter writes it as a stored piece to cut away and one to join on, and never counts it as an editable step.",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "suppressed",
+        "reason",
+        "step_bodies"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "fixed_change"
+        },
+        "suppressed": {
+          "const": false
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the step can't be exported."
+        },
+        "step_bodies": {
+          "type": "array",
+          "description": "The finished shape of every body of the part just after the step, like those of a base_step. A body that isn't here was removed by the step.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "step_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "same_as": {
+                "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
+                "type": "object",
+                "required": [
+                  "row",
+                  "body"
+                ],
+                "properties": {
+                  "row": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "step_text"
+                ]
+              },
+              {
+                "required": [
+                  "same_as"
+                ]
+              }
+            ]
+          }
+        },
+        "before": {
+          "type": "array",
+          "description": "What the application says about the solid bodies just before the step: the numbers of a body in `bodies`. The steps before it are compared with these.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "volume_mm3",
+              "area_mm2",
+              "center_of_mass_mm"
+            ]
+          }
+        },
+        "before_shapes": {
+          "type": "array",
+          "description": "These bodies as finished shapes. Only there when a step before it was tried and isn't proven.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "step_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "same_as": {
+                "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
+                "type": "object",
+                "required": [
+                  "row",
+                  "body"
+                ],
+                "properties": {
+                  "row": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "step_text"
+                ]
+              },
+              {
+                "required": [
+                  "same_as"
+                ]
+              }
+            ]
+          }
+        },
+        "with": {
+          "type": "array",
+          "description": "The ids of further steps whose changes are in this one, because the application doesn't give the bodies between them.",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "fixed": {
+      "type": "object",
+      "description": "The part with all its steps, also those before one that can't be exported. The converter takes it in place of the part's own steps when it keeps more of them editable and every body matches Fusion's.",
+      "required": [
+        "timeline",
+        "warnings"
+      ],
+      "properties": {
+        "timeline": {
+          "type": "array",
+          "description": "Like the timeline of a version, with a fixed_change row for each step that can't be exported.",
+          "contains": {
+            "$ref": "#/$defs/fixedChange"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/timelineItem"
+              },
+              {
+                "$ref": "#/$defs/sharedBaseStep"
+              },
+              {
+                "$ref": "#/$defs/fixedChange"
+              }
+            ]
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "All warnings of the part when this version is used.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tries": {
+          "type": "array",
+          "description": "The names of the steps that only the trial has.",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "try_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "step_shapes": {
+          "type": "array",
+          "description": "The part's finished bodies after its editable steps. Only there when SolidCraft refused a step of the part before.",
+          "items": {
+            "type": "object",
+            "description": "The finished shape of every body of the part just after one of its steps. The converter makes a fixed change of the step when SolidCraft refuses it.",
+            "required": [
+              "id",
+              "name",
+              "kind",
+              "suppressed",
+              "step_bodies"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "base_step"
+              },
+              "suppressed": {
+                "const": false
+              },
+              "step_bodies": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "step_text": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "same_as": {
+                      "description": "The base_step item of the part's own timeline, or its stored shape, and the body in it that has the same STEP text.",
+                      "type": "object",
+                      "required": [
+                        "row",
+                        "body"
+                      ],
+                      "properties": {
+                        "row": {
+                          "type": "string"
+                        },
+                        "body": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "required": [
+                        "step_text"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "same_as"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "fixedVersions": {
+      "description": "One version with fixed changes, or several, the one with the most editable steps first.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/fixed"
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/fixed"
+          }
+        }
+      ]
+    },
+    "facePattern": {
+      "type": "object",
+      "required": [
+        "kind",
+        "parameters"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "rectangular_pattern",
+            "circular_pattern"
+          ]
+        },
+        "parameters": {
+          "type": "object",
+          "oneOf": [
+            {
+              "required": [
+                "features"
+              ]
+            },
+            {
+              "required": [
+                "bodies"
+              ]
+            },
+            {
+              "required": [
+                "components"
+              ]
+            },
+            {
+              "required": [
+                "faces"
+              ]
+            }
+          ],
+          "properties": {
+            "faces": {
+              "type": "array",
+              "minItems": 1,
+              "description": "Selected faces on one body of this component, each picked at an interior point in millimeters. Used only in a trial checked against the finished bodies.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "body",
+                  "point"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "body": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "point": {
+                    "$ref": "#/$defs/point3"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

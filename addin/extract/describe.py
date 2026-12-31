@@ -23,6 +23,7 @@ import time
 
 from .common import component_key, items, native, timeline_of, type_name
 from .full_record import _properties
+from .step_counts import counts as step_counts, fixed_names, total
 
 FORMAT = 1
 # The most seconds that the pass may add to an export, and the most steps it describes.
@@ -714,7 +715,7 @@ class Report:
     def __init__(self, app, model, check=lambda: None, clock=time.monotonic):
         self.app, self.model, self.check, self.clock = app, model, check, clock
         self.began = clock()
-        self.names = None
+        self.names, self.fixed = None, fixed_names(model)
         self.rows, self.late, self.missing, self.unopened = [], 0, 0, 0
 
     def full(self):
@@ -735,7 +736,9 @@ class Report:
                 self.late += 1
                 continue
             try:
-                self.rows.append(_one(design, timeline, place, step, names, self.check))
+                row = _one(design, timeline, place, step, names, self.check)
+                row["came over as"] = "a fixed change" if step["name"] in self.fixed else "part of a finished shape"
+                self.rows.append(row)
             except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
                 self.rows.append({"type": step["type"], "refused by": step["by"], "reason": names.hide(step["said"]),
                                   "not described": names.hide(exc)})
@@ -747,6 +750,7 @@ class Report:
                   "steps of linked designs that couldn't be opened for this": self.unopened}
         if not self.rows and not any(counts.values()):
             return None
+        steps = total(step_counts(self.model))
         return {
             "about": ("Steps that didn't stay editable, each described so that a made-up part with the same step can be "
                       "built. It holds no names, texts, or paths of the design. Read it before you share it: nothing "
@@ -754,6 +758,7 @@ class Report:
             "format": FORMAT, "fusion": str(getattr(self.app, "version", "")),
             "units": ("mm, mm2, mm3, and degrees. Positions are relative to the first point in each description. "
                       "Curves of a profile are in the coordinates of its sketch."),
+            **({"steps of the design": dict(zip(("editable", "fixed", "lost"), steps))} if any(steps) else {}),
             "steps": [{"number": at + 1, **row} for at, row in enumerate(self.rows)],
             **{text: count for text, count in counts.items() if count}}
 

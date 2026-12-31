@@ -20,7 +20,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from . import describe, progress, versions, try_log
+from . import describe, new_version, progress, versions, try_log
 from .start_shape import _changes_body, _makes_only
 
 # How often the converter runs on a model in all, the first time included.
@@ -34,6 +34,8 @@ SECONDS = 1800.0
 # A design whose first run alone takes that long would never get a second look, so it may always add this
 # many times its first run.
 FIRST_RUNS = 3
+# The reason of a step that this left no time for.
+TIME_RAN_OUT = "time ran out"
 
 
 def _number(step):
@@ -84,7 +86,8 @@ class _Known:
             if number is None or any(_number(ref["step"]) == number or ref["name"] == each["name"]
                                      for ref in self.refused):
                 continue
-            self.refused.append({"step": each["step"], "name": each["name"]})
+            self.refused.append({"step": each["step"], "name": each["name"],
+                                 **({"why": each["why"]} if each.get("why") else {})})
             new = True
         return new
 
@@ -120,13 +123,23 @@ def _plan(model, check, known, trials):
     have, so that no other one is taken for it. `trials` gets the keys of those that are read for a trial."""
     asks = {}
     trials.clear()
+    # What SolidCraft refused before a fixed change. The part itself never had these steps.
+    before = {lost["part"]: lost for lost in check.get("fixed_refused", ())}
     for lost in check["fell_back"]:
         part = _part_of(model, lost["part"])
         if part is None:
             continue
-        without = known.setdefault(lost["part"], _Known()).next(part, lost)
+        own = known.setdefault(lost["part"], _Known())
+        more = lost["part"] in before and own.learn(before[lost["part"]])
+        without = own.next(part, lost) or (list(own.refused) if more else None)
         if without:
             asks[lost["part"]] = {"document": part["source"].get("document"), "without": without}
+        before.pop(lost["part"], None)
+    for key, lost in before.items():
+        part = _part_of(model, key)
+        own = known.setdefault(key, _Known())
+        if part is not None and own.learn(lost):
+            asks[key] = {"document": part["source"].get("document"), "without": list(own.refused)}
     for lost in check.get("trials", ()):
         part = _part_of(model, lost["part"])
         if part is None or lost["part"] in asks or not part.get("trial"):
@@ -238,7 +251,31 @@ def _reading(count):
 
 def _limit(took):
     """The seconds that reading parts again may add to an export whose first run lasted `took`."""
+    if new_version.checker().no_time_limit:
+        return math.inf
     return max(SECONDS, FIRST_RUNS * took)
+
+
+def _not_tried(source, asks, check):
+    """[(part's name, part, names of its steps)] of the steps that stay lost because `asks` weren't read: all of
+    a part's steps but those that SolidCraft refused and those of the version that is in use."""
+    found = []
+    for lost in [*check["fell_back"], *check.get("trials", ()), *check.get("fixed_refused", ())]:
+        part = _part_of(source, lost["part"])
+        if lost["part"] not in asks or any(part is each for _, each, _ in found):
+            continue
+        used = _at(versions.of(part), lost) if "version" in lost else None
+        gone = {_number(ref["step"]) for ref in asks[lost["part"]]["without"]}
+        gone |= {number for number, _ in _steps(used["timeline"])} if used else set()
+        rows = {}
+        for each in versions.every(part):
+            for number, row in _steps(each["timeline"]):
+                if row["kind"] not in ("unsupported", "fixed_change"):
+                    rows.setdefault(number, row["name"])
+        names = [name for number, name in sorted(rows.items()) if number not in gone]
+        if names:
+            found.append((asks[lost["part"]]["document"] or "part", part, names))
+    return found
 
 
 def look_again(result, model, source, again, complete, took=0.0, clock=time.monotonic):
@@ -270,9 +307,17 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 record["part"] = key
                 ask["try_ids"] = [record["id"]]
             if clock() - began + took > limit:
-                try_log.finish(active, "not reached", "checking this design once more would take too long")
-                notes.append("Info: parts weren't read again without the steps that SolidCraft refused, because "
-                             "checking this design once more would take too long")
+                try_log.finish(active, "not reached", TIME_RAN_OUT)
+                left = _not_tried(source, asks, latest.check)
+                for name, part, steps in left:
+                    try_log.finish([try_log.start(part, step, "kept beside a refused step") for step in steps],
+                                   "not reached", TIME_RAN_OUT)
+                    notes.append(f"Info: {name}: not tried, because the time ran out: {', '.join(steps)}")
+                count = sum(len(steps) for _, _, steps in left)
+                said.append(f"The time ran out: looking for more editable steps may take {limit / 60:.0f} minutes for this "
+                            f"design. {count} step{'s' if count != 1 else ''} {'were' if count != 1 else 'was'}n't tried, so "
+                            f"{'they are' if count != 1 else 'it is'}n't editable. To give a large design all the time it "
+                            "needs, turn the limit off with Time Limit... in the Add-Ins panel, and export again.")
                 break
             told.again(_reading(len(asks)))
             try:
@@ -284,12 +329,15 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 try_log.finish(active, "refused", found["error"])
                 said.append(found["error"])
                 break
+            fixed = found.get("fixed", {})
             for key, why in found["failed"].items():
+                if key in fixed:
+                    continue
                 reason = found.get("try_reasons", {}).get(key, why)
                 try_log.finish([record for record in active if record["part"] == key], "refused", reason)
                 names = ", ".join(ref["name"] for ref in asks[key]["without"])
                 notes.append(f"Info: {asks[key]['document']}: it couldn't be read again without {names}: {why}")
-            if not found["versions"]:
+            if not found["versions"] and not fixed:
                 continue  # another step may be left to try
             for key, version in found["versions"].items():
                 version["try_ids"] = asks[key]["try_ids"]
@@ -302,7 +350,11 @@ def look_again(result, model, source, again, complete, took=0.0, clock=time.mono
                 elif not added:
                     try_log.finish([record for record in active if record["part"] == key], "refused",
                                    "the reading keeps no more steps editable")
-            if not any(more):
+            for key, version in fixed.items():
+                part = _part_of(source, key)
+                part["fixed"] = version
+                versions.share_texts(part)
+            if not any(more) and not fixed:
                 continue
             if aside is not None:
                 shutil.rmtree(aside, ignore_errors=True)

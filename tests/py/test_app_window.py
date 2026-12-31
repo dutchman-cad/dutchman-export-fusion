@@ -47,8 +47,9 @@ def window(button):
 def test_commands_use_their_resources_and_stop_removes_both(window):
     window.button.run(None)
     assert not window.said
-    assert [row[1] for row in window.definitions.added] == ["Export to SolidCraft...", "About Dutchman Export..."]
-    for row, kind in zip(window.definitions.added, ("export", "about")):
+    assert [row[1] for row in window.definitions.added] == ["Export to SolidCraft...", "About Dutchman Export...",
+                                                          "Time Limit..."]
+    for row, kind in zip(window.definitions.added, ("export", "about", "limit")):
         assert Path(row[3]) == ROOT / "addin" / "resources" / kind
         assert (Path(row[3]) / "16x16.png").is_file()
     window.button.stop(None)
@@ -95,7 +96,7 @@ def test_broken_fusion_properties_are_guarded(window):
     window.button.run(None)
     window.button.stop(None)
     window.button._ExecuteHandler().notify(None)
-    window.button._AboutHandler().notify(None)
+    window.button._WindowHandler(window.button._about).notify(None)
 
 
 def test_about_has_version_license_privacy_and_persistent_opt_out(window, monkeypatch, tmp_path):
@@ -123,6 +124,24 @@ def test_about_has_version_license_privacy_and_persistent_opt_out(window, monkey
     assert not nv.Checker(check.path).enabled
     window.button._about(window.ui)
     assert nv.Checker(check.path).enabled
+
+
+def test_the_time_limit_is_on_until_somebody_turns_it_off(window, monkeypatch, tmp_path):
+    check = nv.Checker(tmp_path / "settings.json", ask=lambda: pytest.fail("network"))
+    monkeypatch.setattr(nv, "checker", lambda: check)
+    results = window.button.adsk.core.DialogResults
+    answers = iter([results.DialogYes, results.DialogCancel, None, results.DialogNo, results.DialogYes, results.DialogNo])
+    window.ui.messageBox = lambda text, *args: (window.said.append(text) or next(answers))
+    for _ in range(3):
+        window.button._time_limit(window.ui)
+        assert not check.no_time_limit
+    window.button._time_limit(window.ui)
+    assert "No time limit is off" in window.said[-1]
+    assert nv.Checker(check.path).no_time_limit and nv.Checker(check.path).enabled
+    window.button._time_limit(window.ui)
+    assert "No time limit is on" in window.said[-1] and check.no_time_limit
+    window.button._time_limit(window.ui)
+    assert not nv.Checker(check.path).no_time_limit
 
 
 def test_about_shows_one_notice_and_opens_the_release_only_when_asked(window, monkeypatch):

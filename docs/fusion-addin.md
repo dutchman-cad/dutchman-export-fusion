@@ -5,7 +5,13 @@ it immediately, open **Utilities > Add-Ins** and run **DutchmanExport** once.
 Fusion keeps its own **Run on Startup** setting for each add-in, also after an update. Earlier versions had it off, so
 the first time you run this version by hand it asks once whether to start with Fusion from now on. It never asks
 again, and never changes the setting without your **Yes**.
-The same panel has **Export to SolidCraft...** and **About Dutchman Export...**.
+The same panel has **Export to SolidCraft...**, **About Dutchman Export...**, and **Time Limit...**.
+
+When SolidCraft refuses a step, the add-in reads that part again to keep its other steps editable. For a large
+design it stops doing so after 30 minutes, or after three times as long as the first check took. The export then
+names the steps that it didn't try. **Time Limit...** has the setting **No time limit**, which is off at first.
+Turn it on to give a large design all the time it needs. **Cancel** in the progress window still keeps the
+result there is.
 
 About shows the installed version from the manifest, the Apache-2.0 license,
 the project page, and what leaves this computer. Designs are never sent. By
@@ -15,7 +21,7 @@ GitHub also receives the connection's IP address. No design data, file paths,
 installed version, or user identifiers are included in the request.
 
 Choose **No** at the question in About to switch the daily check off (or back
-on). **Yes**, **Cancel**, and Esc leave it as it is. The preference and a small cached answer live in
+on). **Yes**, **Cancel**, and Esc leave it as it is. The preference, the time limit, and a small cached answer live in
 `dutchman-export-fusion/new-version.json` beside your other application settings:
 under `%APPDATA%` on Windows, `~/Library/Application Support` on macOS, or
 `$XDG_CONFIG_HOME` (otherwise `~/.config`) elsewhere. Updating the add-in does

@@ -245,7 +245,11 @@ fn base_steps(
             })
             .ok_or_else(|| format!("stored body {name:?}: the STEP shapes must carry its Fusion name, so the same body can be found in the exported design"))?;
         let path = format!("base-{index}-{j}.step");
-        let component = format!("__base_{index}_{j}");
+        let component = if item["fixed"] == true {
+            format!("{} ({})", str_of(item, "name").unwrap_or("Fixed"), j + 1)
+        } else {
+            format!("__base_{index}_{j}")
+        };
         commands.push(cmd(
             "file.insert_step",
             json!({"path":path,"name":component,"link":false,"names":"solid","up":"z"}),
@@ -255,6 +259,16 @@ fn base_steps(
             json!({"bodies":pieces,"component":"root"}),
         ));
         commands.push(cmd("component.activate", json!({"component":"root"})));
+        // A fixed piece can contain several disconnected lumps. It is one tool body, just as
+        // Fusion's snapshot is one body, so keep those lumps together before a later combine.
+        if item["fixed"] == true && pieces.len() > 1 {
+            commands.push(cmd(
+                "solid.combine",
+                json!({"target": pieces[0], "tools": pieces[1..], "operation": "join",
+                    "keep_tools": false, "touching": "one_body",
+                    "name": format!("{} grouped", str_of(item, "name").unwrap_or("Fixed"))}),
+            ));
+        }
         sidecars.push(Sidecar {
             path,
             text,
@@ -677,6 +691,9 @@ fn emit_combine(
     }
     let mut params = json!({"name": name, "target": target, "tools": tools,
         "operation": operation, "keep_tools": keep});
+    if item["fixed"] == true && operation == "join" {
+        params["touching"] = json!("one_body");
+    }
     if !pieces.is_empty() {
         params["body_names"] = json!(pieces);
     }
@@ -696,11 +713,12 @@ fn emit_combine(
             ));
         }
     } else if !pieces.is_empty() {
-        out.push(cmd(
-            "solid.combine",
-            json!({"target": target, "tools": pieces,
-            "operation": "join", "keep_tools": false, "touching": "one_body"}),
-        ));
+        let mut params = json!({"target": target, "tools": pieces,
+            "operation": "join", "keep_tools": false, "touching": "one_body"});
+        if item["fixed"] == true {
+            params["name"] = json!(format!("{name} pieces"));
+        }
+        out.push(cmd("solid.combine", params));
     }
     Ok(())
 }
@@ -938,11 +956,38 @@ impl BodyNames {
         start: usize,
         step: &str,
     ) -> Result<(), String> {
+        self.follow_grouped(commands, start, step, false)
+    }
+
+    fn follow_grouped(
+        &mut self,
+        commands: &mut Vec<Value>,
+        start: usize,
+        step: &str,
+        group_lumps: bool,
+    ) -> Result<(), String> {
         let mut next = self.clone();
         let mut named_only = None;
         let end = commands.len();
         let mut settled = Vec::new();
         for (at, command) in commands.iter_mut().enumerate().take(end).skip(start) {
+            // The fixed import explicitly joins all of a stored body's lumps. Its first name
+            // identifies one imported solid here, and identifies the grouped body afterward.
+            if group_lumps
+                && command["command"] == "solid.combine"
+                && command["params"]["operation"] == "join"
+                && command["params"]["touching"] == "one_body"
+            {
+                if let Some(target) = command["params"]["target"].as_str() {
+                    next.several.remove(target);
+                }
+                for tool in arr_of(&command["params"], "tools")
+                    .iter()
+                    .filter_map(Value::as_str)
+                {
+                    next.several.remove(tool);
+                }
+            }
             let renaming = command["command"] == "body.rename";
             let mut used = Vec::new();
             used_bodies(&command["params"], &mut used);
@@ -2005,9 +2050,8 @@ fn corner_cut_name(name: &str) -> String {
     format!("{name} (corners)")
 }
 
-/// The names of the steps that a pattern or mirror repeats, with the corner cut of each chamfer that
-/// has one before it.
-fn with_corner_cuts(features: &Value, cut: &HashSet<String>) -> Value {
+/// The names a pattern or mirror repeats, including a chamfer's corner or opposite reference cut.
+fn with_chamfer_cuts(features: &Value, cut: &HashSet<String>, opposite: &HashSet<String>) -> Value {
     let Some(names) = features.as_array() else {
         return features.clone();
     };
@@ -2017,6 +2061,9 @@ fn with_corner_cuts(features: &Value, cut: &HashSet<String>) -> Value {
             all.push(json!(corner_cut_name(step)));
         }
         all.push(name.clone());
+        if let Some(step) = name.as_str().filter(|step| opposite.contains(*step)) {
+            all.push(json!(format!("{step} (opposite)")));
+        }
     }
     Value::Array(all)
 }
@@ -2067,6 +2114,24 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
     if let Some(body) = body {
         params["body"] = json!(body);
     }
+    let opposite = if let Some(edges) = item.get("opposite_edges") {
+        if !(two || angle)
+            || edges.as_array().map_or(true, |edges| {
+                edges.is_empty() || !edges.iter().all(is_point)
+            })
+        {
+            return Err(
+                "chamfer: opposite reference edges need two sizes and complete points".into(),
+            );
+        }
+        let mut next = params.clone();
+        next["name"] = json!(format!("{} (opposite)", need_str(item, "name", "chamfer")?));
+        next["edges"] = edges.clone();
+        next["flip"] = json!(params["flip"] != json!(true));
+        Some(next)
+    } else {
+        None
+    };
     if let Some(corners) = item.get("flat_corners") {
         let given = corners.as_array().map_or(&[][..], Vec::as_slice);
         if given.is_empty() || !given.iter().all(is_point) {
@@ -2084,6 +2149,9 @@ fn emit_chamfer(item: &Value, out: &mut Vec<Value>) -> Result<(), String> {
         ));
     }
     out.push(cmd("solid.chamfer", params));
+    if let Some(next) = opposite {
+        out.push(cmd("solid.chamfer", next));
+    }
     Ok(())
 }
 
@@ -2111,6 +2179,48 @@ fn copy_in_place(params: &Value) -> Option<Value> {
         copy["name"] = json!(name);
     }
     Some(cmd("solid.move", copy))
+}
+
+/// A face pattern names one owning body and picks each face strictly inside its boundary.
+fn pattern_faces(params: &mut Value) -> Result<(), String> {
+    let Some(faces) = params.get("faces") else {
+        return Ok(());
+    };
+    let picks = faces
+        .as_array()
+        .filter(|faces| !faces.is_empty())
+        .ok_or("pattern of faces: the selected faces are missing")?;
+    let body = picks[0]["body"]
+        .as_str()
+        .filter(|body| !body.is_empty())
+        .ok_or(
+            "pattern of faces: every selected face must name the same body and an interior point",
+        )?;
+    let mut points = Vec::new();
+    for face in picks {
+        if face["body"].as_str() != Some(body) || !is_point(&face["point"]) {
+            return Err("pattern of faces: every selected face must name the same body and an interior point".into());
+        }
+        points.push(face["point"].clone());
+    }
+    if ["features", "bodies", "components"]
+        .iter()
+        .any(|key| params.get(*key).is_some())
+    {
+        return Err(
+            "pattern of faces: faces cannot be mixed with features, bodies, or components".into(),
+        );
+    }
+    if params.get("body").is_some() && str_of(params, "body") != Some(body) {
+        return Err(
+            "pattern of faces: every selected face must name the same body and an interior point"
+                .into(),
+        );
+    }
+    let body = body.to_string();
+    params["faces"] = json!(points);
+    params["body"] = json!(body);
+    Ok(())
 }
 
 /// `alone` says that the part surely has no second body, so a closed shell needs no name.
@@ -5092,6 +5202,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
     let mut infos = Vec::new();
     // The chamfers with a command of their own for their flat corners.
     let mut corner_cuts: HashSet<String> = HashSet::new();
+    let mut opposite_cuts: HashSet<String> = HashSet::new();
 
     emit_parameters(arr_of(model, "parameters"), &mut commands, &mut warnings);
     let mut formulas = formulas::Formulas::new(arr_of(model, "parameters"), &commands);
@@ -5284,6 +5395,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     if item.get("flat_corners").is_some() {
                         corner_cuts.insert(name.to_string());
                     }
+                    if item.get("opposite_edges").is_some() {
+                        opposite_cuts.insert(name.to_string());
+                    }
                 }
                 "extrude" => {
                     // SolidCraft finds the object by the point. The name only shows that the
@@ -5305,8 +5419,9 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         ));
                     }
                     let mut params = params.clone();
+                    pattern_faces(&mut params)?;
                     if let Some(features) = params.get_mut("features") {
-                        *features = with_corner_cuts(features, &corner_cuts);
+                        *features = with_chamfer_cuts(features, &corner_cuts, &opposite_cuts);
                     }
                     commands.push(if kind == "circular_pattern" {
                         cmd("solid.pattern.circular", params)
@@ -5328,7 +5443,7 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                     params.insert(
                         selection.into(),
                         if selection == "features" {
-                            with_corner_cuts(selected, &corner_cuts)
+                            with_chamfer_cuts(selected, &corner_cuts, &opposite_cuts)
                         } else {
                             selected.clone()
                         },
@@ -5667,6 +5782,8 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
                         params.insert("matrix".into(), need_val(item, "matrix", name)?.clone());
                         params.insert("name".into(), json!(name));
                         copy_names(item, name, bodies.len(), &mut params)?;
+                    } else if item["fixed"] == true {
+                        params.insert("name".into(), json!(name));
                     }
                     commands.push(cmd(
                         if kind == "move" {
@@ -5773,7 +5890,13 @@ fn emit_steps(model: &Value) -> Result<(Emitted, Option<String>), String> {
             }
             Ok(())
         })();
-        let result = result.and_then(|()| names.follow(&mut commands, checkpoint, name));
+        let result = result.and_then(|()| {
+            if item["fixed"] == true {
+                names.follow_grouped(&mut commands, checkpoint, name, true)
+            } else {
+                names.follow(&mut commands, checkpoint, name)
+            }
+        });
         if let Err(reason) = result {
             commands.truncate(checkpoint);
             sidecars.truncate(sidecar_checkpoint);
@@ -7155,6 +7278,68 @@ mod refusal_tests {
     }
 
     #[test]
+    fn opposite_reference_groups_are_cut_together_in_each_trial_reading() {
+        for (size, key, value) in [
+            ("distance2_mm", "distance2", 1.0),
+            ("angle_deg", "angle", 30.0),
+        ] {
+            for chain in [true, false] {
+                for flip in [false, true] {
+                    let mut item = json!({"name":"Chamfer1", "distance_mm":3,
+                        "body":"Body1", "reference_flip":flip, "tangent_chain":chain,
+                        "edges":[[20,30,10]], "opposite_edges":[[20,0,10]]});
+                    item[size] = json!(value);
+                    let mut commands = Vec::new();
+                    emit_chamfer(&item, &mut commands).unwrap();
+                    assert_eq!(commands.len(), 2);
+                    for (i, command) in commands.iter().enumerate() {
+                        assert_eq!(command["command"], "solid.chamfer");
+                        assert_eq!(command["params"]["distance"], 3.0);
+                        assert_eq!(command["params"][key], value);
+                        assert_eq!(command["params"]["body"], "Body1");
+                        assert_eq!(command["params"]["tangent_chain"], chain);
+                        assert_eq!(command["params"]["flip"], if i == 0 { flip } else { !flip });
+                    }
+                    assert_eq!(commands[0]["params"]["name"], "Chamfer1");
+                    assert_eq!(commands[1]["params"]["name"], "Chamfer1 (opposite)");
+                    assert_eq!(commands[0]["params"]["edges"], item["edges"]);
+                    assert_eq!(commands[1]["params"]["edges"], item["opposite_edges"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_reference_groups_require_two_sizes_and_complete_points() {
+        let row = json!({"name":"Chamfer1", "distance_mm":3, "distance2_mm":1,
+            "reference_flip":false, "edges":[[20,30,10]], "opposite_edges":[[20,0,10]]});
+        for edges in [
+            json!([]),
+            json!([[20, 0]]),
+            json!([[20, "zero", 10]]),
+            json!(null),
+        ] {
+            let mut item = row.clone();
+            item["opposite_edges"] = edges;
+            let mut commands = Vec::new();
+            assert!(emit_chamfer(&item, &mut commands).is_err());
+            assert!(commands.is_empty());
+        }
+        let mut item = row;
+        item.as_object_mut().unwrap().remove("distance2_mm");
+        assert!(emit_chamfer(&item, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_pattern_or_mirror_repeats_both_reference_groups() {
+        let opposite = HashSet::from(["Chamfer1".to_string()]);
+        assert_eq!(
+            with_chamfer_cuts(&json!(["Boss", "Chamfer1"]), &HashSet::new(), &opposite),
+            json!(["Boss", "Chamfer1", "Chamfer1 (opposite)"])
+        );
+    }
+
+    #[test]
     fn chamfer_edges_with_opposite_first_faces_are_two_commands() {
         let mut commands = Vec::new();
         for (name, y, flip) in [("Chamfer1_s1", 30, false), ("Chamfer1_s2", 0, true)] {
@@ -7220,10 +7405,13 @@ mod refusal_tests {
     fn a_pattern_repeats_the_corner_cut_with_its_chamfer() {
         let cut = HashSet::from(["Chamfer1".to_string()]);
         assert_eq!(
-            with_corner_cuts(&json!(["Boss", "Chamfer1"]), &cut),
+            with_chamfer_cuts(&json!(["Boss", "Chamfer1"]), &cut, &HashSet::new()),
             json!(["Boss", "Chamfer1 (corners)", "Chamfer1"])
         );
-        assert_eq!(with_corner_cuts(&json!(["Boss"]), &cut), json!(["Boss"]));
+        assert_eq!(
+            with_chamfer_cuts(&json!(["Boss"]), &cut, &HashSet::new()),
+            json!(["Boss"])
+        );
     }
 
     #[test]
@@ -7869,6 +8057,63 @@ mod body_name_tests {
     }
 
     #[test]
+    fn rectangular_face_pattern_keeps_its_body_and_settings() {
+        let row = json!({"name": "Row", "kind": "rectangular_pattern", "parameters": {
+            "name": "Row", "faces": [{"body": "Block", "point": [5, 5, 10]},
+                {"body": "Block", "point": [6, 5, 8]}], "dir1": [1, 0, 0], "count1": 4,
+            "distance1": "count_spacing", "spacing1": 20, "dir2": [0, 1, 0], "count2": 2,
+            "distance2": "count_spacing", "spacing2": 10, "alignment": "center",
+            "reversed": true, "skip": [3]}});
+        let [alone, inside] = both_ways(
+            &[block("e", Some("Block")), row],
+            "solid.pattern.rectangular",
+        );
+        assert_eq!(alone[0]["faces"], json!([[5, 5, 10], [6, 5, 8]]));
+        assert_eq!(alone[0]["body"], "Block");
+        assert_eq!(inside[0]["body"], "Block (Part)");
+        assert_eq!(inside[0]["faces"], alone[0]["faces"]);
+        assert_eq!(alone[0]["skip"], json!([3]));
+        assert_eq!(alone[0]["count1"], 4);
+        assert_eq!(alone[0]["spacing1"], 20);
+        assert_eq!(alone[0]["count2"], 2);
+        assert_eq!(alone[0]["alignment"], "center");
+        assert_eq!(alone[0]["reversed"], true);
+        assert!(alone[0].get("features").is_none());
+        assert!(alone[0].get("bodies").is_none());
+    }
+
+    #[test]
+    fn circular_face_pattern_keeps_its_body_and_settings() {
+        let row = json!({"name": "Ring", "kind": "circular_pattern", "parameters": {
+            "name": "Ring", "faces": [{"body": "Block", "point": [5, 5, 10]}],
+            "axis": {"origin": [0, 0, 0], "dir": [0, 0, 1]}, "count": 4, "angle": 360,
+            "reversed": true, "skip": [2]}});
+        let [alone, inside] =
+            both_ways(&[block("e", Some("Block")), row], "solid.pattern.circular");
+        assert_eq!(alone[0]["faces"], json!([[5, 5, 10]]));
+        assert_eq!(alone[0]["body"], "Block");
+        assert_eq!(inside[0]["body"], "Block (Part)");
+        assert_eq!(alone[0]["skip"], json!([2]));
+        assert_eq!(alone[0]["angle"], 360);
+        assert_eq!(alone[0]["count"], 4);
+        assert_eq!(alone[0]["reversed"], true);
+    }
+
+    #[test]
+    fn face_patterns_refuse_mixed_bodies_and_bad_points() {
+        for faces in [
+            json!([]),
+            json!([{"body": "Block", "point": [5, 5]}]),
+            json!([{"body": "Block", "point": [5, 5, 10]},
+                {"body": "Other", "point": [6, 5, 8]}]),
+        ] {
+            let row = json!({"name": "Row", "kind": "rectangular_pattern", "parameters": {
+                "name": "Row", "faces": faces, "dir1": [1, 0, 0], "count1": 3, "spacing1": 20}});
+            refused_both_ways(&[block("e", Some("Block")), row], "pattern of faces:");
+        }
+    }
+
+    #[test]
     fn a_path_pattern_names_its_sketch_and_its_copies() {
         let row = json!({"id": "t9", "name": "Along", "kind": "path_pattern", "suppressed": false,
             "sketch": "s", "path": ["a"], "parameters": {
@@ -8052,6 +8297,33 @@ mod body_name_tests {
     }
 
     #[test]
+    fn fixed_imports_and_removals_keep_the_refused_steps_name() {
+        let name = "Fillet1 (fixed, cut piece)";
+        let model = json!({"schema": MODEL_SCHEMA, "timeline": [
+            {"kind": "base_step", "name": name, "fixed": true, "step_bodies": [
+                {"name": "Tool", "step_text": "DATA;\n#10=MANIFOLD_SOLID_BREP('Tool',#1);\n#11=MANIFOLD_SOLID_BREP('Tool',#2);\nENDSEC;"}]},
+            {"kind": "remove", "name": "Fillet1 (fixed, cut)", "fixed": true, "bodies": ["Tool"]}]});
+        let emitted = emit(&model).unwrap();
+        assert!(emitted.warnings.is_empty(), "{:?}", emitted.warnings);
+        let commands = arr_of(&emitted.script, "commands");
+        for id in ["file.insert_step", "solid.combine", "solid.remove"] {
+            let command = commands
+                .iter()
+                .find(|command| command["command"] == id)
+                .unwrap();
+            assert!(command["params"]["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("Fillet1 (fixed,"));
+        }
+        let join = json!({"name": "Fillet1 (fixed, join)", "fixed": true,
+            "target": "Block", "tools": ["Tool"], "operation": "join", "keep_tools": false});
+        let mut commands = Vec::new();
+        emit_combine(&join, None, 3, &HashSet::new(), &mut commands).unwrap();
+        assert_eq!(commands[0]["params"]["touching"], "one_body");
+    }
+
+    #[test]
     fn the_pieces_of_a_stored_body_keep_clear_of_the_other_names() {
         let file = |name: &str, count: usize| {
             let solids = (0..count)
@@ -8075,6 +8347,23 @@ mod body_name_tests {
         };
         assert!(step("Block").unwrap_err().contains("more than one body"));
         assert!(step("Block (2)").is_ok());
+
+        let mut fixed = item;
+        fixed["fixed"] = json!(true);
+        let (mut commands, _) = base_steps(&fixed, 0, &HashSet::new()).unwrap();
+        let group = commands
+            .iter()
+            .find(|command| command["command"] == "solid.combine")
+            .unwrap();
+        assert_eq!(group["params"]["target"], "Block");
+        assert_eq!(group["params"]["tools"], json!(["Block (3)"]));
+        assert_eq!(group["params"]["touching"], "one_body");
+        let mut names = BodyNames::default();
+        names
+            .follow_grouped(&mut commands, 0, "Fixed", true)
+            .unwrap();
+        let mut moved = vec![cmd("solid.move", json!({"bodies": ["Block"]}))];
+        names.follow(&mut moved, 0, "Move").unwrap();
     }
 
     #[test]

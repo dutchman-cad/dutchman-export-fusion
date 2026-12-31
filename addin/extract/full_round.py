@@ -5,7 +5,9 @@ middle of the wall and leave nothing of it. SolidCraft's `solid.fillet` with `ty
 flat faces: a side, the wall, and the parallel side. The sides give the radius. The wall needs four straight
 edges, and the two faces at its ends have to be flat and square to the edges that are rounded.
 
-Other outlines are offered only as trials, with every straight piece bordering the sides picked.
+Other outlines are offered only as trials when each side shares an edge with the wall. After the finished
+cylinder is checked, straight borders can also be tried as two successive edge rounds, with a radius
+0.0005 mm below half the wall thickness. These readings need a comparison of the complete rebuilt part.
 
 The faces are read just before the step. The finished step then has to show a cylinder of that radius with
 its axis in the middle between the sides, on both halves of the round, or the step is refused.
@@ -89,12 +91,6 @@ def shape_of(one, wall, other, allow_slot=False, trial_outline=False):
         if side is None:
             ends.append(found[0])
         elif trial_outline:
-            if type_name(getattr(edge, "geometry", None)) != "Line3D":
-                raise Unsupported("full round fillet: the face to round doesn't meet each side face along one whole edge")
-            ends_at = _ends(edge)
-            direction = geometry.normalize(_sub(*ends_at))
-            if math.hypot(*geometry.cross(direction, geometry.normalize(geometry.cross(a, up)))) > _TURN:
-                raise Unsupported("full round fillet: the face to round doesn't meet each side face along one whole edge")
             beside[(side, len(beside))] = edge
         elif side in beside:
             raise Unsupported("full round fillet: a side face meets the face to round along two edges")
@@ -173,6 +169,29 @@ def _slot_fields(shape):
     return {"tangent_chain": False, "edge_sets": [{"radius_mm": shape.radius, "edges": points}]}
 
 
+def _successive_fields(shape):
+    """Snapshot both straight borders before the step; the trial's finished cylinder must still prove them."""
+    radius = shape.radius - 0.0005  # mm, leaving a narrow strip instead of two rounds meeting at the limit
+    if radius <= 0:
+        return None
+    borders = {"one": [], "other": []}
+    try:
+        for (side, _), edge in shape.edges.items():
+            if type_name(getattr(edge, "geometry", None)) != "Line3D":
+                return None
+            ends = _ends(edge)
+            if math.dist(*ends) <= _NEAR:
+                return None
+            along = geometry.normalize(_sub(*ends))
+            if math.hypot(*geometry.cross(along, shape.along)) > _TURN:
+                return None
+            borders[side].append({"point": units.point3_mm(edge.pointOnEdge)})
+    except _UNREADABLE:
+        return None  # the full-round trial needs only the three faces, not readable straight borders
+    return [{"tangent_chain": False, "edge_sets": [{"radius_mm": radius, "edges": edges}]}
+            for edges in borders.values()]
+
+
 # Fusion's own full round
 
 def _named(owner, name, what):
@@ -239,6 +258,7 @@ def extract(feature, tid, name, suppressed, ctx):
             fields = _slot_fields(shape)
             step["other_ways"] = [{"if_shape_differs": True, "steps": [
                 {**{key: step[key] for key in ("id", "name", "kind", "suppressed")}, **fields}]}]
+            shape.successive = _successive_fields(shape) if getattr(ctx, "trying", False) else None
         if shape.slot:
             # The second edge still lies on the floor after the first round. Both radii stay exactly
             # half the width; a smaller radius would leave a flat strip and change the shape.
@@ -398,5 +418,14 @@ def settle(feature, entry, ctx):
         raise Unsupported("full round fillet: Fusion cannot measure the finished faces to check the full round") from None
     except _UNREADABLE as exc:
         raise Unsupported(f"full round fillet: the faces the fillet made can't be read: {exc}") from exc
+    for step, shape in zip([entry, *entry.get("_more_steps", [])], state.shapes):
+        fields = getattr(shape, "successive", None)
+        if fields:
+            base = {key: step[key] for key in ("id", "name", "kind", "suppressed", "body") if key in step}
+            step.setdefault("other_ways", []).append({
+                "if_shape_differs": True,
+                "note": f"{step['name']}: two successive edge rounds use a radius 0.0005 mm below half the wall thickness",
+                "steps": [{**base, **row, "id": f"{step['id']}_under_half_{n}",
+                           "name": f"{step['name']}_under_half_{n}"} for n, row in enumerate(fields, 1)]})
     ctx.split_steps[state.name] = NOT_REPEATED
     ctx.warn(state.note)

@@ -307,7 +307,8 @@ def _from_other_component(raw, profile, rolled, lead, strict=False, direction=Fa
         # A step of another component that this part gets says through which occurrence.
         home_at = getattr(profile, "home_at", None)
         relative = compose(inverse(placement(here, home_at)), placement(there, picked, True))
-        if stray.apart(root, component_key(here), component_key(there),
+        if not getattr(profile, "timeline_placement", False) and stray.apart(
+                       root, component_key(here), component_key(there),
                        *(None if each is None else occurrence_path(each) for each in (home_at, picked))):
             # The top component itself can't be moved.
             names = " or ".join(str(getattr(each, "name", "unnamed")) for each in (there, here)
@@ -505,10 +506,20 @@ def input_sketch(feature, raw, sketch, sid, step, what, ctx, read_only, suppress
         before = ctx.copied_sketches[found]
         if any(abs(a - b) > 1e-9 for a, b in zip(before or _IDENTITY, relative or _IDENTITY)):
             owner = getattr(_owner_component(native(raw)), "name", "unnamed")
-            raise Unsupported(f"{what}: it is in another component ({owner}) and doesn't stand where it "
-                              "did for the earlier step that uses it")
-        return None
+            why = (f"{what}: it is in another component ({owner}) and doesn't stand where it "
+                   "did for the earlier step that uses it")
+            if suppressed or read_only or not _tries(ctx, step, why):
+                raise Unsupported(why)
+        else:
+            return None
     row = _copy_sketch(sketch, sid, ctx, relative)
+    if found is not None:
+        number = 2
+        names = {entry.get("name") for entry in ctx.sketch_entries.values()}
+        while f"{sketch.name} ({number})" in names:
+            number += 1
+        row["name"] = f"{sketch.name} ({number})"
+        ctx.checked_sketches.add(sid)
     if candidates:
         from .assembly import compose
         from .joints import inverse
@@ -590,8 +601,82 @@ def _in_feature_space(profile, feature, ctx):
     home = getattr(ctx, "home", None)
     if home is not None:
         # Even a sketch that isn't moved now stands for this part, which the targets are read for.
-        return _MovedProfile(profile, relative or _IDENTITY, home.parentComponent, home.home_at, True)
+        moved = _MovedProfile(profile, relative or _IDENTITY, home.parentComponent, home.home_at, True)
+        moved.timeline_placement = getattr(home, "timeline_placement", False)
+        return moved
     return profile if relative is None else _MovedProfile(profile, relative, feature.parentComponent)
+
+
+def _finish_borrowed(entry, ctx, finished):
+    """Finish an occurrence reading with the same measured extrude checks as its first reading."""
+    from . import extrude_ends, extrude_taper, object_end, thin_walls, through_side
+    proof = entry.pop("_object_end", None)
+    if proof:
+        object_end.fill(finished(), entry, proof)
+    frame, last = entry.pop("_ends_on_model", None), entry.pop("_last_faces", None)
+    if frame:
+        fill_through_all_end(finished(), entry, frame, last)
+    either = entry.pop("_either_way", None)
+    if either:
+        extrude_ends.settle_way(finished(), entry, either)
+    sided = entry.pop("_through_side", None)
+    if sided:
+        through_side.settle(finished(), entry, sided, ctx)
+    started = entry.pop("_through_start", None)
+    if started:
+        through_side.settle_start(finished(), entry, started, ctx)
+    heights = entry.pop("_end_heights", None)
+    if heights:
+        extrude_ends.check_heights(finished(), heights)
+    if "_thin_wall" in entry:
+        thin_walls.settle(finished(), entry, entry.pop("_thin_wall"), ctx)
+    leaning = entry.pop("_walls", None)
+    if leaning:
+        return extrude_taper.settle(finished(), entry, leaning, ctx.sketch_entries[entry["sketch"]]["plane"])
+    return None
+
+
+def borrowed_ways(read, tid, name, entry, ctx):
+    """Read the other receiving occurrences afresh, including their sketches and extrude ends.
+    Each reading has its own reference maps so later steps keep the first reading's references."""
+    homes = getattr(getattr(ctx, "home", None), "other_homes", [])
+    if not ctx.trying or getattr(ctx, "read_only", False) or entry.get("suppressed"):
+        return
+    for index, home in enumerate(homes, 2):
+        other = copy.copy(ctx)
+        for key, value in vars(ctx).items():
+            if isinstance(value, (dict, list, set)):
+                setattr(other, key, value.copy())
+        other.home, other.placement_ways = home, None
+        rows = []
+        try:
+            from . import surfaces
+            feature = read(True)
+            other.cut_bodies = other.starts.changed_bodies() or None
+            for raw, sketch in surfaces.profile_sketches(feature.profile):
+                sid = f"{tid}_occurrence{index}_profile"
+                found = other.resolve(other.sketch_ids, sketch)
+                other.sketch_ids = {key: value for key, value in other.sketch_ids.items() if value != found}
+                row = input_sketch(feature, raw, sketch, sid, name, "profile sketch", other, False, False)
+                if row:
+                    rows.extend([row, *row.pop("_more_sketches", [])])
+                    other.sketch_entries.update((drawn["id"], drawn) for drawn in rows)
+            made = extract_extrude(feature, tid, name, False, other)
+            snapshot = _finish_borrowed(made, other, lambda: read(False))
+            if snapshot:
+                rows = [row for row in rows if row["id"] != snapshot["id"]]
+                rows.append(snapshot)
+            more = made.pop("_more_steps", [])
+            if any(key.startswith("_") for key in made):
+                continue  # an unknown geometry check cannot be left unfinished
+            if other.cut_bodies:
+                made["targets"] = [str(body.name) for body in other.cut_bodies]
+            from .start_shape import _replace_inputs
+            _replace_inputs(made, other.starts.body_aliases)
+        except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError):
+            continue
+        rows.extend([made, *more])
+        entry.setdefault("other_ways", []).append({"if_shape_differs": True, "steps": rows})
 
 
 def _outward_offset(definition, profile, target, point, way, relative=None):
@@ -3267,7 +3352,7 @@ def _variable_fillets(edge_set, picks, radii, feature, suppressed, ctx):
         except Unsupported as why:
             if suppressed or getattr(ctx, "read_only", False) or not _tries(ctx, str(getattr(feature, "name", "")), str(why)):
                 raise
-            if any(edge.kind not in ("", "Line3D", "Arc3D") for edge in chain):
+            if any(edge.kind not in ("Line3D", "Arc3D") for edge in chain):
                 chain = _curve_trial(chain, radii, ctx)
             proof, guess = None, (radii, chain)
         found.append((units.point3_mm(picked.pointOnEdge), radius, {
@@ -3490,9 +3575,51 @@ def _law_ways(step, radii, chain):
 
 
 
+def _curve_parameter_law(chain, radii, backward):
+    """A trial law with length shares between edges and parameter shares inside each edge.
+
+    Fusion gives no parameter for a whole chain. Keep its measured lengths as the edge intervals,
+    and try each edge's own parameter inside its interval, walking from either end of the chain.
+    """
+    walked = list(reversed(chain)) if backward else chain
+    total = sum(edge.length for edge in walked)
+    converted = []
+    for position, radius in radii:
+        distance, before = position * total, 0.0
+        for number, edge in enumerate(walked):
+            if distance <= edge.length or number == len(walked) - 1:
+                share = min(distance / edge.length, 1.0)
+                if 0 < share < 1 and edge.kind != "Line3D":
+                    sampled = edge if isinstance(edge, _SampledRoundedEdge) else _SampledRoundedEdge(edge)
+                    # The evaluator's low parameter can be at either end of the walked edge.
+                    reverse_parameter = (sampled.parameter_share(0) > .5) != backward
+                    share = sampled.parameter_share(1 - share if reverse_parameter else share)
+                    if backward:
+                        share = 1 - share
+                converted.append(((before + share * edge.length) / total, radius))
+                break
+            distance -= edge.length
+            before += edge.length
+    if any(not math.isfinite(t) for t, _ in converted) or any(
+            b[0] - a[0] <= 1e-9 for a, b in zip(converted, converted[1:])):
+        raise Unsupported("an edge can't be evaluated")
+    return converted
+
+
 def _curve_law_ways(step, radii, chain, borders=()):
+    """Keep the earlier curve readings first, then add parameter walks and smooth changes."""
+    def reading(law, backward, smooth=False):
+        own = {k: v for k, v in step.items()
+               if k not in ("_guess", "other_ways", "_more_steps", "mid", "smooth", "start", "radius2_mm")}
+        ends = (chain[0].start, chain[-1].end)
+        radius, fields = _law_fields(law, *(ends[::-1] if backward else ends))
+        own.update(fields, **({"smooth": True} if smooth else {}))
+        own["edge_sets"] = [{**step["edge_sets"][0], "radius_mm": radius}]
+        return {"steps": [own], "if_shape_differs": True,
+                "note": f"Info: {step['name']}: its radii run another way than read first"}
+
     laws = [radii]
-    # For a chain only the established whole-chain length reading is offered.
+    # These were the original curve readings. Keep their order, including the border ranking.
     if len(chain) == 1:
         try:
             converted = [(chain[0].parameter_share(t), r) for t, r in radii]
@@ -3504,12 +3631,6 @@ def _curve_law_ways(step, radii, chain, borders=()):
     ranked = []
     for law in laws:
         for backward in (False, True):
-            own = {k: v for k, v in step.items()
-                   if k not in ("_guess", "other_ways", "mid", "start", "radius2_mm")}
-            ends = (chain[0].start, chain[-1].end)
-            radius, fields = _law_fields(law, *(ends[::-1] if backward else ends))
-            own.update(fields)
-            own["edge_sets"] = [{**step["edge_sets"][0], "radius_mm": radius}]
             score = math.inf
             try:
                 places = _proof_places(chain, law)
@@ -3519,9 +3640,31 @@ def _curve_law_ways(step, radii, chain, borders=()):
                         score = min(score, _worst_place(chain, law, places, shown, False, backward)[1][0])
             except (Unsupported, ImportError, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
                 pass
-            ranked.append((score, {"steps": [own], "if_shape_differs": True,
-                                  "note": f"Info: {step['name']}: its radii run another way than read first"}))
-    return [way for _, way in sorted(ranked, key=lambda row: row[0])]
+            ranked.append((score, reading(law, backward)))
+    ways = [way for _, way in sorted(ranked, key=lambda row: row[0])]
+
+    def append(way):
+        own = dict(way["steps"][0])
+        mid = own.pop("mid", [])
+        for known in ways:
+            row = dict(known["steps"][0])
+            other_mid = row.pop("mid", [])
+            if own == row and len(mid) == len(other_mid) and all(
+                    abs(t - u) <= 1e-9 and r == s for (t, r), (u, s) in zip(mid, other_mid)):
+                return
+        ways.append(way)
+
+    # _law_ways already supplies the reversed length law and smooth length laws.
+    for way in _law_ways(step, radii, chain):
+        append(way)
+    for backward in (False, True):
+        try:
+            law = _curve_parameter_law(chain, radii, backward)
+        except (Unsupported, AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
+            continue  # The length readings remain usable without a readable parameter law.
+        for smooth in (False, True) if len(radii) > 2 else (False,):
+            append(reading(law, backward, smooth))
+    return ways
 
 
 def guess_variable_fillets(entry):
@@ -6167,9 +6310,32 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
     """Edge sets as one step for each of their parts: `sets` holds (edge set, its parts). Fusion makes them
     together, so this needs proof from the edges that no chamfer changes an edge of another step.
     Without that proof, only a trial may keep the readable sets in definition order."""
+    mixed = len(sets) == 1 and len(sets[0][1]) == 2
+    may_try = mixed and not entry.get("suppressed") and not getattr(ctx, "read_only", False)
+    if (any(len(parts) == 2 for _, parts in sets) and getattr(ctx, "trying", False)
+            and not entry.get("suppressed") and not getattr(ctx, "read_only", False)
+            and entry["name"] not in getattr(ctx, "tried", [])):
+        # A trial of another step must not change a split that the older checks already prove.
+        proven = copy.copy(ctx)
+        proven.trying = False
+        proven.tries = lambda name, why: False
+        try:
+            return _split_chamfer_sets(feature, sets, entry, proven)
+        except Unsupported:
+            pass
+    if (len(sets) > 1 and any(len(parts) == 2 for _, parts in sets)
+            and getattr(ctx, "trying", False) and not entry.get("suppressed")
+            and not getattr(ctx, "read_only", False)):
+        return _mixed_chamfer_sets_trial(sets, entry, ctx)
+    if may_try and getattr(ctx, "trying", False):
+        return _mixed_chamfer_steps(feature, sets[0], entry, ctx)
     if len(sets) == 1 and type_name(sets[0][0]) == "TwoDistancesChamferEdgeSet":
         try:
             special = _mixed_chamfer_steps(feature, sets[0], entry, ctx)
+        except Unsupported as why:
+            if may_try:
+                _tries(ctx, entry["name"], str(why))
+            raise
         except (AttributeError, RuntimeError, TypeError, ValueError, ZeroDivisionError):
             special = None
         if special is not None:
@@ -6179,7 +6345,7 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
     def unproven(why):
         if noted:  # one note for the step says enough
             return
-        if len(sets) < 2 or not _tries(ctx, entry["name"], why):
+        if (len(sets) < 2 and not may_try) or not _tries(ctx, entry["name"], why):
             raise Unsupported(why)
         noted.append(why)
 
@@ -6192,8 +6358,11 @@ def _split_chamfer_sets(feature, sets, entry, ctx):
                               "so the sets can't be made one by one")
         for fields, edges, reaches, _ in parts:
             if None in reaches:
-                raise Unsupported(f"{label}: how far its angle cuts along the second face can't be worked out, "
-                                  "so the sets can't be made one by one")
+                why = (f"{label}: how far its angle cuts along the second face can't be worked out, "
+                       "so the sets can't be made one by one")
+                if may_try:
+                    _tries(ctx, entry["name"], why)
+                raise Unsupported(why)
             shapes = []
             for edge, reach in zip(edges, reaches):
                 try:
@@ -6228,6 +6397,12 @@ def _mixed_chamfer_steps(feature, own, entry, ctx):
     edge_set, parts = own
     if len(parts) != 2:
         return None
+    if (getattr(ctx, "trying", False) and not entry.get("suppressed")
+            and not getattr(ctx, "read_only", False)):
+        why = (f"{label}: its edges need opposite reference faces and are too close together "
+               "to be cut one after the other")
+        if _tries(ctx, entry["name"], why):
+            return _mixed_chamfer_trial(parts, entry)
     rows = [[SimpleNamespace(edge=e, ends=sides._ends(e)) for e in part[1]] for part in parts]
     if any(row.ends is None for group in rows for row in group):
         return None
@@ -6268,6 +6443,70 @@ def _mixed_chamfer_steps(feature, own, entry, ctx):
         points.append(safe)
     fields["edges"] = points
     return _split_steps(entry, [("s1", first[0]), ("s2", fields)], ctx)
+
+
+def _chamfer_after(first, second):
+    """Pick surviving points for the second group, or the farthest candidates in an unproven trial."""
+    from . import chamfer_sides as sides
+    points = []
+    for edge in second[1]:
+        candidates = [edge.pointOnEdge, *sides._points(edge)]
+        ranked = []
+        for candidate in candidates:
+            at = units.vector3(candidate)
+            gaps = [math.hypot(*(max(units.vector3(other.boundingBox.minPoint)[i] - at[i],
+                                     at[i] - units.vector3(other.boundingBox.maxPoint)[i], 0.0)
+                                 for i in range(3)))
+                    for other in first[1]]
+            clearance = min(gap if reach is None else gap - reach
+                            for gap, reach in zip(gaps, first[2]))
+            proven = all(reach is not None and gap > reach + 1e-6
+                         for gap, reach in zip(gaps, first[2]))
+            ranked.append((proven, clearance, candidate))
+        # Keep the older selection when a candidate is proven safe. Otherwise maximize the
+        # smallest clearance from an earlier cut. An unknown reach gives only a ranking, not proof.
+        chosen = next((candidate for proven, _, candidate in ranked if proven), None)
+        if chosen is None:
+            chosen = max(ranked, key=lambda row: row[1])[2]
+        points.append(units.point3_mm(chosen))
+    return points
+
+
+def _mixed_chamfer_trial(parts, entry):
+    """Four ordered readings of one mixed set, each kept together so a way replaces both cuts."""
+    first, second = sorted(parts, key=lambda part: -len(part[1]))
+    forward, reverse = _chamfer_after(first, second), _chamfer_after(second, first)
+    base = {key: value for key, value in entry.items() if key != "other_ways" and not key.startswith("_")}
+
+    def reading(one, points, chain):
+        return {**base, **one[0], "opposite_edges": points, "tangent_chain": chain}
+
+    readings = [reading(first, forward, True), reading(second, reverse, True),
+                reading(first, forward, False), reading(second, reverse, False)]
+    row = {**entry, **readings[0]}
+    row["other_ways"] = [*entry.get("other_ways", []),
+                         *({"if_shape_differs": True, "steps": [way]} for way in readings[1:])]
+    return row
+
+
+def _mixed_chamfer_sets_trial(sets, entry, ctx):
+    """Keep each set's two reference cuts together, while retaining the order of several sets."""
+    steps = []
+    for number, (_, parts) in enumerate(sets, 1):
+        suffix = f"s{number}"
+        own = {**entry, "id": entry["id"] if number == 1 else f"{entry['id']}_{suffix}",
+               "name": f"{entry['name']}_{suffix}"}
+        if len(parts) == 2:
+            label = f"chamfer set {number}"
+            why = (f"{label}: its edges need opposite reference faces and are too close together "
+                   "to be cut one after the other")
+            if not _tries(ctx, entry["name"], why):
+                raise Unsupported(why)
+            own = _mixed_chamfer_trial(parts, own)
+        else:
+            own.update(parts[0][0])
+        steps.append((suffix, own))
+    return _split_steps(entry, steps, ctx)
 
 
 def _chamfer_set_edges(edge_set, label, ctx=None):
@@ -6451,6 +6690,10 @@ _CHAMFER_SETS = ("EqualDistanceChamferEdgeSet", "TwoDistancesChamferEdgeSet", "D
 
 
 def _chamfer_entry(feature, sets, tid, name, suppressed, ctx):
+    if suppressed or getattr(ctx, "read_only", False):
+        ctx = copy.copy(ctx)
+        ctx.trying = False
+        ctx.tries = lambda name, why: False
     kinds = [type_name(edge_set) for edge_set in sets]
     if not kinds or any(kind not in _CHAMFER_SETS for kind in kinds):
         raise Unsupported("chamfer " + ", ".join(kinds) + ": only sets with Equal distance, Two distances, or "
@@ -6554,7 +6797,7 @@ def face_makers(faces, earlier, what="pattern", tries=lambda why: False):
     if not all(owners):
         missing = [_surface_name(face) for face, names in zip(faces, owners) if not names]
         raise Unsupported(f'{what} of faces: no earlier feature in this component made all the selected faces, '
-                          "and released SolidCraft versions can't repeat faces on their own"
+                          "and the first reading doesn't repeat faces on their own"
                           f'; without a maker: {len(missing)} of {len(faces)} ({", ".join(sorted(set(missing)))})'
                           + (f"; Fusion doesn't give the faces of {', '.join(unread)}" if unread else ''))
     try:
@@ -6626,8 +6869,11 @@ def check_faces_unchanged(feature, name, now, what="pattern"):
         raise Unsupported(f'{what} of faces: a later step changed the faces of {name}')
 
 
-def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allow_suppressed=False):
+def _pattern_selection(feature, ctx=None, allow_components=False, seeds=(), allow_suppressed=False,
+                       face_picks=None):
     """`seeds` are the features that made the selected faces, when the pattern repeats faces."""
+    if face_picks is not None:
+        return {'faces': face_picks, 'body': face_picks[0]['body']}
     selections = getattr(feature, 'inputEntities', None)
     if selections is None:
         raise Unsupported('pattern: Fusion doesn\'t give what it repeats')
@@ -7096,6 +7342,11 @@ def _placement_numbers(candidates, placed):
 
 
 def settle_pattern(feature, entry, check):
+    from . import selected_faces
+    return selected_faces.settle(feature, entry, check, _settle_pattern)
+
+
+def _settle_pattern(feature, entry, check):
     """Compare the candidates with where Fusion put the instances, read just after the pattern.
     Returns the further timeline items the pattern needs."""
     if _check_moves(feature, entry, check):
@@ -7159,6 +7410,11 @@ _PATTERN_SPACING = 1
 
 
 def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
+    from . import selected_faces
+    return selected_faces.extract(_extract_rectangular_pattern, feature, tid, name, suppressed, ctx, seeds)
+
+
+def _extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     move = _rectangular_move(feature, tid, name, suppressed, ctx, seeds)
     try:
         entry = _read_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds)
@@ -7175,9 +7431,9 @@ def extract_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
     return entry
 
 
-def _read_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds):
+def _read_rectangular_pattern(feature, tid, name, suppressed, ctx, seeds=(), face_picks=None):
     from . import pattern_skips
-    params = _pattern_selection(feature, ctx, seeds=seeds, allow_suppressed=True)
+    params = _pattern_selection(feature, ctx, seeds=seeds, allow_suppressed=True, face_picks=face_picks)
     params['name'] = name
     # Fusion PatternDistanceType: Extent = 0, Spacing = 1.
     distance_type = int(feature.patternDistanceType)
@@ -7330,7 +7586,13 @@ def _pattern_turns(count, angle, symmetric):
 
 
 def extract_circular_pattern(feature, tid, name, suppressed, ctx, seeds=()):
-    params = _pattern_selection(feature, ctx, allow_components=True, seeds=seeds, allow_suppressed=True)
+    from . import selected_faces
+    return selected_faces.extract(_read_circular_pattern, feature, tid, name, suppressed, ctx, seeds)
+
+
+def _read_circular_pattern(feature, tid, name, suppressed, ctx, seeds=(), face_picks=None):
+    params = _pattern_selection(feature, ctx, allow_components=True, seeds=seeds, allow_suppressed=True,
+                                face_picks=face_picks)
     of_components = 'components' in params
     symmetric = bool(getattr(feature, 'isSymmetric', False))
     skips = _suppressed_count(feature)
@@ -7711,6 +7973,8 @@ def settle_copied_bodies(feature, entry, ctx):
     parameters = entry.get("parameters", {})
     if kind in ("split_face", "boundary_fill"):
         return  # it names its bodies
+    if kind in ("rectangular_pattern", "circular_pattern") and parameters.get("faces") and parameters.get("body"):
+        return
     if kind in ("mirror", "rectangular_pattern", "circular_pattern", "path_pattern", "scale") and (entry.get("bodies") or parameters.get("bodies")):
         return
     if kind in _TAKES_TARGETS | _TAKES_NONE:
@@ -7816,11 +8080,12 @@ def _clearance(point, edges):
     return nearest
 
 
-def inner_point(face, room_wanted=_CLEAR):
+def inner_point(face, room_wanted=_CLEAR, measured=False):
     """A point (cm) inside a face, away from its edges and out of its holes: the one Fusion gives when
     it is such a point, otherwise the clearest of a grid over the face. The timeline has to be where
     the face is wanted. A face that doesn't let itself be measured keeps Fusion's point. Where the
-    point has to keep more than the least distance from the edges, `room_wanted` (cm), it is refused."""
+    point has to keep more than the least distance from the edges, `room_wanted` (cm), it is refused.
+    `measured` also refuses an unmeasurable boundary instead of keeping an unchecked point."""
     given = face.pointOnFace
     try:
         evaluator, edges = face.evaluator, []
@@ -7854,7 +8119,7 @@ def inner_point(face, room_wanted=_CLEAR):
             if best[0] >= room_wanted:
                 return best[1]
     except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
-        if room_wanted > _CLEAR:
+        if measured or room_wanted > _CLEAR:
             raise Unsupported("the edges of a face it picks can't be measured") from None
         return given
     if room_wanted > _CLEAR:

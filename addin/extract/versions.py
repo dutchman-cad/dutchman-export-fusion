@@ -17,6 +17,7 @@ at most.
 """
 
 import copy
+import math
 import re
 import time
 from itertools import accumulate
@@ -25,7 +26,7 @@ from types import SimpleNamespace
 from .common import type_name
 from .features import Unsupported
 from .start_shape import _changes_body
-from . import try_log
+from . import new_version, try_log
 
 # The kinds of rows that SolidCraft refuses, and how likely it is for one of them against the others.
 # These are judgments, not measurements: moved and offset faces were refused most often, and in printer
@@ -87,6 +88,7 @@ class Without:
 
     def __init__(self, steps, names):
         self._steps, self._names, self._found = steps, names, set()
+        self._why = {}  # id of a step in this reading -> what SolidCraft said about it
 
     def takes(self, tid, name):
         """Whether the item called `name`, which gets the id `tid`, is one of the steps."""
@@ -98,8 +100,15 @@ class Without:
             if (same(name, step["name"]) if sum(same(each, step["name"]) for each in self._names) == 1
                     else lead == tid and (bool(rest) or step["name"].startswith(name.strip()))):
                 self._found.add(at)
+                self._why.setdefault(tid, step.get("why"))
                 hit = True
         return hit
+
+    def explain(self, tid, reason):
+        """`reason` of a step that is left out, with what SolidCraft said in place of WITHOUT."""
+        why = self._why.get(tid)
+        return reason.replace(WITHOUT, f"SolidCraft refused it: {why}" if why else
+                              "the part has another shape in SolidCraft with this step or one before it")
 
     def missing(self):
         return [step["name"] for at, step in enumerate(self._steps) if at not in self._found]
@@ -126,6 +135,8 @@ def collect(found, documents, again):
                 f"{stop.get('name', stop.get('id', 'Step'))}: {stop.get('reason', 'cannot be exported')}")
         elif not any(re.match(r"t\d+", str(row.get("id", ""))) and _changes_body(row) for row in rows):
             why = "no step after it can be kept"
+        if part and rows and part.get("fixed") and part["source"].get("document") == asked["document"]:
+            found.setdefault("fixed", {})[key] = part["fixed"]
         if why:
             found["failed"][key] = why
         else:
@@ -260,9 +271,23 @@ def of(part):
     return other if isinstance(other, list) else [other] if other else []
 
 
+def with_fixed(part):
+    """The versions of a part that keep the steps before a refused one, the one with the most steps first."""
+    fixed = part.get("fixed")
+    return fixed if isinstance(fixed, list) else [fixed] if fixed else []
+
+
+def set_fixed(part, kept):
+    """Give the part these versions with fixed changes."""
+    part.pop("fixed", None)
+    if kept:
+        part["fixed"] = kept if len(kept) > 1 else kept[0]
+
+
 def every(part):
-    """The part, its other versions, and its trial: whatever has a timeline and warnings."""
-    return [part, *of(part), *([part["trial"]] if part.get("trial") else [])]
+    """The part, its other versions, its trial, and those with fixed changes: whatever has a timeline
+    and warnings."""
+    return [part, *of(part), *([part["trial"]] if part.get("trial") else []), *with_fixed(part)]
 
 
 class Budget:
@@ -311,6 +336,8 @@ class Budget:
 
 def _trial_time(took):
     """How many seconds the trial of a part may take whose first reading took so many."""
+    if new_version.checker().no_time_limit:
+        return math.inf
     return max(min(TIMES * max(took, 1.0), LONGEST), min(TRY_TIMES * took, TRY_LONGEST))
 
 
@@ -354,6 +381,15 @@ def _read_trial(each, budget):
                              "tries": list(reading.ctx.tried), "try_ids": [record["id"] for record in records
                                                                          if record["step"] in reading.ctx.tried
                                                                          and record.get("pending")]}
+            try_log.finish([record for record in records if record["step"] not in reading.ctx.tried],
+                           "not reached", "an earlier step can't be exported")
+        elif reading.ctx.tried and not failures and trial.get("fixed") and (
+                count(trial["fixed"]["timeline"], reading.ctx)
+                > max(count(rows["timeline"], first.ctx) for rows in (part, *with_fixed(part)))):
+            # A step after them can't be exported. As a fixed change, it doesn't cost them.
+            kept = {**trial["fixed"], "tries": list(reading.ctx.tried),
+                    "try_ids": [record["id"] for record in records if record["step"] in reading.ctx.tried]}
+            set_fixed(part, [kept, *with_fixed(part)])
             try_log.finish([record for record in records if record["step"] not in reading.ctx.tried],
                            "not reached", "an earlier step can't be exported")
         elif reading.ctx.tried:
@@ -467,3 +503,15 @@ def share_texts(part):
                 if same:
                     del body["step_text"]
                     body["same_as"] = same
+        # Most steps leave some bodies of the part as they are.
+        own = dict(known)
+        for row in version.get("step_shapes", ()):
+            for body in row["step_bodies"]:
+                if "step_text" not in body:
+                    continue
+                key = (body["name"], _shape(body["step_text"]))
+                if key in own:
+                    del body["step_text"]
+                    body["same_as"] = own[key]
+                else:
+                    own[key] = {"row": row["id"], "body": body["name"]}

@@ -25,13 +25,18 @@ try:
     from extract.runner import LINKED_ASKS, LINKED_QUESTION, RECOMPUTED, has_linked  # noqa: E402
     from extract.runner import reading_again, reading_steps  # noqa: E402
     from extract.runner import check_sentence, export_files, free_script_path, save_design, export_summary, copy_list  # noqa: E402
+    from extract import step_counts  # noqa: E402
     from extract.runner import remove_unfinished, summary_box_text, written_files  # noqa: E402
 except Exception:
     _LOAD_ERROR = traceback.format_exc()
 
 COMMAND_ID = "dutchmanExportToSolidCraft"
 ABOUT_ID = "dutchmanExportAbout"
+LIMIT_ID = "dutchmanExportTimeLimit"
 PANEL_ID = "SolidScriptsAddinsPanel"
+
+# The oldest SolidCraft that opens every kind of design the exporter writes.
+MADE_FOR = "Made for SolidCraft 0.78.0 or newer."
 
 _handlers = []
 
@@ -102,11 +107,14 @@ def _export(app, ui):
         if design_path:
             lines.insert(0, "Open this design in SolidCraft: " + design_path)
             lines.insert(1, sentence)
+            lines.insert(2, MADE_FOR)
         else:
             lines.insert(0, sentence)
     checked = check_sentence(result, model)
     if checked:
         lines.append(checked)
+    if result["validated"] is not None:
+        lines += step_counts.lines(model)
     lines += result["messages"]
     # In the box itself: the list below it can be cut off.
     lines += [line for line in model["warnings"] if line.startswith(LINKED_ASKS)]
@@ -167,6 +175,22 @@ def _about(ui):
         _offer_release(ui, notice)
 
 
+def _time_limit(ui):
+    check = new_version.checker()
+    # Yes is the highlighted button: Return, Esc, and Cancel close the window without changing anything.
+    now = ("No time limit is on: an export looks for more editable steps for as long as it takes. That can be hours "
+           "for a large design. Cancel in the progress window keeps the result there is.\n\n"
+           "Keep it on? Yes keeps it on, No turns it off."
+           if check.no_time_limit else
+           "No time limit is off: an export stops looking for more editable steps after 30 minutes, or after three times "
+           "as long as its first check took. The steps that weren't tried are named, and stay finished shapes.\n\n"
+           "Keep it off? Yes keeps it off, No turns it on.")
+    if _message(ui, now, "Time limit",
+                adsk.core.MessageBoxButtonTypes.YesNoCancelButtonType) == adsk.core.DialogResults.DialogNo:
+        if not check.set_no_time_limit(not check.no_time_limit):
+            _message(ui, "The time limit could not be saved. It applies until Fusion closes; check that your settings folder is writable.")
+
+
 def _own_entry():
     """This add-in in Fusion's own list, or None when Fusion runs it from elsewhere."""
     scripts = adsk.core.Application.get().scripts
@@ -214,22 +238,28 @@ class _ExecuteHandler(adsk.core.CommandEventHandler):
             _message(ui, "Export to SolidCraft failed:\n" + traceback.format_exc())
 
 
-class _AboutHandler(adsk.core.CommandEventHandler):
+class _WindowHandler(adsk.core.CommandEventHandler):
+    """Opens one of the add-in's own windows, which have nothing to do with a design."""
+
+    def __init__(self, show):
+        super().__init__()
+        self.show = show
+
     def notify(self, args):
         ui = _ui()
         if ui is not None:
             with contextlib.suppress(Exception):
-                _about(ui)
+                self.show(ui)
 
 
 class _CreatedHandler(adsk.core.CommandCreatedEventHandler):
-    def __init__(self, about=False):
+    def __init__(self, show=None):
         super().__init__()
-        self.about = about
+        self.show = show
 
     def notify(self, args):
         try:
-            handler = _AboutHandler() if self.about else _ExecuteHandler()
+            handler = _WindowHandler(self.show) if self.show else _ExecuteHandler()
             args.command.execute.add(handler)
             _handlers.append(handler)
         except Exception:
@@ -248,16 +278,18 @@ def run(context):
         panel = ui.allToolbarPanels.itemById(PANEL_ID)
         if panel is None:
             raise RuntimeError("Fusion's Add-Ins panel is missing. Switch to the Design workspace and start the add-in again.")
-        for command_id, name, description, icon in (
+        for command_id, name, description, icon, show in (
                 (COMMAND_ID, "Export to SolidCraft...",
-                 "Export this design and its timeline as a SolidCraft design.", "export"),
+                 "Export this design and its timeline as a SolidCraft design.", "export", None),
                 (ABOUT_ID, "About Dutchman Export...",
-                 "Version, license, privacy, and new releases.", "about")):
+                 "Version, license, privacy, and new releases.", "about", _about),
+                (LIMIT_ID, "Time Limit...",
+                 "How long an export may look for more editable steps.", "limit", _time_limit)):
             cmd_def = ui.commandDefinitions.itemById(command_id)
             if cmd_def is None:
                 cmd_def = ui.commandDefinitions.addButtonDefinition(
                     command_id, name, description, os.path.join(_here, "resources", icon))
-            created = _CreatedHandler(about=command_id == ABOUT_ID)
+            created = _CreatedHandler(show)
             cmd_def.commandCreated.add(created)
             _handlers.append(created)
             if panel.controls.itemById(command_id) is None:
@@ -274,8 +306,8 @@ def run(context):
 def stop(context):
     ui = _ui()
     if ui is not None:
-        for command_id in (COMMAND_ID, ABOUT_ID):
-            # Remove the other command even if a stale control raises an error.
+        for command_id in (COMMAND_ID, ABOUT_ID, LIMIT_ID):
+            # Remove the other commands even if a stale control raises an error.
             with contextlib.suppress(Exception):
                 panel = ui.allToolbarPanels.itemById(PANEL_ID)
                 control = panel.controls.itemById(command_id) if panel else None

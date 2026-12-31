@@ -3633,6 +3633,9 @@ def test_an_assembly_that_changes_while_linked_designs_are_read_keeps_the_export
     assert len(said) == 1
     assert 'body Body1 of part Block' in said[0] and said[0].endswith('Close this design without saving.')
     assert MODIFIED not in model['warnings']
+    # The finished shape can be the new one, so its numbers are there too.
+    row, = linked_part(model)['bodies']
+    assert row['recomputed']['volume_mm3'] == 1500.0 != row['volume_mm3']
 
 
 def test_an_assembly_that_changes_before_that_is_still_an_error_and_nothing_is_opened(monkeypatch):

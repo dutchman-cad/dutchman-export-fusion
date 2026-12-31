@@ -207,6 +207,10 @@ fn with_trial(document: &Value, keep: bool) -> Value {
     if let Some(fields) = part.as_object_mut() {
         fields.remove(TRIAL);
         fields.remove("other");
+        // A prepared fixed candidate is already among `others`; retain it exactly once.
+        if crate::fixed::ready(document) {
+            fields.remove("fixed");
+        }
         fields.insert("timeline".into(), timeline);
         fields.insert("warnings".into(), trial["warnings"].clone());
         if keep {
@@ -227,6 +231,61 @@ fn build(model: &Value, names: &ParameterNames, key: &str, name: &OsStr, cli: &P
         .unwrap_or_else(|why| Came::Lost(json!({"part": key, "refused": [], "why": why})))
 }
 
+/// The part `key` alone in a model of its own, as [`steps_before`] takes it.
+pub fn home_of(model: &Value, names: &ParameterNames, key: &str) -> Value {
+    if model.get("assembly").is_none() {
+        solidcraft_emit::with_parameter_names(model.clone(), names)
+    } else {
+        at_home(alone::model_of(model, names, key), key)
+    }
+}
+
+/// Build the rows `timeline` of the part `key` in `home`, and compare them with `bodies`, what Fusion says
+/// there, and with `shapes`, the same bodies as finished shapes, when there are any. Gives the rows in the
+/// way that they were built, or what was wrong as [`settle`] says it.
+pub fn steps_before(
+    home: &Value,
+    key: &str,
+    timeline: &[Value],
+    bodies: &Value,
+    shapes: Option<&Value>,
+    cli: &Path,
+) -> Result<Vec<Value>, Value> {
+    let lost = |why: String| json!({"part": key, "refused": [], "why": why});
+    let mut model = home.clone();
+    let Some(part) = crate::document_mut(&mut model, key).and_then(Value::as_object_mut) else {
+        return Err(lost("the part for this reading is missing".into()));
+    };
+    for other in ["stored", "other", "fixed", "surface_bodies", "tries"] {
+        part.remove(other);
+    }
+    part.insert("bodies".into(), bodies.clone());
+    part.insert(
+        TRIAL.into(),
+        json!({"timeline": timeline, "warnings": [], "tries": []}),
+    );
+    let finished = shapes.map(|shapes| {
+        json!({"timeline": [], "bodies": bodies,
+        "stored": {"kind": "base_step", "id": "stored", "step_bodies": shapes}})
+    });
+    let single = home.get("assembly").is_none();
+    match built(
+        model,
+        single,
+        key,
+        OsStr::new("steps.json"),
+        cli,
+        Some(finished),
+    ) {
+        Err(why) => Err(lost(why)),
+        Ok((Came::Lost(said), _)) => Err(said),
+        Ok((Came::Right(_), rows)) => match rows {
+            Value::Array(rows) => Ok(rows),
+            _ => Err(lost("the part for this reading is missing".into())),
+        },
+    }
+}
+
 /// `model` with the part `key` placed once, where its own origin is. Its finished shapes are stated
 /// there, and a part that stands in several places would be built as often.
 fn at_home(mut model: Value, key: &str) -> Value {
@@ -245,11 +304,25 @@ fn build_alone(
     cli: &Path,
 ) -> Result<Came, String> {
     let single = model.get("assembly").is_none();
-    let mut model = if single {
+    let model = if single {
         model.clone()
     } else {
         at_home(alone::model_of(model, names, key), key)
     };
+    built(model, single, key, name, cli, None).map(|(came, _)| came)
+}
+
+/// [`build_alone`] for the model of the part alone. `finished` is the part whose finished shapes the bodies
+/// are laid over: its own without one, and none at all when it holds nothing. With the outcome come the rows
+/// in the way that they were built.
+fn built(
+    mut model: Value,
+    single: bool,
+    key: &str,
+    name: &OsStr,
+    cli: &Path,
+    finished: Option<Option<Value>>,
+) -> Result<(Came, Value), String> {
     let document =
         crate::document_mut(&mut model, key).ok_or("the part for this reading is missing")?;
     let whole = document.clone();
@@ -292,8 +365,9 @@ fn build_alone(
                 .into_iter()
                 .filter(|record| !ids.contains(&record["id"]))
                 .collect();
-            return Ok(Came::Lost(
-                json!({"part": key, "refused": [], "why": why, "try_records": nested}),
+            return Ok((
+                Came::Lost(json!({"part": key, "refused": [], "why": why, "try_records": nested})),
+                Value::Null,
             ));
         }
     };
@@ -326,13 +400,24 @@ fn build_alone(
         && found.history.is_empty()
         && !done.emitted.stored.iter().any(|part| part.key == key);
     if done.report.ok && done.report.json["compared"] == json!(true) && from_steps {
-        return Ok(match overlay::differs(&output.join(name), &whole, cli) {
-            None => Came::Right(nested.clone()),
-            Some(why) => lost(json!({"part": key, "refused": [], "why": why})),
-        });
+        let over = match &finished {
+            None => Some(&whole),
+            Some(finished) => finished.as_ref(),
+        };
+        if let Some(why) = over.and_then(|over| overlay::differs(&output.join(name), over, cli)) {
+            let said = json!({"part": key, "refused": [], "why": why});
+            return Ok((lost(said), Value::Null));
+        }
+        let mut model = found.versions.applied(&model);
+        if found.loose.contains(key) {
+            crate::drop_relations(&mut model, key);
+        }
+        let rows = crate::document_mut(&mut model, key)
+            .map_or(Value::Null, |document| document["timeline"].take());
+        return Ok((Came::Right(nested.clone()), rows));
     }
     if let Some(said) = found.versions.fell_back(key) {
-        return Ok(lost(said));
+        return Ok((lost(said), Value::Null));
     }
     let stored = || done.emitted.stored.iter().find(|part| part.key == key);
     let problem = crate::last_problem(&done.report.json);
@@ -343,7 +428,8 @@ fn build_alone(
         .or_else(|| stored().map(|part| part.reason.clone()))
         .or_else(|| (!problem.is_empty()).then(|| problem.to_string()))
         .unwrap_or_else(|| "it couldn't be built or compared".into());
-    Ok(lost(json!({"part": key, "refused": [], "why": why})))
+    let said = json!({"part": key, "refused": [], "why": why});
+    Ok((lost(said), Value::Null))
 }
 
 #[cfg(test)]

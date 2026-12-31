@@ -276,7 +276,7 @@ def _groups(rows, label, ctx=None, name=None, split=False):
             smooth = all(smooth_joint(rows[i], rows[j], at)
                          for i in unit for j in unit if flips[i] is not flips[j]
                          for at in _meeting(rows[i], rows[j]))
-            if not split or (not smooth and not (hasattr(ctx, "tries") and ctx.tries(name, why))):
+            if not (split and smooth) and not (hasattr(ctx, "tries") and ctx.tries(name, why)):
                 raise Unsupported(why)
             for i in unit:
                 if flips[i] is None:
@@ -327,7 +327,8 @@ def prove(feature, entry):
             made.append(face_moves._face(face))
         except _UNREADABLE:
             continue
-    alone = len(faces) == 1 and len(entry["edges"]) == 1 and not entry.get("_more_steps")
+    alone = (len(faces) == 1 and len(entry["edges"]) == 1
+             and not entry.get("_more_steps") and not entry.get("opposite_edges"))
     for proof in proofs:
         try:
             shown = [unpicked_blend._chamfer_size(face, *proof.faces, proof.points) for face in made]

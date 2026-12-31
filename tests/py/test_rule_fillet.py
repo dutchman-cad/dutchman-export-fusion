@@ -1,5 +1,6 @@
 """Rule fillets, which hold faces or features and no edge sets, and full round fillets."""
 
+import copy
 import math
 
 import pytest
@@ -443,39 +444,20 @@ def test_the_body_of_a_full_round_is_the_one_of_its_wall():
     assert used_bodies(fillet, {"kind": "fillet", "_full_round": NS(own=True)}) == [wall.body]
 
 
-def read_outline(wall, trying=True, made=None, extra=()):
-    ctx = Context()
+def read_outline(wall, trying=True, made=None, extra=(), ctx=None, suppressed=False):
+    ctx = Context() if ctx is None else ctx
     ctx.trying = trying
     attrs = picks(wall)
     attrs["fullRoundFilletFaceSets"].extend(extra)
     feature = obj("FilletFeature", faces=[cylinder(.5, 2.5, .5)] if made is None else made, **attrs)
-    entry = extract_fillet(feature, "t3", "Round", False, ctx)
+    entry = extract_fillet(feature, "t3", "Round", suppressed, ctx)
     full_round.settle(feature, entry, ctx)
     return entry
 
 
 @pytest.mark.parametrize("outline", ["slanted", "split", "notch"])
 def test_other_strip_outlines_are_only_trials(outline):
-    wall = Wall()
-    if outline == "slanted":
-        wall.ends[0].geometry.normal = pt(0, -1, .2)
-        why = "isn't flat and square"
-    elif outline == "split":
-        edge = wall.edges[2]
-        for face in edge.faces:
-            face.edges.remove(edge)
-        wall.line((1, 0, 3), (1, 2, 3), *edge.faces)
-        wall.line((1, 2, 3), (1, 5, 3), *edge.faces)
-        why = "exactly four straight edges"
-    else:
-        # A rectangular indentation at the end, away from the side walls.
-        edge = wall.rims[0][2]
-        for face in edge.faces:
-            face.edges.remove(edge)
-        path = [(1, 0, 3), (.7, 0, 3), (.7, .2, 3), (.3, .2, 3), (.3, 0, 3), (0, 0, 3)]
-        for a, b in zip(path, path[1:]):
-            wall.line(a, b, *edge.faces)
-        why = "exactly four straight edges"
+    wall, why = trial_strip(outline)
     with pytest.raises(Unsupported, match=why):
         read_outline(wall, trying=False)
     entry = read_outline(wall)
@@ -483,6 +465,165 @@ def test_other_strip_outlines_are_only_trials(outline):
     assert len(entry["other_ways"][0]["steps"][0]["edge_sets"][0]["edges"]) == (3 if outline == "split" else 2)
     with pytest.raises(Unsupported, match="no cylinder"):
         read_outline(wall, made=[cylinder(.5, 2.5, .4)])
+
+
+def trial_strip(outline):
+    wall = Wall()
+    if outline == "slanted":
+        wall.ends[0].geometry.normal = pt(0, -1, .2)
+        why = "a face at the end of the round isn't flat and square to it"
+    elif outline == "curved_end":
+        wall.ends[0].geometry.objectType = "adsk::core::Cylinder"
+        why = "a face at the end of the round isn't flat and square to it"
+    elif outline == "split":
+        edge = wall.edges[2]
+        for face in edge.faces:
+            face.edges.remove(edge)
+        wall.line((1, 0, 3), (1, 2, 3), *edge.faces)
+        wall.line((1, 2, 3), (1, 5, 3), *edge.faces)
+        why = "the face to round doesn't have exactly four straight edges"
+    elif outline == "notch":
+        # A rectangular indentation at the end, away from the side walls.
+        edge = wall.rims[0][2]
+        for face in edge.faces:
+            face.edges.remove(edge)
+        path = [(1, 0, 3), (.7, 0, 3), (.7, .2, 3), (.3, .2, 3), (.3, 0, 3), (0, 0, 3)]
+        for a, b in zip(path, path[1:]):
+            wall.line(a, b, *edge.faces)
+        why = "the face to round doesn't have exactly four straight edges"
+    else:
+        assert outline == "curve_border"
+        # Fusion can describe the intersection of the two planes with a spline.
+        wall.edges[2].geometry.objectType = "adsk::core::NurbsCurve3D"
+        why = "the face to round doesn't have exactly four straight edges"
+    return wall, "full round fillet: " + why + ", which SolidCraft's full round needs"
+
+
+@pytest.mark.parametrize("outline", ["slanted", "curved_end", "split", "notch", "curve_border"])
+def test_full_round_guards_keep_their_exact_first_refusal(outline):
+    wall, why = trial_strip(outline)
+    ctx = Context()
+    with pytest.raises(Unsupported) as refused:
+        read_outline(wall, trying=False, ctx=ctx)
+    assert str(refused.value) == why
+    assert ctx.tried == ["Round"]
+
+    ctx = Context()
+    entry = read_outline(wall, ctx=ctx)
+    assert ctx.tried == ["Round"]
+    assert entry["fillet_type"] == "full_round" and near(entry["faces"], FACES)
+    assert any(why in warning for warning in ctx.warnings)
+
+
+@pytest.mark.parametrize("outline", ["slanted", "curved_end", "split", "notch"])
+def test_a_trial_appends_successive_rounds_after_the_existing_way(outline):
+    wall, _ = trial_strip(outline)
+    ctx = Context()
+    ctx.trying = True
+    feature = obj("FilletFeature", faces=[cylinder(.5, 2.5, .5)], **picks(wall))
+    entry = extract_fillet(feature, "t3", "Round", False, ctx)
+    older = copy.deepcopy(entry["other_ways"])
+    assert len(older) == 1
+    assert older[0]["steps"][0]["edge_sets"][0]["radius_mm"] == 5
+    # A second reading of these edges behind the step would give the wrong picks.
+    for edge in wall.faces[2].edges:
+        edge.pointOnEdge = pt(99, 99, 99)
+    entry["body"] = "Body1"
+    full_round.settle(feature, entry, ctx)
+    assert entry["other_ways"][:-1] == older
+    way = entry["other_ways"][-1]
+    assert way["if_shape_differs"] and "0.0005 mm below half" in way["note"]
+    assert [row["id"] for row in way["steps"]] == ["t3_under_half_1", "t3_under_half_2"]
+    assert len({row["name"] for row in way["steps"]}) == 2
+    for row in way["steps"]:
+        assert row["kind"] == "fillet" and row["body"] == "Body1"
+        assert row["suppressed"] is False and row["tangent_chain"] is False
+        assert "fillet_type" not in row and "other_ways" not in row
+        assert row["edge_sets"][0]["radius_mm"] == pytest.approx(4.9995)
+    assert [edge["point"] for edge in way["steps"][0]["edge_sets"][0]["edges"]] == [[0, 25, 30]]
+    assert [edge["point"] for edge in way["steps"][1]["edge_sets"][0]["edges"]] == (
+        [[10, 10, 30], [10, 35, 30]] if outline == "split" else [[10, 25, 30]])
+    design, _ = box_design()
+    model = extract_design(fakes.fake_app(), design)
+    model["timeline"].append(entry)
+    validate(model)
+
+
+def test_a_trial_with_a_spline_border_uses_only_the_existing_full_round_readings():
+    wall, _ = trial_strip("curve_border")
+    entry = read_outline(wall)
+    assert entry["fillet_type"] == "full_round" and len(entry["other_ways"]) == 1
+
+
+def test_successive_rounds_need_readable_straight_borders():
+    wall, _ = trial_strip("slanted")
+    del wall.edges[2].startVertex
+    entry = read_outline(wall)
+    assert entry["fillet_type"] == "full_round" and len(entry["other_ways"]) == 1
+
+
+@pytest.mark.parametrize("outline", ["slanted", "curved_end", "curve_border"])
+@pytest.mark.parametrize("made", [
+    [cylinder(.5, 2.5, .4)],
+    [cylinder(.6, 2.5, .5)],
+    [cylinder(.5, 2.5, .5, lambda way: way[0] < 0 < way[1])],
+    [],
+])
+def test_trial_readings_need_the_finished_cylinder_before_appending_any_way(outline, made):
+    wall, _ = trial_strip(outline)
+    ctx = Context()
+    ctx.trying = True
+    feature = obj("FilletFeature", faces=made, **picks(wall))
+    entry = extract_fillet(feature, "t3", "Round", False, ctx)
+    older = copy.deepcopy(entry["other_ways"])
+    with pytest.raises(Unsupported):
+        full_round.settle(feature, entry, ctx)
+    assert entry["other_ways"] == older
+
+
+def test_successive_rounds_never_use_a_zero_or_negative_radius():
+    wall = Wall([(0, 0), (.0001, 0), (.0001, 3), (0, 3)])
+    wall.ends[0].geometry.normal = pt(0, -1, .2)
+    entry = read_outline(wall, made=[cylinder(.00005, 2.99995, .00005)])
+    assert entry["fillet_type"] == "full_round" and len(entry["other_ways"]) == 1
+
+
+@pytest.mark.parametrize("suppressed, linked, why", [
+    (True, False, "the step is suppressed"),
+    (False, True, "a linked design can only be read at its end"),
+])
+def test_a_suppressed_or_linked_outline_is_never_tried(suppressed, linked, why):
+    wall, _ = trial_strip("slanted")
+    ctx = Context()
+    ctx.read_only = linked
+    with pytest.raises(Unsupported, match=why):
+        read_outline(wall, ctx=ctx, suppressed=suppressed)
+    assert ctx.tried == []
+
+
+@pytest.mark.parametrize("change", ["missing_side", "curved_side", "curved_wall", "same_way"])
+def test_trial_outlines_still_need_flat_opposed_sides_and_shared_edges(change):
+    wall, _ = trial_strip("slanted")
+    if change == "missing_side":
+        wall.faces[2].edges.remove(wall.edges[3])
+    elif change == "curved_side":
+        wall.faces[3].geometry.objectType = "adsk::core::Cylinder"
+    elif change == "curved_wall":
+        wall.faces[2].geometry.objectType = "adsk::core::Cylinder"
+    else:
+        wall.faces[3].geometry.normal = pt(1, 0, 0)
+        wall.faces[3].evaluator = wall.faces[1].evaluator
+    ctx = Context()
+    with pytest.raises(Unsupported):
+        read_outline(wall, ctx=ctx)
+    assert ctx.tried == []
+
+
+def test_relaxing_the_outline_never_offers_a_full_round_of_a_slot():
+    slot = Wall(SLOT)
+    slot.ends[0].geometry.objectType = "adsk::core::Cylinder"
+    row = read_slot(slot, [slot_round()])
+    assert "full_round" not in str(row)  # its two edges are rounded instead, as in the trials before
 
 
 def test_trial_still_refuses_nonparallel_walls():

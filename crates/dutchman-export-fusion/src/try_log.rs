@@ -121,7 +121,7 @@ pub fn save_failure(
         return Ok(());
     }
     model["check"] = json!({"compared": false, "wrong_bodies": [], "extra_bodies": [],
-        "editable_steps": 0, "fell_back": [], "trials": [], "tries": tries});
+        "editable_steps": 0, "fixed_steps": 0, "fell_back": [], "trials": [], "tries": tries});
     let staged = path.with_extension("json.tries-tmp");
     std::fs::write(&staged, model.to_string())
         .and_then(|()| std::fs::rename(&staged, path))

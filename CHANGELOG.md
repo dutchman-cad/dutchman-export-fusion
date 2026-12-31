@@ -4,6 +4,18 @@ All notable changes to this project are listed here.
 
 ## Unreleased
 
+- Try a rectangular or circular pattern of selected faces with SolidCraft's own pattern of faces, after the existing readings. It also repeats only some faces of a step, and faces that no step made. A reading is kept only when every rebuilt body matches Fusion's.
+- Try shared cuts at their timeline placements and up to eight receiving occurrences, and copy a reused sketch at its later place, keeping each reading only when every rebuilt body matches Fusion's.
+- Try full rounds with other edge descriptions or nonsquare ends from their three flat faces, and then successive straight edge rounds 0.0005 mm under half the wall thickness after the existing readings, keeping them only when the rebuilt part matches.
+- Try variable radius fillets along sampled curves with parameter positions inside each edge, both chain directions, and smooth radius changes, after the existing readings. Keep them only when every rebuilt body matches Fusion's.
+- When one step of a part can't be exported, the steps before it now stay editable as well. What that step cut away or added comes as a fixed change. It is used only where the steps before it and the finished part both match Fusion; elsewhere the part begins behind that step, as before. The result window, the list you can copy, and the file with the steps that aren't editable now count editable, fixed, and lost steps separately. A fixed step stays where it is when you edit an earlier step, and SolidCraft may not say so.
+- Make a fixed change of a step that SolidCraft refuses, or with which it gives another shape, without reading the part in Fusion once for each of them. A part that is read again brings its shape after every step. A part can have up to 32 fixed changes, 16 of them for steps that can't be exported.
+- Try a sweep whose path misses its profile plane from the nearest path end, moving a square profile to that end or linking its plane to the end. Use flat start faces to order these readings after existing ones, and keep them only when every rebuilt body matches.
+- Try close chamfer edges that need opposite reference faces in both group orders, then with tangent chains disabled in both orders, keeping a reading only when the rebuilt part matches Fusion.
+- Compare the finished shape of an outdated linked part with what Fusion computes for it when it writes the shape, and say that the design has that shape. It counted as wrong.
+- Say in the result window that a design is made for SolidCraft 0.78.0 or newer.
+- When the time for reading parts again runs out, say how many steps weren't tried, and name them. **Time Limit...** in the Add-Ins panel can turn the limit off.
+- Don't call a body wrong when SolidCraft agrees with Fusion's volume, area, and mesh, and only the center of mass that Fusion states is somewhere else. A second copy of a body in one component is compared with the center at its own place.
 - Copy a Fusion sketch again for the next extrude when the one before it took its outline from the faces it left. The next one could get that outline instead of the sketch.
 - Say in the progress window that Cancel keeps the result there is already, while parts are read again.
 - Give a finished shape from Fusion a message of its own when only its volume differs, by at most 1 micrometer over its surface. Its center may be off by as much as that can cause, up to 0.005 mm. Such a body counts neither as matching nor as wrong, and the summary counts it separately. Before, it got the same warning as a wrong shape. A finished shape that is wrong is now named with its volume, area, and center.

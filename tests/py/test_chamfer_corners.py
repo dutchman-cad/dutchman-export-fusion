@@ -249,7 +249,150 @@ def test_edges_that_meet_with_opposite_first_faces_are_refused_with_their_corner
 def test_edges_with_opposite_first_faces_are_refused_when_they_are_close():
     block = prism([(0, 0), (.5, 0), (.5, 1), (0, 1)])
     edges = picked(block, (FAR_EDGE, TOP), (NEAR_EDGE, NEAR))
-    assert "too close together to be cut one after the other" in refused(block, two_sizes(edges))
+    reason = refused(block, two_sizes(edges))
+    assert reason == (
+        "ChamferFeature Step1: chamfer set 1: its edges need opposite reference faces and are too close together "
+        "to be cut one after the other")
+
+
+def mixed_trial(block, picks, *, by_angle=False, suppressed=False, read_only=False, trying=True):
+    from extract.common import Context
+    from extract.features import extract_chamfer
+    ctx = Context()
+    ctx.trying, ctx.read_only = trying, read_only
+    feature = obj("ChamferFeature", edgeSets=[two_sizes(picked(block, *picks), by_angle=by_angle)])
+    return extract_chamfer(feature, "c", "Chamfer1", suppressed, ctx), ctx
+
+
+@pytest.mark.parametrize("by_angle", [False, True])
+@pytest.mark.parametrize("reading, flip, chain", [(0, False, True), (1, True, True),
+                                                (2, False, False), (3, True, False)])
+def test_close_reference_groups_have_four_ordered_trial_readings(by_angle, reading, flip, chain):
+    block = prism([(0, 0), (.5, 0), (.5, 1), (0, 1)])
+    row, ctx = mixed_trial(block, [(FAR_EDGE, TOP), (NEAR_EDGE, NEAR)], by_angle=by_angle)
+    assert len(row["other_ways"]) == 3
+    rows = [row, *(way["steps"][0] for way in row["other_ways"])]
+    selected = rows[reading]
+    assert selected["reference_flip"] is flip
+    assert selected["tangent_chain"] is chain
+    assert selected["edges"] == [pytest.approx([16, 0 if flip else 5, 10])]
+    assert selected["opposite_edges"] == [pytest.approx([16, 5 if flip else 0, 10])]
+    assert selected["distance_mm"] == pytest.approx(3)
+    key, size = ("angle_deg", math.degrees(math.atan2(.1, .3))) if by_angle else ("distance2_mm", 1)
+    assert selected[key] == pytest.approx(size)
+    assert all(way["if_shape_differs"] and len(way["steps"]) == 1 for way in row["other_ways"])
+    assert all("other_ways" not in other and "_more_steps" not in other for other in rows[1:])
+    assert "_more_steps" not in row
+    assert ctx.tried == ["Chamfer1"]
+    design, _ = box_design()
+    model = extract_design(fakes.fake_app(), design)
+    model["timeline"].append(row)
+    validate(model)
+
+
+@pytest.mark.parametrize("by_angle", [False, True])
+def test_a_trial_keeps_the_larger_reference_group_first(by_angle):
+    block = prism(BOX)
+    # The first pick belongs to the smaller group. The two top edges belong to the larger one.
+    row, _ = mixed_trial(block, [(CAP_TOP, 1), (NEAR_EDGE, TOP), (FAR_EDGE, TOP)], by_angle=by_angle)
+    readings = [row, *(way["steps"][0] for way in row["other_ways"])]
+    assert [len(reading["edges"]) for reading in readings] == [2, 1, 2, 1]
+    assert [len(reading["opposite_edges"]) for reading in readings] == [1, 2, 1, 2]
+    assert [reading["reference_flip"] for reading in readings] == [False, True, False, True]
+
+
+@pytest.mark.parametrize("by_angle", [False, True])
+def test_a_trial_of_another_step_keeps_a_proven_chamfer_split(by_angle):
+    row, ctx = mixed_trial(prism(BOX), [(FAR_EDGE, TOP), (NEAR_EDGE, NEAR)], by_angle=by_angle)
+    assert row["name"] == "Chamfer1_s1"
+    assert row["_more_steps"][0]["name"] == "Chamfer1_s2"
+    assert "opposite_edges" not in row and "other_ways" not in row
+    assert ctx.tried == []
+
+
+@pytest.mark.parametrize("by_angle", [False, True])
+def test_a_trial_picks_the_farthest_sample_when_no_point_is_proven_to_survive(by_angle):
+    from extract.features import Unsupported
+    block = prism([(0, 0), (.2, 0), (.2, 1), (0, 1)])
+    picks = [(NEAR_EDGE, TOP), (CAP_TOP, 1)]
+    with pytest.raises(Unsupported):
+        mixed_trial(block, picks, by_angle=by_angle, trying=False)
+    row, _ = mixed_trial(block, picks, by_angle=by_angle)
+    # Every point of the cap edge is within the .3 cm reach. The .9 sample is farthest from y = 0.
+    assert row["opposite_edges"] == [pytest.approx([40, 1.8, 10])]
+    reverse = row["other_ways"][0]["steps"][0]
+    assert reverse["edges"] == [pytest.approx([40, 1.2, 10])]
+    # Reversing the order recomputes the surviving points on the other group as well.
+    assert reverse["opposite_edges"] == [pytest.approx([16, 0, 10])]
+
+
+@pytest.mark.parametrize("suppressed, read_only", [(True, False), (False, True)])
+@pytest.mark.parametrize("meeting", [False, True])
+@pytest.mark.parametrize("by_angle", [False, True])
+def test_suppressed_or_linked_mixed_chamfers_are_never_tried(suppressed, read_only, meeting, by_angle):
+    from extract.common import Context
+    from extract.features import extract_chamfer, Unsupported
+    block = prism([(0, 0), (.5, 0), (.5, 1), (0, 1)])
+    picks = [(NEAR_EDGE, TOP), (CAP_TOP, 1)] if meeting else [(FAR_EDGE, TOP), (NEAR_EDGE, NEAR)]
+    feature = obj("ChamferFeature", edgeSets=[two_sizes(picked(block, *picks), by_angle=by_angle)])
+    ctx = Context()
+    ctx.trying, ctx.read_only = True, read_only
+    ctx.tries = lambda name, why: pytest.fail("a suppressed or linked step must not be tried")
+    with pytest.raises(Unsupported):
+        extract_chamfer(feature, "c", "Chamfer1", suppressed, ctx)
+    assert ctx.tried == []
+
+
+def test_a_trial_accepts_an_unknown_angle_reach():
+    from extract.features import _mixed_chamfer_steps
+    block = prism(BOX)
+    edges = picked(block, (NEAR_EDGE, TOP), (CAP_TOP, 1))
+    parts = [({"edges": [[16, 0, 10]], "distance_mm": 3, "angle_deg": 30, "reference_flip": False},
+              [edges[0]], [None], []),
+             ({"edges": [[40, 12, 10]], "distance_mm": 3, "angle_deg": 30, "reference_flip": True},
+              [edges[1]], [None], [])]
+    from extract.common import Context
+    ctx = Context()
+    ctx.trying = True
+    row = _mixed_chamfer_steps(obj("ChamferFeature"), (two_sizes(edges, by_angle=True), parts),
+                               dict(id="c", name="Chamfer1", kind="chamfer", suppressed=False), ctx)
+    assert row["opposite_edges"] == [pytest.approx([40, 27, 10])]
+    assert len(row["other_ways"]) == 3
+
+
+def test_a_mixed_set_in_a_trial_keeps_the_other_sets_in_order():
+    from extract.common import Context
+    from extract.features import extract_chamfer
+    block = prism([(0, 0), (.5, 0), (.5, 1), (0, 1)])
+    extra = obj("EqualDistanceChamferEdgeSet", distance=fakes.param(.1), isTangentChain=False,
+                edges=[_chamfer_box_edge((0, 5, 0), (4, 5, 0))])
+    mixed = two_sizes(picked(block, (FAR_EDGE, TOP), (NEAR_EDGE, NEAR)))
+    ctx = Context()
+    ctx.trying = True
+    row = extract_chamfer(obj("ChamferFeature", edgeSets=[extra, mixed]), "c", "Chamfer1", False, ctx)
+    assert row["name"] == "Chamfer1_s1"
+    assert "opposite_edges" not in row and "other_ways" not in row
+    second, = row["_more_steps"]
+    assert second["name"] == "Chamfer1_s2"
+    assert len(second["other_ways"]) == 3
+    assert all(way["steps"][0]["name"] == second["name"] for way in second["other_ways"])
+    assert ctx.split_steps["Chamfer1"] == ["Chamfer1_s1", "Chamfer1_s2"]
+    assert ctx.tried == ["Chamfer1"]
+
+
+def test_new_mixed_chamfer_readings_follow_existing_ways():
+    from extract.features import _mixed_chamfer_trial
+    block = prism(BOX)
+    edges = picked(block, (FAR_EDGE, TOP), (NEAR_EDGE, NEAR))
+    parts = [({"edges": [[16, 30, 10]], "reference_flip": False}, [edges[0]], [.3], []),
+             ({"edges": [[16, 0, 10]], "reference_flip": True}, [edges[1]], [.3], [])]
+    old = {"steps": [dict(id="old", name="Older", kind="chamfer")]}
+    entry = dict(id="c", name="Chamfer1", kind="chamfer", suppressed=False, other_ways=[old])
+    row = _mixed_chamfer_trial(parts, entry)
+    assert row["other_ways"][0] is old
+    assert len(row["other_ways"]) == 4
+    assert entry["other_ways"] == [old]
+    assert all("other_ways" not in way["steps"][0] for way in row["other_ways"][1:])
 
 
 @pytest.mark.parametrize("by_angle", [False, True])

@@ -10,6 +10,7 @@ they are just after it, and only the steps after it are exported, on top of thos
 """
 
 import math
+import re
 from types import SimpleNamespace
 
 from . import features, full_round, places, stray
@@ -111,7 +112,8 @@ def used_bodies(feature, entry):
         return items(feature.sourceBody)
     if kind == "combine":
         return items(feature.targetBody) + items(feature.toolBodies)
-    elif kind in ON_BODIES:
+    elif kind in ON_BODIES or (kind in ("rectangular_pattern", "circular_pattern")
+                               and entry["parameters"].get("faces")):
         names = _named_inputs(entry)
         return [body for body in items(feature.parentComponent.bRepBodies) if _name(body) in names]
     elif kind == "thicken":
@@ -157,7 +159,7 @@ def _needs_body(entry):
 
 def _changes_body(entry):
     """Whether a row is a real step on a body, not a finished shape or something without a shape."""
-    return not (entry.get("suppressed") or entry["kind"] in _NO_BODY or entry["kind"] == "base_step"
+    return not (entry.get("suppressed") or entry["kind"] in _NO_BODY or entry["kind"] in ("base_step", "fixed_change")
                 or entry.get("parameters", {}).get("components"))
 
 
@@ -300,6 +302,22 @@ def _replace_inputs(entry, names):
         split["tool"] = names.get(split["tool"], split["tool"])
 
 
+# How many steps of a part can be fixed changes. Each costs the converter several builds.
+MOST_FIXED = 16
+# How many seconds the fine meshes of the bodies before those steps may take in all.
+BEFORE_SECONDS = 30.0
+# What the shapes behind each step may take when a part is read again: seconds, and characters of STEP text.
+STEP_SHAPES_SECONDS, STEP_SHAPES_TEXT = 60.0, 40_000_000
+
+
+def _borrowed_cut(entity):
+    """Whether a trial can borrow this operation. An unread value keeps the original refusal."""
+    try:
+        return int(native(entity).operation) in (1, 2)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 class StartShapes:
     """Follows the bodies of one part along its timeline."""
 
@@ -321,6 +339,9 @@ class StartShapes:
         self.lent = set()    # names given to stored tools of other components
         self.notes = []
         self.cut = None      # the last step that can't be exported, when the part is cut behind it
+        self.changes = []    # every such step, for the version of the part that keeps the steps before it
+        self.fixed = None    # that version's rows, once they are read
+        self.step_shapes = []  # the finished bodies after its editable steps, when the part is read again
         self.stopped = None  # (name, reason) of the last such step, also when nothing after it is left
         self.body_reads = {}  # on-demand before/after readings, including failures, by maker id
         self.body_aliases = {}  # a later Fusion name -> the name already given to the exported maker
@@ -441,27 +462,63 @@ class StartShapes:
             return ""
         return f" (the step stands in component {share.where})"
 
-    def borrowed(self, share, entity, ftype):
+    def borrowed(self, share, entity, ftype, name=None):
         """What a step of another component is read against when the two components don't stand at
         the same place: this part's component, and the occurrence the step reaches it through. None
         when the step isn't such a one. Its sketch and targets are then stated in this part's own
         frame. An extrude that changes bodies of several components is moved over only when it cuts:
         each part then takes the cut on its own bodies."""
         if (share is None or ftype != "ExtrudeFeature" or self.read_only or self.component is None
-                or self.above is not None or self.key == share.owner or self.key in share.same_space
-                or share.unsure or self.key not in share.changed):
+                or self.above is not None or self.key == share.owner or self.key not in share.changed):
             return None
-        if len(share.changed) > 1 and int(native(entity).operation) not in (1, 2):  # cut or intersect
+        if self.key in share.same_space and not (share.unsure or self.key in share.strayed):
+            return None
+        cut = _borrowed_cut(entity)
+        trial = False
+        if cut and (share.unsure or self.key in share.strayed or share.gained or share.blind):
+            trial = self.ctx.tries(name, "the cut's bodies or uncaptured placements aren't proven; "
+                                   "the placements at this step are tried")
+        if (share.unsure and not trial) or (self.key in share.same_space and not trial):
+            return None
+        if len(share.changed) > 1 and int(native(entity).operation) not in (1, 2):
             return None
         mine = ", ".join(sorted(share.changed[self.key]))
         lead = f"it stands in component {share.where} and changes {mine} of this part"
-        if share.gained:
+        if share.gained and not trial:
             raise features.Unsupported(f"{lead}, and it also makes a body in component "
                                        f"{', '.join(sorted(share.gained))}")
-        if share.blind:
+        if share.blind and not trial:
             raise features.Unsupported(f"{lead}, and the bodies of component {', '.join(sorted(share.blind))} "
                                        "can't be read, so it isn't known that it changes no other")
-        return SimpleNamespace(parentComponent=self.component, home_at=self._reached(entity, lead))
+        try:
+            reached = self._reached(entity, lead)
+        except features.Unsupported as why:
+            reached = self._trial_reaches(entity, name, str(why))
+            if not reached:
+                raise
+        choices = reached if isinstance(reached, list) else [reached]
+        homes = [SimpleNamespace(parentComponent=self.component, home_at=each, timeline_placement=trial)
+                 for each in choices]
+        homes[0].other_homes = homes[1:]
+        return homes[0]
+
+    def _trial_reaches(self, entity, name, why):
+        """Readable receiving placements, in Fusion's order, when no single one was proven."""
+        if not _borrowed_cut(entity):
+            return None
+        try:
+            placed = places.placed(self.component.parentDesign.rootComponent, self.component)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+        if len(placed) < 2 or not self.ctx.tries(name, why):
+            return None
+        found = []
+        for path, _matrix in placed[:8]:
+            context = None
+            for part in path:
+                context = SimpleNamespace(name=part, assemblyContext=context)
+            found.append(context)
+        return found
 
     def _reached(self, entity, lead):
         """The occurrence of this part's component that the step works through, when the component is
@@ -495,7 +552,7 @@ class StartShapes:
         self.share_names = share.changed.get(self.key, set())
         mine = ", ".join(sorted(self.share_names))
         lead = f"it stands in component {share.where} and also changes {mine} of this part"
-        if share.unsure and mine:
+        if share.unsure and mine and not (moved and self.ctx.trying):
             raise features.Unsupported(f"{lead}, and Fusion didn't show the bodies around each step, "
                                        "so it isn't known which step did it")
         if self.key != share.owner and self.given.get(id(tobj)) != self.key:
@@ -525,11 +582,14 @@ class StartShapes:
         return entry["kind"] == "hole" or (_operation(entry) in ("cut", "intersect")
                                            and entry["kind"] not in ("combine", "thicken"))
 
-    def cut_after(self, tobj, tid, name, reason, row):
-        """Begin again behind a step that can't be exported. Its rows end before index `row`."""
+    def cut_after(self, tobj, tid, name, reason, row, last=None):
+        """Begin again behind a step that can't be exported. Its rows end before index `row`, and `last`
+        is the row there, None when the part has no row yet."""
         self.stopped = (name, reason)
         self.cut = SimpleNamespace(tobj=tobj, tid=tid, name=name, reason=reason, row=row,
                                    names=None, start=None, why=None, place=self.ctx.place)
+        self.cut.last = last
+        self.changes.append(self.cut)
         self.rows, self.made, self.stored, self.notes = [], set(), set(), []
         self.body_aliases = {}
 
@@ -633,6 +693,130 @@ class StartShapes:
                                              ("after", self.cut.place))
         except Exception as exc:
             self.cut.why = str(exc) or type(exc).__name__
+
+    def _bodies_after(self, change):
+        """The finished bodies just after a step that can't be exported, in the form of a stored shape."""
+        cut, self.cut = self.cut, change
+        try:
+            present, _ = self._bodies_at_cut()
+            return self._store(present, change.tid + "_fixed", change.name, ("after", change.place)) if present else {
+                "id": change.tid + "_fixed", "name": change.name, "suppressed": False, "step_bodies": []}
+        finally:
+            self.cut = cut
+
+    def _bodies_before(self, change, meshes):
+        """What Fusion says about the bodies just before a step that can't be exported. The steps up to there
+        are compared with it, because the fixed change would hide what is wrong with them."""
+        from .bodies import body_numbers
+        if not self.roll(change.tobj, True):
+            raise features.Unsupported("Fusion couldn't roll its timeline to just before it")
+        present = self._present()
+        if present is None:
+            raise features.Unsupported("Fusion couldn't show the bodies just before it")
+        solids = [body for body in present if getattr(body, "isSolid", True)]
+        found = {"before": [{"name": _name(body), **body_numbers(body, self.component, meshes)[0]} for body in solids]}
+        if self.ctx.tried and solids:  # a step that Fusion doesn't prove is held against the shape itself
+            found["before_shapes"] = self._store(solids, change.tid + "_before", change.name,
+                                                 ("before", change.place))["step_bodies"]
+        return found
+
+    def store_changes(self, timeline):
+        """Read the version of the part that keeps the steps before those that can't be exported. Each of
+        these is a row there with the finished bodies after it, which the converter turns into a fixed
+        change. The part has no such version when no step stands before the last of them."""
+        self.fixed = None
+        if self.read_only or self.component is None or not self.changes or (self.cut and self.cut.why):
+            return
+        places = {id(row): at for at, row in enumerate(timeline)}
+        ends = [None if change.last is None else places.get(id(change.last)) for change in self.changes]
+        if any(change.last is not None and end is None for change, end in zip(self.changes, ends)):
+            return  # a row that a later step took away
+        ends = [-1 if end is None else end for end in ends]
+        if not any(map(_changes_body, (row for row in timeline[:ends[-1] + 1] if row["kind"] != "unsupported"))):
+            return
+        first = max(0, len(self.changes) - MOST_FIXED)
+        from .bodies import MeshVolumes
+        rows, begin, joined, left, before, meshes = [], 0, [], [], None, MeshVolumes(seconds=BEFORE_SECONDS)
+        try:
+            for change, end in list(zip(self.changes, ends))[first:]:
+                own = end >= 0 and timeline[end]["kind"] == "unsupported" and timeline[end]["id"] == change.tid
+                between = timeline[begin:end + (0 if own else 1)]
+                # Behind a step whose bodies can't be read, only what makes no body can be kept.
+                rows += [row for row in between if not _changes_body(row)
+                         and row["kind"] not in ("unsupported", "base_step")] if joined else between
+                left += between if joined else []
+                begin = end + 1
+                try:
+                    before = self._bodies_before(change, meshes) if before is None else before
+                except Exception:
+                    before = {}  # nothing can show that the steps before it are right
+                try:
+                    after = self._bodies_after(change)
+                except Exception:
+                    if change is self.changes[-1]:
+                        raise
+                    joined.append(change)
+                    continue
+                if joined:
+                    owner = getattr(self.component, "name", "Component")
+                    self.ctx.warn(f"Info: {owner}/{change.name}: its fixed change also has "
+                                  f"{', '.join(each.name for each in joined)} and the "
+                                  "steps between them, because Fusion doesn't give the bodies there")
+                    after["with"] = [each.tid for each in joined] + [row["id"] for row in left if _changes_body(row)]
+                    joined, left = [], []
+                reason = change.reason
+                if self.ctx.without:
+                    reason = self.ctx.without.explain(change.tid, reason)
+                rows.append({**after, **before, "kind": "fixed_change", "reason": reason})
+                before = None
+        except Exception as exc:
+            owner = getattr(self.component, "name", "Component")
+            self.ctx.warn(f"Info: {owner}/{change.name}: the steps before it couldn't be kept: "
+                          f"{str(exc) or type(exc).__name__}")
+            return
+        rows += timeline[begin:]
+        if first:  # only the last ones are fixed changes; the part begins behind the one before them
+            before = self.changes[first - 1]
+            at = next(at for at, row in enumerate(rows) if row is timeline[ends[first - 1]]) if ends[first - 1] >= 0 else -1
+            try:
+                start = {**self._bodies_after(before), "id": before.tid + "_start", "kind": "base_step",
+                         "name": before.name + " start"}
+            except Exception:
+                return
+            sketches = [row for row in rows[:at + 1] if _sketch_ids(row)]
+            rows = sketches + ([start] if start["step_bodies"] else []) + rows[at + 1:]
+        if any(row["kind"] == "unsupported" and not row.get("suppressed") for row in rows):
+            return
+        self.fixed = rows
+        if self.ctx.without:
+            self.step_shapes = self._shapes_of_steps(rows)
+
+    def _shapes_of_steps(self, rows):
+        """The finished bodies just after each step that stays editable, for a part in which SolidCraft
+        refused a step already. When it refuses one more, the converter can make a fixed change of it without
+        asking Fusion again. Steps that are often refused come first, each with the one before it."""
+        from .versions import OFTEN_REFUSED, now
+        steps = {}
+        for row in rows:
+            found = re.match(r"(t\d+)(?:_|$)", str(row.get("id", "")))
+            if (found and found[1] in self.ctx.step_places and _changes_body(row) and not row.get("suppressed")
+                    and row["kind"] not in ("fixed_change", "base_step")):
+                steps.setdefault(found[1], []).append(row)
+        order = list(steps)
+        wanted = [tid for at, tid in enumerate(order)
+                  if any(row["kind"] in OFTEN_REFUSED for step in order[at:at + 2] for row in steps[step])]
+        until, room, shapes = now() + STEP_SHAPES_SECONDS, STEP_SHAPES_TEXT, {}
+        for tid in [*wanted, *(tid for tid in order if tid not in wanted)]:
+            if now() > until or room <= 0:
+                break
+            place = self.ctx.step_places[tid]
+            try:
+                shapes[tid] = self._bodies_after(SimpleNamespace(
+                    tobj=self.timeline.item(place), tid=tid, name=steps[tid][0]["name"], place=place))
+            except Exception:
+                continue  # the step can still be right, or be read without in another round
+            room -= sum(len(body["step_text"]) for body in shapes[tid]["step_bodies"])
+        return [{**shapes[tid], "kind": "base_step"} for tid in order if tid in shapes]
 
     def after_cut(self, timeline):
         """The rows of the part from the cut on, with the earlier sketches they use, or None when
